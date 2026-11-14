@@ -1,0 +1,30 @@
+# HIVE fleet profile "laptop": Windows laptop, WSL2 Ubuntu 24.04.
+# The "cars" are local emulators (hive_car_emulator) on 127.0.0.1, one ROS domain each.
+# Active when HIVE_FLEET=laptop (environment variable, else the HIVE_FLEET= line in .env).
+#
+# fleet.laptop.yaml and fleet.desktop.yaml MUST list the same robot ids with the same
+# domain_id and rosbridge_port; only ip / emulated / placeholder differ between them.
+#   check:  python3 scripts/fleet.py lint
+#   use:    source scripts/fleet_env.sh <robot_id>
+#
+# Reserved: ROS domain 77 = Hive, 99 = emulator control; ports 9091-9093 = one rosbridge per car.
+schema: hive.fleet.v1
+profile: laptop
+hive_domain_id: 77
+emulator_control_domain_id: 99
+robots:
+  - id: camera_01
+    ip: 127.0.0.1
+    domain_id: 91
+    rosbridge_port: 9091
+    emulated: true
+  - id: lidar_01
+    ip: 127.0.0.1
+    domain_id: 92
+    rosbridge_port: 9092
+    emulated: true
+  - id: gripper_01
+    ip: 127.0.0.1
+    domain_id: 93
+    rosbridge_port: 9093
+    emulated: true

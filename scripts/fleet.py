@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Fleet profile validator and resolver (stdlib + PyYAML only).
+
+The fleet files at the repo root describe the robots of one machine profile:
+
+    fleet.laptop.yaml    laptop:  WSL2, the cars are local emulators on 127.0.0.1
+    fleet.desktop.yaml   desktop: native Ubuntu, the real cars on the network
+
+The active profile comes from HIVE_FLEET (environment), else from the HIVE_FLEET= line in the
+repo's .env. It is never guessed from the machine.
+
+    python3 scripts/fleet.py profile           print the active profile
+    python3 scripts/fleet.py lint              validate both fleet files and the pair
+    python3 scripts/fleet.py env <robot_id>    print eval-safe export lines for one robot
+
+Common option: --root <dir> (default: the repo root) holds the fleet files and .env.
+Exit status: 0 ok, 1 refused / invalid, 2 usage error.
+"""
+import argparse
+import ipaddress
+import os
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+SCHEMA = "hive.fleet.v1"
+PROFILES = ("laptop", "desktop")
+HIVE_DOMAIN_ID = 77
+EMULATOR_CONTROL_DOMAIN_ID = 99
+DOMAIN_ID_MIN, DOMAIN_ID_MAX = 0, 101
+ROSBRIDGE_PORT_MIN, ROSBRIDGE_PORT_MAX = 9091, 9093
+LAPTOP_IP = "127.0.0.1"
+
+TOP_KEYS = ("schema", "profile", "hive_domain_id", "emulator_control_domain_id", "robots")
+ROBOT_REQUIRED_KEYS = ("id", "ip", "domain_id", "rosbridge_port", "emulated")
+ROBOT_OPTIONAL_KEYS = ("placeholder",)
+ROBOT_ID_PATTERN = r"[a-z][a-z0-9_]*"
+_ROBOT_ID_RE = re.compile(ROBOT_ID_PATTERN)
+# Values printed for eval are ints, canonical IPv4 or fixed literals; this re-checks them.
+_SHELL_SAFE_RE = re.compile(r"[A-Za-z0-9.]+")
+
+DEFAULT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class FleetError(Exception):
+    """A fleet file, profile or robot request that must be refused."""
+
+
+# ------------------------------------------------------------------------------- loading
+
+
+def _first_duplicate_key(root):
+    """The first duplicate scalar key node in a composed YAML node tree, else None.
+
+    yaml.safe_load silently keeps the last of two equal keys, so a typo'd second
+    `domain_id:` would pass unseen; this walks the node tree (no objects are built).
+    """
+    stack, visited = [root], set()
+    while stack:
+        node = stack.pop()
+        if node is None or id(node) in visited:
+            continue
+        visited.add(id(node))
+        if isinstance(node, yaml.MappingNode):
+            seen = set()
+            for key_node, value_node in node.value:
+                if isinstance(key_node, yaml.ScalarNode) and key_node.tag != "tag:yaml.org,2002:merge":
+                    ident = (key_node.tag, key_node.value)
+                    if ident in seen:
+                        return key_node
+                    seen.add(ident)
+                stack += [key_node, value_node]
+        elif isinstance(node, yaml.SequenceNode):
+            stack += node.value
+    return None
+
+
+def load_fleet(path):
+    """Parse one fleet file with yaml.safe_load; duplicate keys refused. Raises FleetError."""
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise FleetError(f"cannot read {path}: {getattr(exc, 'strerror', None) or exc}") from exc
+    try:
+        duplicate = _first_duplicate_key(yaml.compose(text, Loader=yaml.SafeLoader))
+        if duplicate is not None:
+            line = duplicate.start_mark.line + 1
+            raise FleetError(f"invalid YAML in {path.name}: duplicate key {duplicate.value!r} at line {line}")
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        detail = " ".join(str(exc).split())
+        raise FleetError(f"invalid YAML in {path.name}: {detail}") from exc
+
+
+# ---------------------------------------------------------------------------- validation
+
+
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _type_name(value):
+    return "null" if value is None else type(value).__name__
+
+
+def _robot_label(index, robot):
+    rid = robot.get("id")
+    if isinstance(rid, str) and _ROBOT_ID_RE.fullmatch(rid):
+        return f"robots[{index}] ({rid})"
+    return f"robots[{index}]"
+
+
+def _desktop_ip_problem(ip):
+    """None when `ip` is a usable real-car IPv4 address, else the problem."""
+    if ip is None:
+        return "ip is null but placeholder is not true; fill the car's IPv4 address or set placeholder: true"
+    if not isinstance(ip, str):
+        return f"ip must be an IPv4 address string, got {_type_name(ip)} {ip!r}"
+    try:
+        addr = ipaddress.IPv4Address(ip)
+    except ValueError:
+        return f"ip {ip!r} is not a valid IPv4 address"
+    if str(addr) != ip:
+        return f"ip {ip!r} is not in canonical dotted-quad form ({addr})"
+    if addr.is_loopback:
+        return f"ip {ip} is loopback; desktop robots are real cars on the network"
+    if addr.is_unspecified or addr.is_multicast or addr.is_reserved:
+        return f"ip {ip} cannot be a car's address (unspecified, multicast or reserved)"
+    return None
+
+
+def _validate_robot(index, robot, profile):
+    """Problems of one robot mapping that do not depend on the other robots."""
+    where = _robot_label(index, robot)
+    problems = []
+    allowed = ROBOT_REQUIRED_KEYS + ROBOT_OPTIONAL_KEYS
+    problems += [f"{where}: unknown key {k!r}" for k in sorted(set(robot) - set(allowed), key=str)]
+    problems += [f"{where}: missing key {k!r}" for k in ROBOT_REQUIRED_KEYS if k not in robot]
+
+    rid = robot.get("id")
+    if "id" in robot and not (isinstance(rid, str) and _ROBOT_ID_RE.fullmatch(rid)):
+        problems.append(f"{where}: id must be a non-empty string matching ^{ROBOT_ID_PATTERN}$, got {rid!r}")
+
+    if "domain_id" in robot:
+        dom = robot["domain_id"]
+        if not _is_int(dom):
+            problems.append(f"{where}: domain_id must be an integer, got {_type_name(dom)} {dom!r}")
+        elif not DOMAIN_ID_MIN <= dom <= DOMAIN_ID_MAX:
+            problems.append(f"{where}: domain_id {dom} is out of range {DOMAIN_ID_MIN}..{DOMAIN_ID_MAX}")
+        elif dom == HIVE_DOMAIN_ID:
+            problems.append(f"{where}: domain_id {dom} is reserved for the Hive domain")
+        elif dom == EMULATOR_CONTROL_DOMAIN_ID:
+            problems.append(f"{where}: domain_id {dom} is reserved for emulator control")
+
+    if "rosbridge_port" in robot:
+        port = robot["rosbridge_port"]
+        if not _is_int(port):
+            problems.append(f"{where}: rosbridge_port must be an integer, got {_type_name(port)} {port!r}")
+        elif not ROSBRIDGE_PORT_MIN <= port <= ROSBRIDGE_PORT_MAX:
+            problems.append(
+                f"{where}: rosbridge_port {port} is out of range {ROSBRIDGE_PORT_MIN}..{ROSBRIDGE_PORT_MAX}"
+            )
+
+    emulated = robot.get("emulated")
+    if "emulated" in robot and not isinstance(emulated, bool):
+        problems.append(f"{where}: emulated must be a boolean, got {_type_name(emulated)} {emulated!r}")
+
+    placeholder = robot.get("placeholder", False)
+    placeholder_ok = isinstance(placeholder, bool)
+    if not placeholder_ok:
+        problems.append(f"{where}: placeholder must be a boolean, got {_type_name(placeholder)} {placeholder!r}")
+
+    if profile == "laptop":
+        if emulated is False:
+            problems.append(f"{where}: laptop robots must be emulated: true")
+        if "ip" in robot and not (isinstance(robot["ip"], str) and robot["ip"] == LAPTOP_IP):
+            problems.append(f"{where}: laptop robots must have ip {LAPTOP_IP}, got {robot['ip']!r}")
+        if placeholder is True:
+            problems.append(f"{where}: placeholder is only allowed in the desktop profile")
+    else:
+        if emulated is True:
+            problems.append(f"{where}: desktop robots must be emulated: false")
+        if placeholder_ok and "ip" in robot:
+            ip = robot["ip"]
+            if placeholder:
+                if ip is not None:
+                    problems.append(
+                        f"{where}: a placeholder robot must have ip: null, got {ip!r}; "
+                        "set placeholder: false once ip and domain_id are the real car's"
+                    )
+            else:
+                ip_problem = _desktop_ip_problem(ip)
+                if ip_problem:
+                    problems.append(f"{where}: {ip_problem}")
+    return problems
+
+
+def _uniqueness_problems(robots):
+    """Duplicate id / domain_id / rosbridge_port across robots (only well-typed values)."""
+    problems = []
+    first_seen = {"id": {}, "domain_id": {}, "rosbridge_port": {}}
+    for index, robot in enumerate(robots):
+        if not isinstance(robot, dict):
+            continue
+        where = _robot_label(index, robot)
+        for key, seen in first_seen.items():
+            value = robot.get(key)
+            usable = isinstance(value, str) if key == "id" else _is_int(value)
+            if not usable:
+                continue
+            if value in seen:
+                problems.append(f"{where}: duplicate {key} {value!r} (also robots[{seen[value]}])")
+            else:
+                seen[value] = index
+    return problems
+
+
+def validate_fleet(data, profile):
+    """List of human-readable problems with one fleet file's data; empty when valid."""
+    if profile not in PROFILES:
+        raise ValueError(f"profile must be one of {PROFILES}, got {profile!r}")
+    if not isinstance(data, dict):
+        return [f"top level must be a mapping, got {_type_name(data)}"]
+
+    problems = [f"unknown key {k!r} at top level" for k in sorted(set(data) - set(TOP_KEYS), key=str)]
+    problems += [f"missing key {k!r} at top level" for k in TOP_KEYS if k not in data]
+
+    if "schema" in data and data["schema"] != SCHEMA:
+        problems.append(f"schema must be {SCHEMA!r}, got {data['schema']!r}")
+    if "profile" in data and data["profile"] != profile:
+        problems.append(f"profile must be {profile!r} in fleet.{profile}.yaml, got {data['profile']!r}")
+    fixed = (("hive_domain_id", HIVE_DOMAIN_ID), ("emulator_control_domain_id", EMULATOR_CONTROL_DOMAIN_ID))
+    for key, expected in fixed:
+        if key in data and not (_is_int(data[key]) and data[key] == expected):
+            problems.append(f"{key} must be the integer {expected}, got {data[key]!r}")
+
+    if "robots" in data:
+        robots = data["robots"]
+        if not isinstance(robots, list) or not robots:
+            problems.append(f"robots must be a non-empty list, got {robots!r}")
+        else:
+            for index, robot in enumerate(robots):
+                if isinstance(robot, dict):
+                    problems += _validate_robot(index, robot, profile)
+                else:
+                    problems.append(f"robots[{index}] must be a mapping, got {_type_name(robot)} {robot!r}")
+            problems += _uniqueness_problems(robots)
+    return problems
+
+
+def _robots_by_id(data):
+    robots = data.get("robots") if isinstance(data, dict) else None
+    if not isinstance(robots, list):
+        return {}
+    return {r["id"]: r for r in robots if isinstance(r, dict) and isinstance(r.get("id"), str)}
+
+
+def validate_pair(laptop, desktop):
+    """Problems where the two profiles disagree on robot ids, domain ids or rosbridge ports."""
+    lap, desk = _robots_by_id(laptop), _robots_by_id(desktop)
+    only_laptop, only_desktop = sorted(set(lap) - set(desk)), sorted(set(desk) - set(lap))
+    problems = [f"robot {r!r} is in fleet.laptop.yaml but not in fleet.desktop.yaml" for r in only_laptop]
+    problems += [f"robot {r!r} is in fleet.desktop.yaml but not in fleet.laptop.yaml" for r in only_desktop]
+    for rid in sorted(set(lap) & set(desk)):
+        for key in ("domain_id", "rosbridge_port"):
+            a, b = lap[rid].get(key), desk[rid].get(key)
+            if (type(a), a) != (type(b), b):
+                problems.append(f"robot {rid!r}: {key} differs (laptop {a!r}, desktop {b!r})")
+    return problems
+
+
+# ----------------------------------------------------------------------------- resolving
+
+
+def _env_file_value(env_file, key):
+    """The value of `key` from a KEY=value .env file, None when absent. Never returns other keys."""
+    env_file = Path(env_file)
+    if not env_file.is_file():
+        return None
+    try:
+        text = env_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise FleetError(f"cannot read {env_file}: {exc}") from exc
+    values = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        name, sep, value = line.partition("=")
+        if line.startswith("#") or not sep or name.strip() != key:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        values.append(value)
+    if len(set(values)) > 1:
+        raise FleetError(f"{env_file} has conflicting {key}= lines: {', '.join(repr(v) for v in values)}")
+    return values[-1] if values else None
+
+
+def resolve_profile(environ, env_file):
+    """'laptop' or 'desktop' from HIVE_FLEET, else from the .env file. Raises FleetError."""
+    value = environ.get("HIVE_FLEET", "")
+    source = "HIVE_FLEET (environment)"
+    if value == "":
+        value = _env_file_value(env_file, "HIVE_FLEET")
+        source = f"HIVE_FLEET in {env_file}"
+        if value is None:
+            raise FleetError(
+                f"HIVE_FLEET is not set and {env_file} has no HIVE_FLEET= line; "
+                "set HIVE_FLEET=laptop or HIVE_FLEET=desktop (the profile is never guessed)"
+            )
+    if value not in PROFILES:
+        raise FleetError(f"{source} is {value!r}; it must be exactly 'laptop' or 'desktop'")
+    return value
+
+
+def robot_env(data, profile, robot_id):
+    """The ROS environment for one robot of a validated fleet. Raises FleetError."""
+    problems = validate_fleet(data, profile)
+    if problems:
+        raise FleetError(f"fleet.{profile}.yaml does not validate ({len(problems)} problems): " + "; ".join(problems))
+    robot = next((r for r in data["robots"] if r["id"] == robot_id), None)
+    if robot is None:
+        known = ", ".join(r["id"] for r in data["robots"])
+        raise FleetError(f"unknown robot id {robot_id!r} in fleet.{profile}.yaml (known: {known})")
+    if profile == "desktop" and robot.get("placeholder", False):
+        raise FleetError(
+            f"refused: {robot_id} is a placeholder, fill fleet.desktop.yaml "
+            "(real ip and domain_id, then placeholder: false)"
+        )
+    env = {"ROS_DOMAIN_ID": str(robot["domain_id"]), "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"}
+    if profile == "desktop":
+        return {**env, "ROS_STATIC_PEERS": str(ipaddress.IPv4Address(robot["ip"]))}
+    return env
+
+
+def env_lines(env):
+    """Shell lines for `eval`; without ROS_STATIC_PEERS they unset any stale value."""
+    peers = ["ROS_STATIC_PEERS"] if "ROS_STATIC_PEERS" in env else []
+    names = ["ROS_DOMAIN_ID", "ROS_AUTOMATIC_DISCOVERY_RANGE"] + peers
+    for name in names:
+        if not _SHELL_SAFE_RE.fullmatch(env[name]):
+            raise FleetError(f"refusing to print unsafe value for {name}: {env[name]!r}")
+    lines = [f"export {name}={env[name]}" for name in names]
+    return lines if "ROS_STATIC_PEERS" in env else lines + ["unset ROS_STATIC_PEERS"]
+
+
+# ----------------------------------------------------------------------------------- CLI
+
+
+def lint(root):
+    """(output lines, problem count) for both fleet files and the pair check."""
+    out, count, loaded = [], 0, {}
+    for profile in PROFILES:
+        name = f"fleet.{profile}.yaml"
+        try:
+            data = load_fleet(Path(root) / name)
+        except FleetError as exc:
+            out.append(f"FAIL  {name}: {exc}")
+            count += 1
+            continue
+        loaded[profile] = data
+        problems = validate_fleet(data, profile)
+        out += [f"FAIL  {name}: {p}" for p in problems]
+        count += len(problems)
+    desktop_robots = _robots_by_id(loaded.get("desktop"))
+    for rid, robot in desktop_robots.items():
+        if robot.get("placeholder") is True and _ROBOT_ID_RE.fullmatch(rid):
+            out.append(f"note  fleet.desktop.yaml: {rid} is a placeholder (ip/domain not filled)")
+    if len(loaded) == len(PROFILES):
+        pair = validate_pair(loaded["laptop"], loaded["desktop"])
+        out += [f"FAIL  fleet.laptop.yaml <-> fleet.desktop.yaml: {p}" for p in pair]
+        count += len(pair)
+    out.append("FLEET LINT: OK" if count == 0 else f"FLEET LINT: FAIL ({count} problems)")
+    return out, count
+
+
+def _parser():
+    root_help = "directory holding fleet.*.yaml and .env (default: the repo root)"
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--root", default=argparse.SUPPRESS, help=root_help)
+    parser = argparse.ArgumentParser(prog="fleet.py", description="HIVE fleet profile validator and resolver.")
+    parser.add_argument("--root", default=str(DEFAULT_ROOT), help=root_help)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("profile", parents=[common], help="print the active profile name")
+    sub.add_parser("lint", parents=[common], help="validate both fleet files and the pair check")
+    env = sub.add_parser("env", parents=[common], help="print eval-safe export lines for one robot")
+    env.add_argument("robot_id")
+    return parser
+
+
+def main(argv=None, environ=None):
+    args = _parser().parse_args(argv)
+    environ = os.environ if environ is None else environ
+    root = Path(args.root)
+    try:
+        if args.command == "lint":
+            lines, count = lint(root)
+            print("\n".join(lines))
+            return 0 if count == 0 else 1
+        profile = resolve_profile(environ, root / ".env")
+        if args.command == "profile":
+            print(profile)
+            return 0
+        data = load_fleet(root / f"fleet.{profile}.yaml")
+        output = "\n".join(env_lines(robot_env(data, profile, args.robot_id))) + "\n"
+    except FleetError as exc:
+        print(f"fleet.py: {exc}", file=sys.stderr)
+        return 1
+    sys.stdout.write(output)  # only after everything succeeded: nothing on stdout on error
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

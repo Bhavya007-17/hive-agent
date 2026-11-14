@@ -1,0 +1,37 @@
+# HIVE fleet profile "desktop": native Ubuntu 24.04, the real cars on the network.
+# Active when HIVE_FLEET=desktop (environment variable, else the HIVE_FLEET= line in .env).
+#
+# fleet.laptop.yaml and fleet.desktop.yaml MUST list the same robot ids with the same
+# domain_id and rosbridge_port; only ip / emulated / placeholder differ between them.
+#   check:  python3 scripts/fleet.py lint
+#   use:    source scripts/fleet_env.sh <robot_id>
+#
+# Reserved: ROS domain 77 = Hive, 99 = emulator control; ports 9091-9093 = one rosbridge per car.
+#
+# PLACEHOLDERS: the real cars' IPs and ROS_DOMAIN_IDs are not known yet. A robot with
+# placeholder: true is refused by scripts/fleet_env.sh; its values are never used.
+# To fill a robot: set ip to the car's IPv4 address, set domain_id to the car's ROS_DOMAIN_ID
+# (and the same domain_id in fleet.laptop.yaml), then set placeholder: false.
+schema: hive.fleet.v1
+profile: desktop
+hive_domain_id: 77
+emulator_control_domain_id: 99
+robots:
+  - id: camera_01
+    ip: null              # PLACEHOLDER: the real car's IP
+    domain_id: 91         # PLACEHOLDER: must equal the real car's ROS_DOMAIN_ID; change fleet.laptop.yaml to match
+    rosbridge_port: 9091
+    emulated: false
+    placeholder: true     # set false only when ip and domain_id are the real car's values
+  - id: lidar_01
+    ip: null              # PLACEHOLDER: the real car's IP
+    domain_id: 92         # PLACEHOLDER: must equal the real car's ROS_DOMAIN_ID; change fleet.laptop.yaml to match
+    rosbridge_port: 9092
+    emulated: false
+    placeholder: true     # set false only when ip and domain_id are the real car's values
+  - id: gripper_01
+    ip: null              # PLACEHOLDER: the real car's IP
+    domain_id: 93         # PLACEHOLDER: must equal the real car's ROS_DOMAIN_ID; change fleet.laptop.yaml to match
+    rosbridge_port: 9093
+    emulated: false
+    placeholder: true     # set false only when ip and domain_id are the real car's values
