@@ -113,6 +113,10 @@ replace), `executive.py`, `bridge/server.mjs`, `docs/delivery-b-agenticros.md`,
   CycloneDDS and another workspace from `~/.bashrc`; do not rely on an interactive shell's environment.
 - Jazzy `ros2 action list` has no `--no-daemon`. An empty list is evidence only after the same command
   showed the servers (positive control). Direct view: `ros2 topic list --no-daemon --include-hidden-topics`.
+- Laptop only (WSL2 mirrored networking): a connect to a closed localhost port is dropped, not refused.
+  So `ros2 action list` / `ros2 daemon status|stop` hang ~145 s when no daemon runs in that domain: run
+  `ros2 daemon start` first and wrap ros2 CLI calls in `timeout`. Our own clients (rosbridge 9090-9094,
+  bridge 8790) must set an explicit connect timeout; "connection refused" cannot be relied on here.
 - `check.mjs` exits 0 even when checks fail. Read its count or JSON, not its exit status.
 - `build-core.sh` prints one tsc error (TS2307, `node-datachannel`). Expected; documented by HIVE.
 - From Windows, run WSL commands as script files. Inline `wsl -- bash -c '...$VAR...'` expands twice.
