@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.bag binary
+*.mcap binary
+*.db3 binary

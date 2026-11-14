@@ -1,0 +1,24 @@
+# secrets and machine-local settings
+.env
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# run output: everything under runs/ is local evidence, never committed
+runs/*
+!runs/.gitkeep
+!runs/COLCON_IGNORE
+
+# car repos are cloned read-only into knowledge/cache/, never committed here
+knowledge/cache/
+
+# colcon output, in case someone builds from inside the repo
+/build/
+/install/
+/log/
+
+node_modules/
