@@ -1,12 +1,16 @@
 # FABLE_PROMPTS — the phase plan
 
 This file holds the plan as it was pasted into the build sessions, verbatim. It is INCOMPLETE: only
-the preamble and the first phase have been pasted so far. Later phases are appended here, unchanged,
-when they are pasted. Nothing in this file is written from memory, and no phase is invented.
+the preamble and the phases below (A0, A0E) have been pasted so far. Later phases are appended here,
+unchanged, when they are pasted. Nothing in this file is written from memory, and no phase is invented.
 
-Phase ids: the pasted text of the first phase carries no id. It is filed as "A0" because the
-preamble and the phase refer to A0E (emulators), A1 (cmd guard) and D0 (desktop check). That label
-is inferred, not pasted.
+Phase ids: the pasted phase texts carry no id. The first is filed as "A0" because the preamble and
+the phase refer to A0E (emulators), A1 (cmd guard) and D0 (desktop check); the second is filed as
+"A0E" because the preamble names the emulators "(A0E)". Those labels are inferred, not pasted.
+
+Missing from this file: Phase A0E tells the reader to load "Facts already established" in
+docs/FABLE_PROMPTS.md. That section has never been pasted. The facts A0E needed were read from the
+sources instead and are written down, with file:line, in docs/EMULATED_INTERFACE.md.
 
 ---
 
@@ -126,4 +130,66 @@ d. `tree -L 2`, the first 40 lines of CLAUDE.md, docs/PROGRESS.md.
 SELF-CHECK — DESKTOP: none here; Phase D0 checks the desktop machine and the cars.
 
 NEVER: put the workspace under /mnt/c or OneDrive; leave the fake fleet running; commit .env.
+```
+
+---
+
+## Phase A0E — car emulators (id inferred, see top)
+
+```text
+TASK: Build hive_car_emulator: stand-ins for the three RC cars that reproduce each car's ROS interface and its
+known quirks, in the same per-car ROS domains, so every later phase can be built and gated on this laptop.
+An agent must not be able to tell an emulated car from a real one by its topics.
+
+CONTEXT YOU MUST LOAD FIRST: lid-bot-ws at 87ba556 (motor_commands.py: cmd_vel -> wheel PWM; motor_logic.ino:
+holds the last command); "Facts already established" in docs/FABLE_PROMPTS.md (topics, types, gripper Bool,
+camera preset); fleet.laptop.yaml; arena/arena.laptop.yaml. Write out the interface you will emulate for each
+car before coding.
+
+METHOD:
+1. ONE WORLD, THREE CARS: one process (hive_car_emulator/world.py) holds the arena (boundary, walls,
+   obstacles, colored blocks) and three car bodies. Each car's ROS interface lives in ITS OWN domain from
+   fleet.laptop.yaml (LOCALHOST discovery): one rclpy Context per domain, one executor thread per context.
+   Prove it first with a 30-line spike: each topic visible only in its own domain. If that fails, fall back
+   to one process per car sharing world state over a local socket, and log the choice in DECISIONS.md.
+2. DRIVE (all three cars): subscribe to cmd_vel (Twist) and copy motor_commands exactly — wheel speeds from
+   wheel_base; PWM = min(int(|v_wheel| / 0.5 * 255), 255); a direction bit.
+     - A wheel below pwm_start does not turn.
+     - The car HOLDS the last command until a new one arrives, like the ESP.
+     - No odom, no encoder topics.
+     - Bodies collide with walls and obstacles: they stop, no tunnelling.
+   Wheel params come from the body file plus any robots/<id>.measured.yaml. Anything still unknown
+   (pwm_start, footprint, a small left/right asymmetry) comes from robots/<id>.emulated.yaml, labelled ASSUMED.
+3. LIDAR CAR: /scan sensor_msgs/LaserScan, frame laser, ~7 Hz, 360 beams, 0.15-12 m, 1-2 cm noise, a few
+   dropouts. Raycast against walls, obstacles, blocks and the other cars. Also publish /ros_data and
+   /esp_data strings like the real bridge.
+4. CAMERA CAR: the camera topic and type from fleet.laptop.yaml (default /camera/raw sensor_msgs/Image, the
+   Hive preset), 640x480 at ~5 Hz. Render it with a pinhole model from the car's pose: floor, walls, blocks,
+   cars (filled polygons, mild noise). It exists to exercise the HSV + ROI pipeline, not to claim realism.
+5. GRIPPER CAR: subscribe to /gripper_open (std_msgs/Bool, true = open). Closing with a block inside the jaw
+   region attaches the block (it moves with the car); opening releases it. Publish no gripper feedback topic —
+   the real car has none.
+6. CONTROL CHANNEL, for test scripts only (domain 99, never reachable by agents): add/remove an obstacle,
+   place/remove a block, reset the world, truth (true poses, attachments), and faults:
+     scan_stale <s>          the lidar stops publishing
+     camera_blackout <s>     the camera publishes black frames
+     link_drop <car> <s>     incoming commands are ignored and the car keeps its last command (the real failure)
+     manual_publisher <car>  a second /cmd_vel publisher appears, like the Hive app connecting
+7. LAUNCH: scripts/emulators_up.sh starts the world + the per-car rosbridges (9091-9093, as on the desktop).
+8. INTERFACE MANIFEST: knowledge/emulated/<robot_id>.json — the emulator's topics, types, frame ids and rates,
+   in the same format Phase D0 writes to knowledge/observed/<robot_id>.json, so the two can be diffed.
+
+SELF-CHECK — LAPTOP (paste output):
+a. Spike: three contexts in three domains; each emulated car's topics visible only in its own domain.
+b. Per car, through its rosbridge: topic list with types; /scan hz; one camera frame saved (camera car).
+c. Quirks, shown with truth traces:
+     one cmd_vel {linear.x: 0.3} keeps the LiDAR car moving until a stop arrives
+     {linear.x: 0.05} -> no motion (below pwm_start)
+     link_drop -> commands ignored, the car keeps moving
+d. Gripper: close near a block -> the block moves with the car; open -> it stays.
+e. `git grep -n hive_car_emulator -- hive_agent/` is empty.
+SELF-CHECK — DESKTOP: none here; Phase D0 diffs knowledge/emulated against the real cars.
+
+NEVER: let agents reach truth or the control domain; publish odometry the real car doesn't have; tune a quirk
+away to make an agent test pass; label emulated results as hardware.
 ```
