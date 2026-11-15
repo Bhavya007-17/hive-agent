@@ -7,6 +7,7 @@ A phase is closed only when every item of its gate passed.
 | Phase | LAPTOP gate (date, commit) | DESKTOP gate (date, commit) |
 |---|---|---|
 | A0 laptop ready | 2026-11-14, `4925016`, profile laptop. **OPEN: item c not passed.** a) machine check PASS. b) Hive-side baseline PASS: `check.mjs` 8/8 on core patch v1 against the fake fleet, then no execute_skill servers in domain 77. c) LLM probe FAIL: no endpoint, model or key in `.env` yet. d) tree, CLAUDE.md, this file: done. | none in this phase (Phase D0 checks the desktop machine and the cars) |
+| A0E car emulators | **OPEN: in progress.** a) spike PASS 2026-11-14, `5d44dcd`, profile laptop, on CycloneDDS (see KNOWN_FLAKES.md): the all-in-one-domain case fails, the fleet's domains pass. b) to e) not run yet. | none in this phase (Phase D0 diffs `knowledge/emulated` against the real cars) |
 
 ## Open items
 
