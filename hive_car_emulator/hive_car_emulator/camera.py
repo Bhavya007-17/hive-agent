@@ -176,7 +176,7 @@ def _solids(scene: Scene):
 
 
 def _checked_polygon(prism: Prism) -> np.ndarray:
-    """The footprint as an array; refused unless it is convex and counter-clockwise (every vertex left of every edge)."""
+    """The footprint as an array; refused unless convex and counter-clockwise (every vertex left of every edge)."""
     polygon = np.asarray(prism.polygon, dtype=float)
     edges = np.roll(polygon, -1, axis=0) - polygon
     rel = polygon[None, :, :] - polygon[:, None, :]  # rel[i, j] = vertex j - vertex i
@@ -233,7 +233,8 @@ def _fill(view: _View, face: np.ndarray, normal: np.ndarray, colour: np.ndarray,
     mask = np.zeros((v1 - v0 + 1, u1 - u0 + 1), dtype=np.uint8)
     cv2.fillConvexPoly(mask, np.rint((uv - (u0, v0)) * (1 << _SUBPIXEL_BITS)).astype(np.int32), 1, cv2.LINE_8,
                        _SUBPIXEL_BITS)
-    # Over a plane 1/z is affine in the pixel: 1/z = normal . (a, b, 1) / offset with a = (u - cx) / f, b = (v - cy) / f.
+    # Over a plane 1/z is affine in the pixel: 1/z = normal . (a, b, 1) / offset,
+    # with a = (u - cx) / f and b = (v - cy) / f.
     col = (np.arange(u0, u1 + 1) - view.cx) / view.focal
     row = (np.arange(v0, v1 + 1) - view.cy) / view.focal
     w = ((normal[2] + normal[1] * row) / offset)[:, None] + (normal[0] / offset) * col
