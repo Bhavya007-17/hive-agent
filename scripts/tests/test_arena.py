@@ -1,0 +1,269 @@
+"""Tests for scripts/arena.py: arena/arena.<profile>.yaml, schema hive.arena.v1 (COMMON contract 3).
+
+Falsification first: one deliberately bad arena per rule must be REJECTED (built in memory or in
+tmp_path) before the real arena/arena.laptop.yaml is accepted (tests at the end).
+"""
+import copy
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+import arena
+
+REPO = Path(__file__).resolve().parents[2]
+ARENA_PY = REPO / "scripts" / "arena.py"
+REAL_LAPTOP_ARENA = REPO / "arena" / "arena.laptop.yaml"
+
+
+def laptop_arena():
+    """COMMON contract 3, value for value."""
+    return {
+        "schema": "hive.arena.v1",
+        "profile": "laptop",
+        "evidence": "emulated",
+        "frame": {"name": "arena", "origin": "south-west corner", "x": "east", "y": "north", "units": "m",
+                  "angles": "rad"},
+        "boundary": {"x_min": 0.0, "y_min": 0.0, "x_max": 4.0, "y_max": 3.0, "wall_height_m": 0.30},
+        "surfaces": {"floor_rgb": [120, 120, 118], "background_rgb": [200, 205, 210], "wall_rgb": [235, 235, 230],
+                     "obstacle_rgb": [150, 110, 70]},
+        "colors": {"red": [215, 30, 35], "green": [40, 170, 70], "blue": [35, 70, 210], "yellow": [235, 205, 40]},
+        "walls": [{"id": "divider", "from": [1.2, 2.1], "to": [1.2, 3.0], "thickness_m": 0.04, "height_m": 0.30}],
+        "obstacles": [
+            {"id": "crate_1", "shape": "box", "center": [2.6, 2.05], "size": [0.30, 0.20], "yaw": 0.0,
+             "height_m": 0.25},
+            {"id": "post_1", "shape": "cylinder", "center": [2.4, 1.0], "radius_m": 0.06, "height_m": 0.30},
+        ],
+        "blocks": [{"id": "red_block_1", "label": "red_block", "color": "red", "center": [3.4, 2.4], "yaw": 0.0,
+                    "size_m": 0.05, "mass_kg": 0.10}],
+        "zones": [
+            {"id": "dropoff_zone", "rect": [0.2, 0.2, 0.9, 0.9]},
+            {"id": "lidar_post", "rect": [0.2, 1.2, 0.9, 1.8]},
+            {"id": "camera_post", "rect": [1.5, 2.2, 2.1, 2.8]},
+            {"id": "pickup_zone", "rect": [3.0, 2.0, 3.8, 2.8]},
+            {"id": "work_area", "rect": [2.4, 1.4, 3.9, 2.9]},
+        ],
+        "routes": [{"id": "pickup_corridor", "from": "dropoff_zone", "to": "pickup_zone",
+                    "waypoints": [[0.55, 0.55], [3.4, 0.55], [3.4, 2.2]]}],
+        "start_poses": {"camera_01": {"x": 1.8, "y": 2.5, "yaw": 0.0}, "lidar_01": {"x": 0.55, "y": 1.5, "yaw": 0.0},
+                        "gripper_01": {"x": 0.55, "y": 0.55, "yaw": 0.0}},
+    }
+
+
+def desktop_arena():
+    return {**laptop_arena(), "profile": "desktop", "evidence": "measured"}
+
+
+def with_top(data, **changes):
+    return {**copy.deepcopy(data), **changes}
+
+
+def without_top(data, key):
+    return {k: v for k, v in copy.deepcopy(data).items() if k != key}
+
+
+def with_in(data, section, key, **changes):
+    """Change fields of data[section][key] (key: list index or mapping key)."""
+    out = copy.deepcopy(data)
+    out[section][key] = {**out[section][key], **changes}
+    return out
+
+
+def without_in(data, section, key, field):
+    out = copy.deepcopy(data)
+    out[section][key] = {k: v for k, v in out[section][key].items() if k != field}
+    return out
+
+
+def assert_rejected(problems, expect):
+    print("REJECTED: " + " | ".join(problems))
+    assert problems, "bad arena was ACCEPTED"
+    assert any(expect in p for p in problems), f"no problem mentions {expect!r}: {problems}"
+
+
+INSIDE = "is not inside the boundary"
+
+ARENA_REJECTED = [
+    pytest.param(lambda: None, "laptop", "top level must be a mapping", id="empty_file"),
+    pytest.param(lambda: with_top(laptop_arena(), lights=[]), "laptop", "unknown key 'lights'", id="unknown_top_key"),
+    pytest.param(lambda: without_top(laptop_arena(), "zones"), "laptop", "missing key 'zones'", id="missing_top_key"),
+    pytest.param(lambda: with_top(laptop_arena(), schema="hive.arena.v2"), "laptop", "schema", id="wrong_schema"),
+    pytest.param(lambda: with_top(laptop_arena(), profile="desktop"), "laptop", "profile", id="profile_not_file"),
+    pytest.param(lambda: with_top(laptop_arena(), evidence="measured"), "laptop", "must be 'emulated'",
+                 id="laptop_not_emulated"),
+    pytest.param(lambda: with_top(desktop_arena(), evidence="emulated"), "desktop", "must not be 'emulated'",
+                 id="desktop_emulated"),
+    pytest.param(lambda: with_top(laptop_arena(), frame={**laptop_arena()["frame"], "units": "cm"}), "laptop", "frame",
+                 id="frame_in_cm"),
+    pytest.param(lambda: with_top(laptop_arena(), boundary={**laptop_arena()["boundary"], "x_max": 0.0}), "laptop",
+                 "x_max (0.0) must be > x_min (0.0)", id="boundary_max_not_above_min"),
+    pytest.param(lambda: with_top(laptop_arena(), boundary={**laptop_arena()["boundary"], "wall_height_m": 0.0}),
+                 "laptop", "wall_height_m must be > 0", id="boundary_wall_height_zero"),
+    pytest.param(lambda: with_top(laptop_arena(), boundary={**laptop_arena()["boundary"], "y_max": "3"}), "laptop",
+                 "boundary.y_max must be a finite number", id="boundary_not_number"),
+    pytest.param(lambda: with_in(laptop_arena(), "walls", 0, id="Divider"), "laptop", "id must match",
+                 id="id_pattern"),
+    pytest.param(lambda: with_in(laptop_arena(), "obstacles", 0, id="divider"), "laptop", "duplicate id 'divider'",
+                 id="id_duplicate_across_sections"),
+    pytest.param(lambda: with_in(laptop_arena(), "walls", 0, to=[1.2, 3.1]), "laptop", INSIDE, id="wall_end_outside"),
+    pytest.param(lambda: with_in(laptop_arena(), "walls", 0, to=[1.2, 2.1]), "laptop", "length must be > 0",
+                 id="wall_zero_length"),
+    pytest.param(lambda: with_in(laptop_arena(), "walls", 0, thickness_m=0.0), "laptop", "thickness_m must be",
+                 id="wall_thickness_zero"),
+    pytest.param(lambda: with_in(laptop_arena(), "walls", 0, height_m=0.0), "laptop", "height_m must be",
+                 id="wall_height_zero"),
+    pytest.param(lambda: with_in(laptop_arena(), "obstacles", 0, shape="sphere"), "laptop", "shape must be",
+                 id="obstacle_shape_unknown"),
+    pytest.param(lambda: with_in(laptop_arena(), "obstacles", 0, radius_m=0.1), "laptop",
+                 "unknown key 'radius_m' for shape box", id="box_with_cylinder_key"),
+    pytest.param(lambda: without_in(laptop_arena(), "obstacles", 1, "radius_m"), "laptop",
+                 "missing key 'radius_m' for shape cylinder", id="cylinder_without_radius"),
+    pytest.param(lambda: with_in(laptop_arena(), "obstacles", 0, size=[0.0, 0.2]), "laptop", "size must be",
+                 id="box_size_zero"),
+    pytest.param(lambda: with_in(laptop_arena(), "obstacles", 0, center=[3.9, 2.05]), "laptop", "inside the boundary",
+                 id="box_outside"),
+    pytest.param(lambda: with_in(laptop_arena(), "obstacles", 0, center=[3.83, 1.5], yaw=0.1), "laptop",
+                 "inside the boundary", id="rotated_box_bounding_circle_outside"),
+    pytest.param(lambda: with_in(laptop_arena(), "obstacles", 1, center=[0.03, 1.0]), "laptop", "inside the boundary",
+                 id="cylinder_outside"),
+    pytest.param(lambda: with_in(laptop_arena(), "obstacles", 1, rgb=[0, 0, 300]), "laptop", "rgb must be",
+                 id="obstacle_rgb_bad"),
+    pytest.param(lambda: with_in(laptop_arena(), "blocks", 0, color="purple"), "laptop", "not a key of colors",
+                 id="block_color_unknown"),
+    pytest.param(lambda: with_in(laptop_arena(), "blocks", 0, size_m=0.0), "laptop", "size_m must be",
+                 id="block_size_zero"),
+    pytest.param(lambda: with_in(laptop_arena(), "blocks", 0, mass_kg=0.0), "laptop", "mass_kg must be",
+                 id="block_mass_zero"),
+    pytest.param(lambda: with_in(laptop_arena(), "blocks", 0, center=[4.2, 2.4]), "laptop", INSIDE,
+                 id="block_center_outside"),
+    pytest.param(lambda: with_top(laptop_arena(), colors={**laptop_arena()["colors"], "red": [215, 30]}), "laptop",
+                 "colors['red'] must be an rgb triple", id="color_not_rgb"),
+    pytest.param(lambda: with_top(laptop_arena(), surfaces={**laptop_arena()["surfaces"], "floor_rgb": [1, 2, 999]}),
+                 "laptop", "surfaces.floor_rgb must be an rgb triple", id="surface_not_rgb"),
+    pytest.param(lambda: with_in(laptop_arena(), "zones", 0, rect=[0.9, 0.2, 0.2, 0.9]), "laptop", "with max > min",
+                 id="zone_rect_inverted"),
+    pytest.param(lambda: with_in(laptop_arena(), "zones", 3, rect=[3.0, 2.0, 3.8, 3.2]), "laptop", INSIDE,
+                 id="zone_rect_outside"),
+    pytest.param(lambda: with_in(laptop_arena(), "routes", 0, to="pickup"), "laptop", "is not a zone id",
+                 id="route_unknown_zone"),
+    pytest.param(lambda: with_in(laptop_arena(), "routes", 0, waypoints=[[0.55, 0.55]]), "laptop", "at least 2",
+                 id="route_one_waypoint"),
+    pytest.param(lambda: with_in(laptop_arena(), "routes", 0, waypoints=[[0.55, 0.55], [4.5, 0.55]]), "laptop",
+                 INSIDE, id="route_waypoint_outside"),
+    pytest.param(lambda: with_top(laptop_arena(), start_poses=[]), "laptop", "start_poses must be a mapping",
+                 id="start_poses_not_mapping"),
+    pytest.param(lambda: without_in(laptop_arena(), "start_poses", "camera_01", "yaw"), "laptop", "missing key 'yaw'",
+                 id="start_pose_without_yaw"),
+    pytest.param(lambda: with_in(laptop_arena(), "start_poses", "lidar_01", x=-0.1), "laptop", INSIDE,
+                 id="start_pose_outside"),
+    pytest.param(lambda: with_in(laptop_arena(), "start_poses", "camera_01", x=2.6, y=2.05), "laptop",
+                 "inside obstacle 'crate_1'", id="start_pose_in_box"),
+    pytest.param(lambda: with_in(laptop_arena(), "start_poses", "camera_01", x=2.4, y=1.03), "laptop",
+                 "inside obstacle 'post_1'", id="start_pose_in_cylinder"),
+    pytest.param(lambda: with_in(laptop_arena(), "start_poses", "camera_01", x=1.21, y=2.5), "laptop",
+                 "inside wall 'divider'", id="start_pose_in_wall"),
+    pytest.param(lambda: with_in(laptop_arena(), "start_poses", "camera_01", x=3.42, y=2.41), "laptop",
+                 "inside block 'red_block_1'", id="start_pose_in_block"),
+]
+
+
+@pytest.mark.parametrize("build, profile, expect", ARENA_REJECTED)
+def test_arena_rejected(build, profile, expect):
+    assert_rejected(arena.validate_arena(build(), profile), expect)
+
+
+def test_validate_refuses_unknown_profile():
+    with pytest.raises(ValueError):
+        arena.validate_arena(laptop_arena(), "prod")
+
+
+def test_load_arena_refuses_missing_file_and_duplicate_key(tmp_path):
+    with pytest.raises(arena.ArenaError, match="arena.laptop.yaml"):
+        arena.load_arena(tmp_path / "arena.laptop.yaml")
+    path = tmp_path / "arena.laptop.yaml"
+    path.write_text("schema: hive.arena.v1\nschema: hive.arena.v1\n", encoding="utf-8")
+    with pytest.raises(arena.ArenaError, match="duplicate key 'schema'"):
+        arena.load_arena(path)
+
+
+# ---------------------------------------------------------------- CLI lint (temp roots)
+
+
+def make_root(tmp_path, files):
+    root = tmp_path / "root"
+    (root / "arena").mkdir(parents=True)
+    for name, data in files.items():
+        text = data if isinstance(data, str) else yaml.safe_dump(data, sort_keys=False)
+        (root / "arena" / name).write_text(text, encoding="utf-8")
+    return root
+
+
+LINT_REJECTED = [
+    pytest.param({"arena.laptop.yaml": with_top(laptop_arena(), schema="x")}, {"HIVE_FLEET": "laptop"},
+                 "FAIL  arena/arena.laptop.yaml: schema", id="invalid_file"),
+    pytest.param({"arena.laptop.yaml": laptop_arena()}, {"HIVE_FLEET": "desktop"},
+                 "FAIL  arena/arena.desktop.yaml: missing", id="active_profile_file_missing"),
+    pytest.param({"arena.laptop.yaml": laptop_arena(), "arena.prod.yaml": laptop_arena()}, {"HIVE_FLEET": "laptop"},
+                 "FAIL  arena/arena.prod.yaml: unknown profile", id="unknown_profile_file"),
+    pytest.param({"arena.laptop.yaml": laptop_arena(), "arena.desktop.yaml": laptop_arena()}, {"HIVE_FLEET": "laptop"},
+                 "FAIL  arena/arena.desktop.yaml: profile must be 'desktop'", id="desktop_file_checked_too"),
+    pytest.param({"arena.laptop.yaml": "a: 1\na: 2\n"}, {"HIVE_FLEET": "laptop"}, "duplicate key 'a'",
+                 id="duplicate_yaml_key"),
+    pytest.param({"arena.laptop.yaml": laptop_arena()}, {}, "FAIL  profile: HIVE_FLEET", id="profile_unresolved"),
+]
+
+
+@pytest.mark.parametrize("files, environ, expect", LINT_REJECTED)
+def test_lint_rejected(tmp_path, capsys, files, environ, expect):
+    root = make_root(tmp_path, files)
+    assert arena.main(["lint", "--root", str(root)], environ=environ) == 1
+    lines = capsys.readouterr().out.splitlines()
+    print("\n".join(lines))
+    assert any(expect in line for line in lines), lines
+    assert lines[-1] == f"ARENA LINT: FAIL ({sum(1 for line in lines if line.startswith('FAIL  '))} problems)"
+
+
+def test_cli_usage_error_exits_2():
+    result = subprocess.run([sys.executable, str(ARENA_PY)], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 2
+    assert result.stdout == ""
+
+
+def test_lint_accepts_valid_temp_root(tmp_path, capsys):
+    root = make_root(tmp_path, {"arena.laptop.yaml": laptop_arena(), "arena.desktop.yaml": desktop_arena()})
+    assert arena.main(["lint", "--root", str(root)], environ={"HIVE_FLEET": "desktop"}) == 0
+    assert capsys.readouterr().out.splitlines() == ["ARENA LINT: OK"]
+
+
+def test_builders_are_valid_controls():
+    assert arena.validate_arena(laptop_arena(), "laptop") == []
+    assert arena.validate_arena(desktop_arena(), "desktop") == []
+    rotated = with_in(laptop_arena(), "obstacles", 0, yaw=0.7)
+    assert arena.validate_arena(rotated, "laptop") == []
+
+
+# ---------------------------------------------------------------- the real arena file (after the rejections)
+
+
+def test_real_laptop_arena_is_contract_3_and_validates():
+    data = arena.load_arena(REAL_LAPTOP_ARENA)
+    assert data == laptop_arena()
+    assert arena.validate_arena(data, "laptop") == []
+
+
+def test_real_laptop_arena_header_says_emulated_units_frame_and_hive_ids():
+    header = REAL_LAPTOP_ARENA.read_text(encoding="utf-8").split("\nschema:")[0]
+    for word in ("emulated", "metres", "radians", "south-west", "Hive location ids"):
+        assert word in header
+
+
+def test_real_cli_lint_ok():
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/tmp"),
+           "LANG": "C.UTF-8", "HIVE_FLEET": "laptop"}
+    result = subprocess.run([sys.executable, str(ARENA_PY), "lint"], env=env, capture_output=True, text=True,
+                            timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines() == ["ARENA LINT: OK"]

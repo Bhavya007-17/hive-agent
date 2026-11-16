@@ -1,0 +1,32 @@
+# HIVE arena, profile "laptop": the emulator's arena (evidence: emulated). It exists only inside
+# hive_car_emulator; no real floor is described here (that is arena/arena.desktop.yaml, never emulated).
+# Units: metres and radians; colours are 8-bit RGB. Frame "arena": origin at the south-west corner,
+# x east, y north, yaw counter-clockwise from +x.
+# Zone and route ids are Hive location ids (hive backend/hive_exec/sim/fake_world.py).
+#   check:  HIVE_FLEET=laptop python3 scripts/arena.py lint
+schema: hive.arena.v1
+profile: laptop
+evidence: emulated            # laptop arena exists only inside the emulator
+frame: {name: arena, origin: south-west corner, x: east, y: north, units: m, angles: rad}
+boundary: {x_min: 0.0, y_min: 0.0, x_max: 4.0, y_max: 3.0, wall_height_m: 0.30}
+surfaces: {floor_rgb: [120, 120, 118], background_rgb: [200, 205, 210], wall_rgb: [235, 235, 230], obstacle_rgb: [150, 110, 70]}
+colors: {red: [215, 30, 35], green: [40, 170, 70], blue: [35, 70, 210], yellow: [235, 205, 40]}
+walls:
+  - {id: divider, from: [1.2, 2.1], to: [1.2, 3.0], thickness_m: 0.04, height_m: 0.30}
+obstacles:
+  - {id: crate_1, shape: box, center: [2.6, 2.05], size: [0.30, 0.20], yaw: 0.0, height_m: 0.25}
+  - {id: post_1, shape: cylinder, center: [2.4, 1.0], radius_m: 0.06, height_m: 0.30}
+blocks:
+  - {id: red_block_1, label: red_block, color: red, center: [3.4, 2.4], yaw: 0.0, size_m: 0.05, mass_kg: 0.10}
+zones:        # ids are Hive location ids (hive backend/hive_exec/sim/fake_world.py); rect = [x_min, y_min, x_max, y_max]
+  - {id: dropoff_zone, rect: [0.2, 0.2, 0.9, 0.9]}
+  - {id: lidar_post, rect: [0.2, 1.2, 0.9, 1.8]}
+  - {id: camera_post, rect: [1.5, 2.2, 2.1, 2.8]}
+  - {id: pickup_zone, rect: [3.0, 2.0, 3.8, 2.8]}
+  - {id: work_area, rect: [2.4, 1.4, 3.9, 2.9]}
+routes:
+  - {id: pickup_corridor, from: dropoff_zone, to: pickup_zone, waypoints: [[0.55, 0.55], [3.4, 0.55], [3.4, 2.2]]}
+start_poses:
+  camera_01: {x: 1.8, y: 2.5, yaw: 0.0}
+  lidar_01: {x: 0.55, y: 1.5, yaw: 0.0}
+  gripper_01: {x: 0.55, y: 0.55, yaw: 0.0}
