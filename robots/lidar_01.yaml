@@ -1,0 +1,158 @@
+# Robot body of lidar_01, the LiDAR RC car (schema hive.body.v1). Every fact carries its evidence class:
+#   declared  read in a pinned source checkout: `source` cites <source>:<path>:<line>[-<line>] and `contains`
+#             quotes text found in those lines (python3 scripts/body.py lint verifies both)
+#   inferred  derived, not read directly: `note` says from what
+#   unknown   value null; never defaults to a number. robots/lidar_01.emulated.yaml fills it with ASSUMED
+#             values on the laptop profile only.
+schema: hive.body.v1
+robot_id: lidar_01
+sources:
+  lid-bot-ws:
+    url: https://github.com/eshaqam23/lid-bot-ws
+    commit: "87ba556ebeef13a058d1f2f0b5998de6a105ece0"
+  sllidar_ros2:
+    url: https://github.com/Slamtec/sllidar_ros2
+    commit: "34300099fadfc772965962dec837bf436706188f"
+    note: upstream HEAD on 2026-11-14; the commit checked out on the car is unknown
+facts:
+  drive.cmd_topic:
+    value: /cmd_vel
+    evidence: declared
+    source: "lid-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:16-21"
+    contains: "'cmd_vel',"
+    note: relative name cmd_vel; the node has no namespace
+  drive.cmd_type:
+    value: geometry_msgs/msg/Twist
+    evidence: declared
+    source: "lid-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:16-21"
+    contains: "self.create_subscription(\n            Twist,"
+    note: Twist is imported from geometry_msgs.msg at motor_commands.py:3
+  drive.cmd_qos_depth:
+    value: 10
+    evidence: declared
+    source: "lid-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:16-21"
+    contains: "self.cmd_vel_callback,\n            10"
+  drive.bridge_node:
+    value: motor_commands
+    evidence: declared
+    source: "lid-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:13"
+    contains: "super().__init__('motor_commands')"
+    note: >-
+      lid-bot-ws src/robot_bringup/launch/start_rc.launch.py:26-30 defines this node, but :50 leaves it
+      commented out of the LaunchDescription; how the bridge is started on the car is unknown
+  drive.debug_topics:
+    value: [/ros_data, /esp_data]
+    evidence: declared
+    source: "lid-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:23-24"
+    contains: "'esp_data', 10)\n        self.ros_pub = self.create_publisher(String, 'ros_data'"
+    note: std_msgs/msg/String, relative names, the node has no namespace
+  drive.wheel_base_m:
+    value: 0.2032
+    evidence: declared
+    source: "lid-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:32"
+    contains: "wheel_base = 0.2032"
+  drive.pwm_full_scale_mps:
+    value: 0.5
+    evidence: declared
+    source: "lid-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:48"
+    contains: "left_speed / 0.5 * 255"
+  drive.pwm_max:
+    value: 255
+    evidence: declared
+    source: "lid-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:48"
+    contains: "min(int(left_speed / 0.5 * 255), 255)"
+  drive.holds_last_command:
+    value: true
+    evidence: declared
+    source: "lid-bot-ws:src/motor_logic/motor_logic.ino:42-57"
+    contains: "if (Serial.available()) {"
+    note: the loop acts only inside if (Serial.available()); no timeout stops the motors
+  drive.pwm_start: {value: null, evidence: unknown}
+  drive.pwm_dead: {value: null, evidence: unknown}
+  drive.top_speed_mps: {value: null, evidence: unknown}
+  drive.left_gain: {value: null, evidence: unknown}
+  drive.right_gain: {value: null, evidence: unknown}
+  drive.motor_time_constant_s: {value: null, evidence: unknown}
+  body.length_m: {value: null, evidence: unknown}
+  body.width_m: {value: null, evidence: unknown}
+  body.height_m: {value: null, evidence: unknown}
+  body.color_rgb: {value: null, evidence: unknown}
+  lidar.topic:
+    value: /scan
+    evidence: declared
+    source: "sllidar_ros2:src/sllidar_node.cpp:62"
+    contains: 'create_publisher<sensor_msgs::msg::LaserScan>("scan"'
+    note: relative name scan; the node is launched without a namespace
+  lidar.type:
+    value: sensor_msgs/msg/LaserScan
+    evidence: declared
+    source: "sllidar_ros2:src/sllidar_node.cpp:62"
+    contains: "sensor_msgs::msg::LaserScan"
+  lidar.qos_depth:
+    value: 10
+    evidence: declared
+    source: "sllidar_ros2:src/sllidar_node.cpp:62"
+    contains: "rclcpp::QoS(rclcpp::KeepLast(10))"
+  lidar.node:
+    value: sllidar_node
+    evidence: declared
+    source: "sllidar_ros2:launch/view_sllidar_a1_launch.py:66"
+    contains: "name='sllidar_node'"
+    note: >-
+      lid-bot-ws src/robot_bringup/launch/start_rc.launch.py:38 includes view_sllidar_a1_launch.py with
+      'scan_mode': 'Standard' (:42); the A1 launch file's own default is 'Sensitivity' (:20)
+  lidar.frame_id:
+    value: laser
+    evidence: declared
+    source: "sllidar_ros2:launch/view_sllidar_a1_launch.py:17"
+    contains: "LaunchConfiguration('frame_id', default='laser')"
+  lidar.services:
+    value: [/start_motor, /stop_motor]
+    evidence: declared
+    source: "sllidar_ros2:src/sllidar_node.cpp:303-306"
+    contains: 'create_service<std_srvs::srv::Empty>("stop_motor"'
+    note: std_srvs/srv/Empty; :305 creates start_motor the same way; relative names, no namespace
+  lidar.invalid_is_inf:
+    value: true
+    evidence: declared
+    source: "sllidar_ros2:src/sllidar_node.cpp:246-247"
+    contains: "std::numeric_limits<float>::infinity()"
+    note: >-
+      a zero distance (no return) is published as +inf; :244-251 is the branch taken with angle
+      compensation (reverse_data, :233)
+  lidar.beams:
+    value: 360
+    evidence: inferred
+    note: >-
+      sllidar_node.cpp:374 publishes 360*angle_compensate_multiple bins, with angle_compensate true at
+      view_sllidar_a1_launch.py:19; multiple 1 assumed for the A1 in Standard mode
+  lidar.angle_min_rad:
+    value: -3.141592653589793
+    evidence: inferred
+    note: sllidar_node.cpp:216-219 with angle_min 0 / angle_max 360 deg from :369-370 (float32 in the message)
+  lidar.angle_max_rad:
+    value: 3.141592653589793
+    evidence: inferred
+    note: sllidar_node.cpp:216-219 with angle_min 0 / angle_max 360 deg from :369-370 (float32 in the message)
+  lidar.range_min_m:
+    value: 0.15
+    evidence: inferred
+    note: >-
+      plan A0E "0.15-12 m"; CONFLICT: upstream sllidar_node.cpp:228 sets range_min = 0.05; the car's
+      checkout is unpinned; Phase D0 decides
+  lidar.range_max_m:
+    value: 12.0
+    evidence: inferred
+    note: plan A0E "0.15-12 m"; sllidar_node.cpp:229 uses the scan mode's max_distance
+  lidar.intensity_valid:
+    value: 47.0
+    evidence: inferred
+    note: sllidar_node.cpp:250 publishes quality >> 2; 47 is the usual A1 value, not read from the car
+  lidar.rate_hz: {value: null, evidence: unknown}
+  lidar.sample_rate_hz: {value: null, evidence: unknown}
+  lidar.min_detect_m: {value: null, evidence: unknown}
+  lidar.noise_sigma_m: {value: null, evidence: unknown}
+  lidar.dropout_prob: {value: null, evidence: unknown}
+  lidar.mount_x_m: {value: null, evidence: unknown}
+  lidar.mount_y_m: {value: null, evidence: unknown}
+  lidar.mount_yaw_rad: {value: null, evidence: unknown}

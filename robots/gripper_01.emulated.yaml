@@ -1,0 +1,30 @@
+# Emulated overlay of gripper_01 (schema hive.body-emulated.v1). Every value is ASSUMED: nobody has read or
+# measured it on the car. It only fills facts robots/gripper_01.yaml leaves unknown, and is read only on the
+# laptop profile or for the emulator. Commissioning (robots/gripper_01.measured.yaml) and Phase D0 replace it.
+schema: hive.body-emulated.v1
+robot_id: gripper_01
+facts:
+  drive.pwm_start: {value: 58, evidence: emulated, note: "ASSUMED: a wheel with PWM below 58 does not turn"}
+  drive.pwm_dead: {value: 36, evidence: emulated, note: "ASSUMED: PWM where the linear speed model crosses zero"}
+  drive.top_speed_mps: {value: 0.44, evidence: emulated, note: "ASSUMED: true wheel speed at PWM 255"}
+  drive.left_gain: {value: 1.0, evidence: emulated, note: "ASSUMED: left wheel speed factor"}
+  drive.right_gain:
+    value: 0.97
+    evidence: emulated
+    note: "ASSUMED: right wheel 3 % slower, so the car curves right when told to go straight"
+  drive.motor_time_constant_s: {value: 0.18, evidence: emulated, note: "ASSUMED: first-order lag of wheel speed"}
+  drive.debug_topics:
+    value: []
+    evidence: emulated
+    note: "ASSUMED: this car's bridge is not known to publish /ros_data or /esp_data; the emulator publishes none"
+  body.length_m: {value: 0.26, evidence: emulated, note: "ASSUMED: footprint length, centred on the axle midpoint"}
+  body.width_m: {value: 0.22, evidence: emulated, note: "ASSUMED: footprint width"}
+  body.height_m: {value: 0.11, evidence: emulated, note: "ASSUMED: body height"}
+  body.color_rgb: {value: [90, 50, 50], evidence: emulated, note: "ASSUMED: dark red in other cars' images"}
+  gripper.node: {value: gripper_node, evidence: emulated, note: "ASSUMED: node name of the gripper driver"}
+  gripper.qos_depth: {value: 10, evidence: emulated, note: "ASSUMED: subscriber history depth"}
+  gripper.starts_open: {value: true, evidence: emulated, note: "ASSUMED: jaws open at power-up"}
+  gripper.actuation_s: {value: 0.4, evidence: emulated, note: "ASSUMED: time from command to jaw state change"}
+  gripper.jaw_x_min_m: {value: 0.13, evidence: emulated, note: "ASSUMED: jaw region starts 13 cm ahead of the axle"}
+  gripper.jaw_x_max_m: {value: 0.21, evidence: emulated, note: "ASSUMED: jaw region ends 21 cm ahead of the axle"}
+  gripper.jaw_half_width_m: {value: 0.045, evidence: emulated, note: "ASSUMED: jaw region 9 cm wide"}

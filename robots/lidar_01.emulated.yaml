@@ -1,0 +1,37 @@
+# Emulated overlay of lidar_01 (schema hive.body-emulated.v1). Every value is ASSUMED: nobody has read or
+# measured it on the car. It only fills facts robots/lidar_01.yaml leaves unknown, and is read only on the
+# laptop profile or for the emulator. Commissioning (robots/lidar_01.measured.yaml) and Phase D0 replace it.
+schema: hive.body-emulated.v1
+robot_id: lidar_01
+facts:
+  drive.pwm_start: {value: 60, evidence: emulated, note: "ASSUMED: a wheel with PWM below 60 does not turn"}
+  drive.pwm_dead: {value: 40, evidence: emulated, note: "ASSUMED: PWM where the linear speed model crosses zero"}
+  drive.top_speed_mps: {value: 0.45, evidence: emulated, note: "ASSUMED: true wheel speed at PWM 255"}
+  drive.left_gain: {value: 1.0, evidence: emulated, note: "ASSUMED: left wheel speed factor"}
+  drive.right_gain:
+    value: 0.98
+    evidence: emulated
+    note: "ASSUMED: right wheel 2 % slower, so the car curves right when told to go straight"
+  drive.motor_time_constant_s: {value: 0.15, evidence: emulated, note: "ASSUMED: first-order lag of wheel speed"}
+  body.length_m: {value: 0.26, evidence: emulated, note: "ASSUMED: footprint length, centred on the axle midpoint"}
+  body.width_m: {value: 0.22, evidence: emulated, note: "ASSUMED: footprint width"}
+  body.height_m: {value: 0.14, evidence: emulated, note: "ASSUMED: body height including the lidar"}
+  body.color_rgb: {value: [50, 55, 90], evidence: emulated, note: "ASSUMED: dark blue in other cars' images"}
+  lidar.rate_hz: {value: 7.2, evidence: emulated, note: "ASSUMED: scans per second (plan A0E: about 7 Hz)"}
+  lidar.sample_rate_hz:
+    value: 2000.0
+    evidence: emulated
+    note: >-
+      ASSUMED: RPLIDAR A1 Standard mode; with angle compensation into 360 bins this leaves about a quarter
+      of the bins without a return each scan
+  lidar.min_detect_m: {value: 0.15, evidence: emulated, note: "ASSUMED: closer hits give no return"}
+  lidar.noise_sigma_m: {value: 0.015, evidence: emulated, note: "ASSUMED: Gaussian range noise (plan: 1-2 cm)"}
+  lidar.dropout_prob: {value: 0.01, evidence: emulated, note: "ASSUMED: extra per-beam chance of no return"}
+  lidar.mount_x_m: {value: 0.0, evidence: emulated, note: "ASSUMED: the lidar sits on the axle midpoint"}
+  lidar.mount_y_m: {value: 0.0, evidence: emulated, note: "ASSUMED: the lidar sits on the axle midpoint"}
+  lidar.mount_yaw_rad:
+    value: 3.141592653589793
+    evidence: emulated
+    note: >-
+      ASSUMED: lidar 0 deg points at the front of the car, which sllidar_node publishes at angle pi of
+      frame laser

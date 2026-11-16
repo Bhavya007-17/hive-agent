@@ -1,0 +1,35 @@
+# Emulated overlay of camera_01 (schema hive.body-emulated.v1). Every value is ASSUMED: nobody has read or
+# measured it on the car. It only fills facts robots/camera_01.yaml leaves unknown, and is read only on the
+# laptop profile or for the emulator. Commissioning (robots/camera_01.measured.yaml) and Phase D0 replace it.
+schema: hive.body-emulated.v1
+robot_id: camera_01
+facts:
+  drive.pwm_start: {value: 62, evidence: emulated, note: "ASSUMED: a wheel with PWM below 62 does not turn"}
+  drive.pwm_dead: {value: 38, evidence: emulated, note: "ASSUMED: PWM where the linear speed model crosses zero"}
+  drive.top_speed_mps: {value: 0.46, evidence: emulated, note: "ASSUMED: true wheel speed at PWM 255"}
+  drive.left_gain:
+    value: 0.97
+    evidence: emulated
+    note: "ASSUMED: left wheel 3 % slower, so the car curves left when told to go straight"
+  drive.right_gain: {value: 1.0, evidence: emulated, note: "ASSUMED: right wheel speed factor"}
+  drive.motor_time_constant_s: {value: 0.15, evidence: emulated, note: "ASSUMED: first-order lag of wheel speed"}
+  drive.debug_topics:
+    value: []
+    evidence: emulated
+    note: "ASSUMED: this car's bridge is not known to publish /ros_data or /esp_data; the emulator publishes none"
+  body.length_m: {value: 0.26, evidence: emulated, note: "ASSUMED: footprint length, centred on the axle midpoint"}
+  body.width_m: {value: 0.22, evidence: emulated, note: "ASSUMED: footprint width"}
+  body.height_m: {value: 0.11, evidence: emulated, note: "ASSUMED: body height"}
+  body.color_rgb: {value: [60, 60, 65], evidence: emulated, note: "ASSUMED: dark grey in other cars' images"}
+  camera.node: {value: camera_node, evidence: emulated, note: "ASSUMED: node name of the camera driver"}
+  camera.frame_id: {value: camera, evidence: emulated, note: "ASSUMED: header.frame_id of the images"}
+  camera.qos_depth: {value: 10, evidence: emulated, note: "ASSUMED: publisher history depth"}
+  camera.width: {value: 640, evidence: emulated, note: "ASSUMED: image width in pixels (plan A0E: 640x480)"}
+  camera.height: {value: 480, evidence: emulated, note: "ASSUMED: image height in pixels (plan A0E: 640x480)"}
+  camera.encoding: {value: rgb8, evidence: emulated, note: "ASSUMED: pixel encoding"}
+  camera.rate_hz: {value: 5.0, evidence: emulated, note: "ASSUMED; plan A0E: 640x480 at about 5 Hz"}
+  camera.hfov_deg: {value: 69.0, evidence: emulated, note: "ASSUMED: horizontal field of view of the pinhole"}
+  camera.mount_x_m: {value: 0.10, evidence: emulated, note: "ASSUMED: optical centre 10 cm ahead of the axle midpoint"}
+  camera.mount_z_m: {value: 0.12, evidence: emulated, note: "ASSUMED: optical centre 12 cm above the floor"}
+  camera.pitch_down_deg: {value: 12.0, evidence: emulated, note: "ASSUMED: camera tilted 12 degrees below the horizon"}
+  camera.noise_sigma: {value: 2.0, evidence: emulated, note: "ASSUMED: Gaussian pixel noise in 8-bit counts"}
