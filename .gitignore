@@ -22,3 +22,6 @@ knowledge/cache/
 /log/
 
 node_modules/
+
+# coverage data from local test runs
+.coverage
