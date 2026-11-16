@@ -1,0 +1,102 @@
+{
+  "schema": "hive.interface.v1",
+  "robot_id": "camera_01",
+  "evidence": "emulated",
+  "profile": "laptop",
+  "domain_id": 91,
+  "captured_at": "2026-11-16T17:59:07Z",
+  "capture": {
+    "tool": "scripts/interface_manifest.py",
+    "seconds": 6.0,
+    "rmw": "rmw_cyclonedds_cpp",
+    "ignored_nodes": [
+      "/rosapi",
+      "/rosapi_params",
+      "/rosbridge_websocket"
+    ],
+    "notes": []
+  },
+  "nodes": [
+    "/camera_node",
+    "/motor_commands"
+  ],
+  "topics": [
+    {
+      "name": "/camera/raw",
+      "type": "sensor_msgs/msg/Image",
+      "publishers": [
+        {
+          "node": "/camera_node",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": 5.0,
+      "frame_id": "camera",
+      "sample": {
+        "width": 640,
+        "height": 480,
+        "encoding": "rgb8",
+        "step": 1920,
+        "is_bigendian": 0
+      }
+    },
+    {
+      "name": "/cmd_vel",
+      "type": "geometry_msgs/msg/Twist",
+      "publishers": [],
+      "subscribers": [
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/parameter_events",
+      "type": "rcl_interfaces/msg/ParameterEvent",
+      "publishers": [
+        {
+          "node": "/camera_node",
+          "reliability": "reliable",
+          "durability": "volatile"
+        },
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/rosout",
+      "type": "rcl_interfaces/msg/Log",
+      "publishers": [
+        {
+          "node": "/camera_node",
+          "reliability": "reliable",
+          "durability": "transient_local"
+        },
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "transient_local"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    }
+  ],
+  "services": []
+}

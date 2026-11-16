@@ -1,0 +1,96 @@
+{
+  "schema": "hive.interface.v1",
+  "robot_id": "gripper_01",
+  "evidence": "emulated",
+  "profile": "laptop",
+  "domain_id": 93,
+  "captured_at": "2026-11-16T17:59:50Z",
+  "capture": {
+    "tool": "scripts/interface_manifest.py",
+    "seconds": 6.0,
+    "rmw": "rmw_cyclonedds_cpp",
+    "ignored_nodes": [
+      "/rosapi",
+      "/rosapi_params",
+      "/rosbridge_websocket"
+    ],
+    "notes": []
+  },
+  "nodes": [
+    "/gripper_node",
+    "/motor_commands"
+  ],
+  "topics": [
+    {
+      "name": "/cmd_vel",
+      "type": "geometry_msgs/msg/Twist",
+      "publishers": [],
+      "subscribers": [
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/gripper_open",
+      "type": "std_msgs/msg/Bool",
+      "publishers": [],
+      "subscribers": [
+        {
+          "node": "/gripper_node",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/parameter_events",
+      "type": "rcl_interfaces/msg/ParameterEvent",
+      "publishers": [
+        {
+          "node": "/gripper_node",
+          "reliability": "reliable",
+          "durability": "volatile"
+        },
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/rosout",
+      "type": "rcl_interfaces/msg/Log",
+      "publishers": [
+        {
+          "node": "/gripper_node",
+          "reliability": "reliable",
+          "durability": "transient_local"
+        },
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "transient_local"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    }
+  ],
+  "services": []
+}
