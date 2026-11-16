@@ -9,6 +9,9 @@ The fleet files at the repo root describe the robots of one machine profile:
 The active profile comes from HIVE_FLEET (environment), else from the HIVE_FLEET= line in the
 repo's .env. It is never guessed from the machine.
 
+A robot may name its camera stream with camera_topic + camera_type (both or neither);
+emulated_cars() hands the laptop's emulated cars to scripts/emulator_config.py.
+
     python3 scripts/fleet.py profile           print the active profile
     python3 scripts/fleet.py lint              validate both fleet files and the pair
     python3 scripts/fleet.py env <robot_id>    print eval-safe export lines for one robot
@@ -23,7 +26,7 @@ import re
 import sys
 from pathlib import Path
 
-import yaml
+from strict_yaml import StrictYamlError, load_yaml_strict
 
 SCHEMA = "hive.fleet.v1"
 PROFILES = ("laptop", "desktop")
@@ -35,9 +38,12 @@ LAPTOP_IP = "127.0.0.1"
 
 TOP_KEYS = ("schema", "profile", "hive_domain_id", "emulator_control_domain_id", "robots")
 ROBOT_REQUIRED_KEYS = ("id", "ip", "domain_id", "rosbridge_port", "emulated")
-ROBOT_OPTIONAL_KEYS = ("placeholder",)
+ROBOT_OPTIONAL_KEYS = ("placeholder", "camera_topic", "camera_type")
 ROBOT_ID_PATTERN = r"[a-z][a-z0-9_]*"
 _ROBOT_ID_RE = re.compile(ROBOT_ID_PATTERN)
+CAMERA_TOPIC_PATTERN = r"/[A-Za-z0-9_]+(/[A-Za-z0-9_]+)*"
+_CAMERA_TOPIC_RE = re.compile(CAMERA_TOPIC_PATTERN)
+CAMERA_TYPE = "sensor_msgs/msg/Image"
 # Values printed for eval are ints, canonical IPv4 or fixed literals; this re-checks them.
 _SHELL_SAFE_RE = re.compile(r"[A-Za-z0-9.]+")
 
@@ -51,48 +57,12 @@ class FleetError(Exception):
 # ------------------------------------------------------------------------------- loading
 
 
-def _first_duplicate_key(root):
-    """The first duplicate scalar key node in a composed YAML node tree, else None.
-
-    yaml.safe_load silently keeps the last of two equal keys, so a typo'd second
-    `domain_id:` would pass unseen; this walks the node tree (no objects are built).
-    """
-    stack, visited = [root], set()
-    while stack:
-        node = stack.pop()
-        if node is None or id(node) in visited:
-            continue
-        visited.add(id(node))
-        if isinstance(node, yaml.MappingNode):
-            seen = set()
-            for key_node, value_node in node.value:
-                if isinstance(key_node, yaml.ScalarNode) and key_node.tag != "tag:yaml.org,2002:merge":
-                    ident = (key_node.tag, key_node.value)
-                    if ident in seen:
-                        return key_node
-                    seen.add(ident)
-                stack += [key_node, value_node]
-        elif isinstance(node, yaml.SequenceNode):
-            stack += node.value
-    return None
-
-
 def load_fleet(path):
-    """Parse one fleet file with yaml.safe_load; duplicate keys refused. Raises FleetError."""
-    path = Path(path)
+    """Parse one fleet file with the strict loader (duplicate keys refused). Raises FleetError."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise FleetError(f"cannot read {path}: {getattr(exc, 'strerror', None) or exc}") from exc
-    try:
-        duplicate = _first_duplicate_key(yaml.compose(text, Loader=yaml.SafeLoader))
-        if duplicate is not None:
-            line = duplicate.start_mark.line + 1
-            raise FleetError(f"invalid YAML in {path.name}: duplicate key {duplicate.value!r} at line {line}")
-        return yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        detail = " ".join(str(exc).split())
-        raise FleetError(f"invalid YAML in {path.name}: {detail}") from exc
+        return load_yaml_strict(path)
+    except StrictYamlError as exc:
+        raise FleetError(str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------- validation
@@ -130,6 +100,27 @@ def _desktop_ip_problem(ip):
     if addr.is_unspecified or addr.is_multicast or addr.is_reserved:
         return f"ip {ip} cannot be a car's address (unspecified, multicast or reserved)"
     return None
+
+
+def _camera_problems(where, robot):
+    """Problems with the optional camera_topic / camera_type pair of one robot."""
+    present = [k for k in ("camera_topic", "camera_type") if k in robot]
+    if not present:
+        return []
+    if len(present) == 1:
+        return [f"{where}: camera_topic and camera_type go together: give both or neither (only {present[0]} given)"]
+    problems = []
+    topic, ctype = robot["camera_topic"], robot["camera_type"]
+    if not (isinstance(topic, str) and _CAMERA_TOPIC_RE.fullmatch(topic)):
+        problems.append(
+            f"{where}: camera_topic must be an absolute ROS topic name matching ^{CAMERA_TOPIC_PATTERN}$, got {topic!r}"
+        )
+    if ctype != CAMERA_TYPE:
+        problems.append(
+            f"{where}: camera_type must be exactly {CAMERA_TYPE!r}, the only type the emulator renders today; "
+            f"got {ctype!r}"
+        )
+    return problems
 
 
 def _validate_robot(index, robot, profile):
@@ -172,6 +163,7 @@ def _validate_robot(index, robot, profile):
     placeholder_ok = isinstance(placeholder, bool)
     if not placeholder_ok:
         problems.append(f"{where}: placeholder must be a boolean, got {_type_name(placeholder)} {placeholder!r}")
+    problems += _camera_problems(where, robot)
 
     if profile == "laptop":
         if emulated is False:
@@ -336,6 +328,31 @@ def robot_env(data, profile, robot_id):
     if profile == "desktop":
         return {**env, "ROS_STATIC_PEERS": str(ipaddress.IPv4Address(robot["ip"]))}
     return env
+
+
+def emulated_cars(data):
+    """One new dict per robot of a validated laptop fleet: what the emulator needs to start each car.
+
+    Keys: id, domain_id, rosbridge_port, camera_topic and camera_type (None when the robot gives none).
+    Raises FleetError for any other profile or a fleet that does not validate (every laptop robot
+    must be emulated: true).
+    """
+    profile = data.get("profile") if isinstance(data, dict) else None
+    if profile != "laptop":
+        raise FleetError(f"emulated cars are defined only by the laptop fleet (profile 'laptop'), got {profile!r}")
+    problems = validate_fleet(data, "laptop")
+    if problems:
+        raise FleetError(f"fleet.laptop.yaml does not validate ({len(problems)} problems): " + "; ".join(problems))
+    return [
+        {
+            "id": robot["id"],
+            "domain_id": robot["domain_id"],
+            "rosbridge_port": robot["rosbridge_port"],
+            "camera_topic": robot.get("camera_topic"),
+            "camera_type": robot.get("camera_type"),
+        }
+        for robot in data["robots"]
+    ]
 
 
 def env_lines(env):

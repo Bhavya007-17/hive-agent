@@ -3,7 +3,8 @@
 # Active when HIVE_FLEET=laptop (environment variable, else the HIVE_FLEET= line in .env).
 #
 # fleet.laptop.yaml and fleet.desktop.yaml MUST list the same robot ids with the same
-# domain_id and rosbridge_port; only ip / emulated / placeholder differ between them.
+# domain_id and rosbridge_port; only ip / emulated / placeholder (and the emulator's camera keys
+# below) differ between them.
 #   check:  python3 scripts/fleet.py lint
 #   use:    source scripts/fleet_env.sh <robot_id>
 #
@@ -18,6 +19,10 @@ robots:
     domain_id: 91
     rosbridge_port: 9091
     emulated: true
+    # The camera stream the emulator publishes: the Hive preset (hive src/App.jsx:30). Set it to the
+    # real car's topic and type once Phase D0 has observed them.
+    camera_topic: /camera/raw
+    camera_type: sensor_msgs/msg/Image
   - id: lidar_01
     ip: 127.0.0.1
     domain_id: 92

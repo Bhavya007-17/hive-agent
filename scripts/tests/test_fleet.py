@@ -808,3 +808,143 @@ def test_wrapper_refuses_unexpected_resolver_output_all_or_nothing(tmp_path):
     assert "env ROS_DOMAIN_ID unset" in lines
     assert "exports unchanged" in lines
     assert not pwned.exists()
+
+
+# ======================================================================================
+# Phase A0E additions: optional camera keys and emulated_cars(). The tests above are unchanged.
+# ======================================================================================
+
+CAMERA_KEYS = {"camera_topic": "/camera/raw", "camera_type": "sensor_msgs/msg/Image"}
+
+
+def with_camera(data, index=0, **changes):
+    return with_robot(data, index, **{**CAMERA_KEYS, **changes})
+
+
+def assert_rejected_verbose(problems, expect):
+    print("REJECTED: " + " | ".join(problems))
+    assert_rejected(problems, expect)
+
+
+# ---------------------------------------------------------------- camera keys: rejections
+
+TOPIC_PATTERN_MSG = "camera_topic must be"
+ONLY_IMAGE_MSG = "the only type the emulator renders today"
+
+CAMERA_REJECTED = [
+    pytest.param(
+        lambda: with_robot(laptop_fleet(), 0, camera_topic="/camera/raw"), "laptop", "both or neither",
+        id="topic_without_type",
+    ),
+    pytest.param(
+        lambda: with_robot(laptop_fleet(), 0, camera_type="sensor_msgs/msg/Image"), "laptop", "both or neither",
+        id="type_without_topic",
+    ),
+    pytest.param(lambda: with_camera(laptop_fleet(), camera_topic="camera/raw"), "laptop", TOPIC_PATTERN_MSG,
+                 id="topic_relative"),
+    pytest.param(lambda: with_camera(laptop_fleet(), camera_topic="/camera/raw/"), "laptop", TOPIC_PATTERN_MSG,
+                 id="topic_trailing_slash"),
+    pytest.param(lambda: with_camera(laptop_fleet(), camera_topic="/camera//raw"), "laptop", TOPIC_PATTERN_MSG,
+                 id="topic_empty_segment"),
+    pytest.param(lambda: with_camera(laptop_fleet(), camera_topic="/camera-raw"), "laptop", TOPIC_PATTERN_MSG,
+                 id="topic_dash"),
+    pytest.param(lambda: with_camera(laptop_fleet(), camera_topic="/camera raw"), "laptop", TOPIC_PATTERN_MSG,
+                 id="topic_space"),
+    pytest.param(lambda: with_camera(laptop_fleet(), camera_topic="/"), "laptop", TOPIC_PATTERN_MSG,
+                 id="topic_root_only"),
+    pytest.param(lambda: with_camera(laptop_fleet(), camera_topic=""), "laptop", TOPIC_PATTERN_MSG, id="topic_empty"),
+    pytest.param(lambda: with_camera(laptop_fleet(), camera_topic="/camera/raw\n"), "laptop", TOPIC_PATTERN_MSG,
+                 id="topic_trailing_newline"),
+    pytest.param(lambda: with_camera(laptop_fleet(), camera_topic=None), "laptop", TOPIC_PATTERN_MSG, id="topic_null"),
+    pytest.param(lambda: with_camera(laptop_fleet(), camera_topic=["/camera/raw"]), "laptop", TOPIC_PATTERN_MSG,
+                 id="topic_list"),
+    pytest.param(lambda: with_camera(laptop_fleet(), camera_type="sensor_msgs/msg/CompressedImage"), "laptop",
+                 ONLY_IMAGE_MSG, id="type_compressed_image"),
+    pytest.param(lambda: with_camera(laptop_fleet(), camera_type="sensor_msgs/Image"), "laptop", ONLY_IMAGE_MSG,
+                 id="type_ros1_name"),
+    pytest.param(lambda: with_camera(laptop_fleet(), camera_type=None), "laptop", ONLY_IMAGE_MSG, id="type_null"),
+    pytest.param(lambda: with_camera(desktop_fleet(), camera_topic="camera"), "desktop", TOPIC_PATTERN_MSG,
+                 id="desktop_topic_relative"),
+    pytest.param(lambda: with_robot(desktop_fleet(), 2, camera_type="sensor_msgs/msg/Image"), "desktop",
+                 "both or neither", id="desktop_type_without_topic"),
+]
+
+
+@pytest.mark.parametrize("build, profile, expect", CAMERA_REJECTED)
+def test_camera_keys_rejected(build, profile, expect):
+    assert_rejected_verbose(fleet.validate_fleet(build(), profile), expect)
+
+
+def test_cli_lint_fails_on_camera_topic_without_type(tmp_path):
+    laptop = with_robot(laptop_fleet(), 0, camera_topic="/camera/raw")
+    root = make_root(tmp_path, laptop=laptop, desktop=desktop_fleet())
+    result = run_cli("--root", str(root), "lint", env=base_env())
+    print(result.stdout)
+    assert result.returncode == 1
+    assert "both or neither" in result.stdout
+    assert result.stdout.splitlines()[-1] == "FLEET LINT: FAIL (1 problems)"
+
+
+# ---------------------------------------------------------------- emulated_cars: refusals
+
+EMULATED_CARS_REFUSED = [
+    pytest.param(desktop_fleet, "laptop", id="desktop_fleet"),
+    pytest.param(lambda: with_top(laptop_fleet(), profile="desktop"), "laptop", id="laptop_file_claims_desktop"),
+    pytest.param(lambda: without_top(laptop_fleet(), "profile"), "laptop", id="profile_missing"),
+    pytest.param(lambda: with_robot(laptop_fleet(), 1, emulated=False), "emulated: true", id="robot_not_emulated"),
+    pytest.param(lambda: without_robot_key(laptop_fleet(), 1, "emulated"), "'emulated'", id="robot_emulated_missing"),
+    pytest.param(lambda: with_robot(laptop_fleet(), 0, camera_topic="/camera/raw"), "both or neither",
+                 id="fleet_does_not_validate"),
+    pytest.param(lambda: None, "laptop", id="not_a_mapping"),
+]
+
+
+@pytest.mark.parametrize("build, expect", EMULATED_CARS_REFUSED)
+def test_emulated_cars_refused(build, expect):
+    with pytest.raises(fleet.FleetError) as excinfo:
+        fleet.emulated_cars(build())
+    print(f"REJECTED: {excinfo.value}")
+    assert expect in str(excinfo.value)
+
+
+# ---------------------------------------------------------------- camera keys / emulated_cars: acceptance
+
+
+def test_camera_keys_accepted_on_both_profiles():
+    assert fleet.validate_fleet(with_camera(laptop_fleet()), "laptop") == []
+    assert fleet.validate_fleet(with_camera(desktop_fleet()), "desktop") == []
+    assert fleet.validate_fleet(with_camera(laptop_fleet(), camera_topic="/cam_2/image_raw"), "laptop") == []
+
+
+def test_emulated_cars_lists_every_robot_with_camera_keys_or_none():
+    assert fleet.emulated_cars(with_camera(laptop_fleet())) == [
+        {"id": "camera_01", "domain_id": 91, "rosbridge_port": 9091,
+         "camera_topic": "/camera/raw", "camera_type": "sensor_msgs/msg/Image"},
+        {"id": "lidar_01", "domain_id": 92, "rosbridge_port": 9092, "camera_topic": None, "camera_type": None},
+        {"id": "gripper_01", "domain_id": 93, "rosbridge_port": 9093, "camera_topic": None, "camera_type": None},
+    ]
+
+
+def test_emulated_cars_returns_new_dicts():
+    data = with_camera(laptop_fleet())
+    before = copy.deepcopy(data)
+    cars = fleet.emulated_cars(data)
+    cars[0]["id"] = "changed"
+    assert data == before
+
+
+def test_real_laptop_fleet_gives_camera_01_the_hive_preset_camera_keys():
+    cars = {car["id"]: car for car in fleet.emulated_cars(fleet.load_fleet(REAL_LAPTOP))}
+    assert [cars["camera_01"]["camera_topic"], cars["camera_01"]["camera_type"]] == list(CAMERA_KEYS.values())
+    assert [cars[rid]["camera_topic"] for rid in ("lidar_01", "gripper_01")] == [None, None]
+
+
+def test_real_laptop_fleet_camera_comment_names_the_preset_and_phase_d0():
+    text = REAL_LAPTOP.read_text()
+    assert "src/App.jsx:30" in text
+    assert "D0" in text
+
+
+def test_real_desktop_fleet_has_no_camera_keys():
+    robots = fleet.load_fleet(REAL_DESKTOP)["robots"]
+    assert not [r["id"] for r in robots if "camera_topic" in r or "camera_type" in r]
