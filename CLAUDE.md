@@ -45,9 +45,9 @@ and, on desktop only, `ROS_STATIC_PEERS`. It refuses a robot that is still a pla
 | `hive_car_stack/` | ament_python. Per-car nodes that run on the agent machine, and launch files. |
 | `hive_car_emulator/` | ament_python. The laptop's stand-in cars (A0E). Never imported by `hive_agent`. |
 | `agenticros/` | Build script, generated per-car configs, local skill package. (empty until its phase) |
-| `robots/` | One YAML per robot body: car facts with their evidence class. (empty until its phase) |
-| `arena/` | `arena.<profile>.yaml`. (empty until its phase) |
-| `knowledge/` | `cache/` holds read-only clones of the car repos (gitignored, never built: `COLCON_IGNORE`). |
+| `robots/` | One YAML per robot body: car facts with their evidence class; `<id>.measured.yaml` and `<id>.emulated.yaml` overlays. |
+| `arena/` | `arena.<profile>.yaml`. The laptop arena exists only inside the emulator. |
+| `knowledge/` | `cache/` holds read-only clones of the car repos (gitignored, never built: `COLCON_IGNORE`). `emulated/<id>.json` and `observed/<id>.json` are interface manifests; an emulated one is never filed under `observed/`. |
 | `fleet.<profile>.yaml` | Robot ids, IPs, domain ids, rosbridge ports. Both files must agree on ids/domains/ports. Read them only through `scripts/fleet.py` (`robot_env`) or `fleet_env.sh`: a placeholder's numbers look real. |
 | `scripts/` | Gates and tools, listed below. Tests in `scripts/tests/`. |
 | `runs/` | Local run output and evidence. Gitignored. |
@@ -65,6 +65,17 @@ Scripts:
 | `fleet_env.sh` | Shell wrapper around `fleet.py env`. |
 | `llm_probe.py` | Lists models, makes one JSON-schema-constrained call with the model from `.env`. |
 | `pins.sh` | Pinned commits and paths, sourced by the others. |
+| `ros_local_env.sh` | Sourced: Jazzy + CycloneDDS + LOCALHOST discovery for everything that talks to an emulated car. |
+| `body.py`, `arena.py` | `lint` and resolvers for `robots/` and `arena/`. |
+| `emulator_config.py` | Builds the one JSON config the emulator runs from (fleet + robots + arena, laptop files). |
+| `emulators_up.sh`, `emulators_down.sh` | Start / stop the emulated cars: the world process and one rosbridge per car (9091-9093). State in `runs/emulators/`. |
+| `emu_ctl.py` | Emulator control channel from the shell (domain 99): truth, reset, obstacles, blocks, faults. Test scripts only, never agents. |
+| `graph_probe.py <domain>` | Topics of one ROS domain from a node of its own (no ros2 daemon). |
+| `rosbridge_probe.py` | Every robot of the active fleet through its rosbridge: topics, scan rate, one camera frame. |
+| `interface_manifest.py` | `capture <robot_id>` writes `knowledge/<evidence>/<robot_id>.json`; `diff a b` compares two. |
+| `a0e_quirks.py` | Quirk demonstrations with truth traces and judges: hold, deadband, link_drop, gripper. |
+| `check_isolation.sh` | Gate: agent code cannot reach the emulator or its control channel; no car id literal in core, emulator package or scripts. |
+| `a0e_selfcheck.sh` | The A0E laptop gate, every item first on a deliberately bad case. Starts and stops the emulators itself. |
 
 Tests: `.venv/bin/python -m pytest` from the repo root (source ROS first if a test needs rclpy).
 

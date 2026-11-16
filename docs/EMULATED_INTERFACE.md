@@ -140,7 +140,43 @@ movement, jaws open at power-up, node name, QoS. `/ros_data` and `/esp_data`: un
 (`/client_count`, `/connected_clients`) once `scripts/emulators_up.sh` has started it. On the desktop
 the same rosbridge runs on the agent machine in the car's domain.
 
+## Known differences from a real car
+
+- Every node of a car is a Python (rclpy) node in one shared process. Each carries its own `/rosout`
+  publisher with rcl's QoS, so the graph looks as it does with one process per node; the emulator
+  publishes nothing on it.
+- After a non-finite `/cmd_vel` the bridge loses its `/cmd_vel` subscriber and its debug publishers,
+  but the node itself (`/parameter_events`, parameter services) stays on the graph. On the real car
+  the whole node is destroyed.
+- `sllidar_node` is a C++ node on the real car; its parameters are not emulated.
+
+Phase D0 diffs `knowledge/emulated/<robot_id>.json` against `knowledge/observed/<robot_id>.json`
+(`scripts/interface_manifest.py diff`) and replaces what is ASSUMED here.
+
 ## What the emulator adds that no car has
 
 A control channel in ROS domain 99 (obstacles, blocks, reset, truth, faults). It is for test scripts.
 No rosbridge is started in domain 99, and nothing under `hive_agent/` or `hive_car_stack/` may name it.
+
+Node `emulator_control`; `std_msgs/msg/String` topics carrying one JSON object each: `/emu/request`
+(`{"id": "<unique>", "op": "<name>", ...}`), `/emu/reply` (`{"id", "ok": true, "result"}` or
+`{"id", "ok": false, "error"}`), `/emu/truth` (the truth object, 20 Hz). From the shell:
+`scripts/emu_ctl.py`; from Python: `hive_car_emulator.control_client.EmulatorControl`.
+
+| op | arguments | effect |
+|---|---|---|
+| `ping` | | car ids, simulated time, pid |
+| `truth` | | the truth object, once: true poses, wheel speeds and commands, blocks, attachments, faults, bridge state |
+| `reset` | | start poses, arena obstacles and blocks, motors off, faults cleared, dead bridges back |
+| `add_obstacle` / `remove_obstacle` | `obstacle` (arena dict) / `obstacle_id` | refused when it would overlap something |
+| `place_block` / `remove_block` | `block` (arena dict) / `block_id` | refused when it would overlap something |
+| `set_pose` | `car`, `x`, `y`, `yaw` | teleports a car and the block it holds |
+| `fault` | `name` + the fault's arguments | starts a fault; `duration_s` is simulated seconds |
+| `clear_faults` | | ends every fault |
+
+| fault | arguments | what the car does |
+|---|---|---|
+| `scan_stale` | `duration_s`, optional `car` | the lidar publishes nothing |
+| `camera_blackout` | `duration_s`, optional `car` | the camera publishes all-black frames at its usual rate |
+| `link_drop` | `car`, `duration_s`, optional `outbound` | incoming `/cmd_vel` and gripper messages are ignored: the car keeps its last command. With `outbound` its sensor topics go silent too |
+| `manual_publisher` | `car`, optional `duration_s`, `twist` | a second `/cmd_vel` publisher appears from a node named `_ros2cli_<digits>`, as the Hive app connecting; with `twist` it publishes that message once |
