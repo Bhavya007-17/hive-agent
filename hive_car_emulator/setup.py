@@ -17,6 +17,8 @@ setup(
     description="The laptop's stand-in cars: local emulators used in place of the real cars.",
     license='Proprietary',
     entry_points={
-        'console_scripts': [],
+        'console_scripts': [
+            'world = hive_car_emulator.world:main',
+        ],
     },
 )

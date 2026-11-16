@@ -902,3 +902,14 @@ class World:
             if hit:
                 raise ValueError(f"set_pose refused: car {car_id!r} at ({x}, {y}, {yaw}) overlaps {hit}")
         self._move_car(car_id, replace(state, pose=pose, v_left=0.0, v_right=0.0, blocked=False))
+
+
+def main(argv=None) -> int:
+    """`python -m hive_car_emulator.world --config FILE`: the emulator process. ROS is imported only here."""
+    from hive_car_emulator.emulator import run
+
+    return run(argv)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
