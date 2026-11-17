@@ -1,0 +1,2 @@
+# Python packages for the repo's .venv (.venv/bin/python -m pip install -r requirements.txt), not for colcon.
+mcp==1.30.0
