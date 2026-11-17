@@ -1,0 +1,78 @@
+{
+  "name": "hive-rc",
+  "version": "0.1.0",
+  "private": true,
+  "description": "HIVE RC car verbs for AgenticROS missions: a bounded move through the cmd guard, and the gripper.",
+  "synapse": {
+    "id": "hive-rc",
+    "displayName": "HIVE RC car",
+    "description": "Bounded moves via the HIVE cmd guard, and the gripper: ROS topic publishes, no code.",
+    "capabilities": [
+      {
+        "id": "timed_move",
+        "verb": "move",
+        "description": "Drive the base for a bounded time through the HIVE cmd guard. The step publishes one std_msgs/msg/String on /hive/cmd_vel_timed and returns at once; the guard runs the move within its caps and then stops the car. A mission step must pass inputs {\"mode\": \"publish\", \"message\": {\"data\": \"<JSON text>\"}} where the JSON text is {\"v\": <m/s>, \"w\": <rad/s>, \"duration_s\": <0 < s <= 3.0>, \"seq\": <int>}, for example {\"mode\": \"publish\", \"message\": {\"data\": \"{\\\"v\\\": 0.1, \\\"w\\\": 0.0, \\\"duration_s\\\": 1.0, \\\"seq\\\": 1}\"}}. Without \"mode\": \"publish\" the runner subscribes instead and nothing moves. Never pass inputs.topic: it would replace the guard's topic.",
+        "inputs": {
+          "mode": {
+            "type": "string",
+            "description": "Always \"publish\"; without it the runner subscribes to the topic instead of publishing."
+          },
+          "message": {
+            "type": "object",
+            "description": "{\"data\": \"<JSON text {\\\"v\\\": m/s, \\\"w\\\": rad/s, \\\"duration_s\\\": 0 < s <= 3.0, \\\"seq\\\": int}>\"}: one std_msgs/msg/String for the cmd guard."
+          }
+        },
+        "outputs": {
+          "published": {
+            "type": "boolean",
+            "description": "True once the guard's input was published; running and ending the move is the guard's job."
+          },
+          "topic": {
+            "type": "string",
+            "description": "The topic that was published."
+          }
+        },
+        "interruptible": false,
+        "blocks_base": true,
+        "requires": ["base"],
+        "implementation": {
+          "kind": "external_ros_node",
+          "topic": "/hive/cmd_vel_timed",
+          "msg_type": "std_msgs/msg/String"
+        }
+      },
+      {
+        "id": "gripper_set",
+        "verb": "grip",
+        "description": "Open or close the gripper. The step publishes one std_msgs/msg/Bool on /gripper_open and returns at once; it does not wait for the jaws. A mission step must pass inputs {\"mode\": \"publish\", \"message\": {\"data\": true}} to open or {\"mode\": \"publish\", \"message\": {\"data\": false}} to close. Without \"mode\": \"publish\" the runner subscribes instead and nothing moves. Never pass inputs.topic.",
+        "inputs": {
+          "mode": {
+            "type": "string",
+            "description": "Always \"publish\"; without it the runner subscribes to the topic instead of publishing."
+          },
+          "message": {
+            "type": "object",
+            "description": "{\"data\": true} opens the gripper, {\"data\": false} closes it (std_msgs/msg/Bool)."
+          }
+        },
+        "outputs": {
+          "published": {
+            "type": "boolean",
+            "description": "True once the command was published; the jaws move afterwards."
+          },
+          "topic": {
+            "type": "string",
+            "description": "The topic that was published."
+          }
+        },
+        "interruptible": false,
+        "requires": ["gripper"],
+        "implementation": {
+          "kind": "external_ros_node",
+          "topic": "/gripper_open",
+          "msg_type": "std_msgs/msg/Bool"
+        }
+      }
+    ]
+  }
+}
