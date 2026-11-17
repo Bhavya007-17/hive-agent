@@ -1,0 +1,8 @@
+schema: hive.guard-caps.v1
+# Operating limits chosen for Phase A1 (the range of the deadband commissioning sweep). They are a policy
+# of ours, not a measured property of a car. A2 moves them into the body files.
+# Check: python3 scripts/car_params.py lint (every robot of the active fleet listed, no other, no defaults).
+robots:
+  camera_01: {kind: rover, v_max_mps: 0.30, w_max_radps: 2.0}
+  lidar_01: {kind: rover, v_max_mps: 0.30, w_max_radps: 2.0}
+  gripper_01: {kind: rover, v_max_mps: 0.30, w_max_radps: 2.0}
