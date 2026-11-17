@@ -11,7 +11,6 @@ setup(
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
-        # May match nothing yet; an empty list still builds.
         ('share/' + package_name + '/launch', glob('launch/*.launch.py')),
     ],
     install_requires=['setuptools'],
@@ -21,6 +20,8 @@ setup(
     description='Per-car nodes that run on the agent machine, plus launch files.',
     license='Proprietary',
     entry_points={
-        'console_scripts': [],
+        'console_scripts': [
+            'cmd_guard = hive_car_stack.cmd_guard:main',
+        ],
     },
 )
