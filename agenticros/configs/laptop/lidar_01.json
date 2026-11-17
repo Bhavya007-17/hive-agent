@@ -1,0 +1,57 @@
+{
+  "robot": {
+    "cameraTopic": "",
+    "name": "lidar_01",
+    "namespace": ""
+  },
+  "robots": [
+    {
+      "cameraTopic": "",
+      "capabilities": [
+        "gripper_set",
+        "list_topics",
+        "subscribe_once",
+        "take_snapshot",
+        "timed_move"
+      ],
+      "default": true,
+      "id": "lidar_01",
+      "kind": "rover",
+      "name": "lidar_01",
+      "namespace": "",
+      "profile": {
+        "bindings": {
+          "cmd_vel": "/hive/cmd_vel_in",
+          "lidar": "/scan"
+        },
+        "features": [
+          "base",
+          "lidar"
+        ],
+        "schema": "synapse.profile.v1"
+      },
+      "safety": {
+        "maxAngularVelocity": 2.0,
+        "maxLinearVelocity": 0.3
+      }
+    }
+  ],
+  "rosbridge": {
+    "reconnect": true,
+    "reconnectInterval": 3000,
+    "url": "ws://127.0.0.1:9092"
+  },
+  "safety": {
+    "maxAngularVelocity": 2.0,
+    "maxLinearVelocity": 0.3
+  },
+  "skillPaths": [
+    "agenticros/skills/hive-rc"
+  ],
+  "teleop": {
+    "cmdVelTopic": "/hive/cmd_vel_in"
+  },
+  "transport": {
+    "mode": "rosbridge"
+  }
+}

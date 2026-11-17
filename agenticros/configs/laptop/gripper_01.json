@@ -1,0 +1,56 @@
+{
+  "robot": {
+    "cameraTopic": "",
+    "name": "gripper_01",
+    "namespace": ""
+  },
+  "robots": [
+    {
+      "cameraTopic": "",
+      "capabilities": [
+        "gripper_set",
+        "list_topics",
+        "subscribe_once",
+        "take_snapshot",
+        "timed_move"
+      ],
+      "default": true,
+      "id": "gripper_01",
+      "kind": "rover",
+      "name": "gripper_01",
+      "namespace": "",
+      "profile": {
+        "bindings": {
+          "cmd_vel": "/hive/cmd_vel_in"
+        },
+        "features": [
+          "base",
+          "gripper"
+        ],
+        "schema": "synapse.profile.v1"
+      },
+      "safety": {
+        "maxAngularVelocity": 2.0,
+        "maxLinearVelocity": 0.3
+      }
+    }
+  ],
+  "rosbridge": {
+    "reconnect": true,
+    "reconnectInterval": 3000,
+    "url": "ws://127.0.0.1:9093"
+  },
+  "safety": {
+    "maxAngularVelocity": 2.0,
+    "maxLinearVelocity": 0.3
+  },
+  "skillPaths": [
+    "agenticros/skills/hive-rc"
+  ],
+  "teleop": {
+    "cmdVelTopic": "/hive/cmd_vel_in"
+  },
+  "transport": {
+    "mode": "rosbridge"
+  }
+}
