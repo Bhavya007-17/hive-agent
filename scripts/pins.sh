@@ -10,3 +10,6 @@ AGENT="${AGENT:-$HIVE_WS/src/agent}"
 HIVE="${HIVE:-$HIVE_WS/src/hive}"
 SYNAPSE="${SYNAPSE:-$HIVE_WS/ext/synapse}"
 HIVE_DOMAIN_ID=77
+# AgenticROS MCP server: the patched build of the pinned Synapse, made by agenticros/build.sh outside the checkout.
+AGENTICROS_HOME="${AGENTICROS_HOME:-$HOME/.hive-agenticros}"
+AGENTICROS_SERVER="$AGENTICROS_HOME/synapse/packages/synapse-claude-code/dist/index.js"
