@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# hive-agent: the car-code knowledge CLI (Phase A3) from any directory: index / facts / ask.
+#   scripts/hive-agent ask <robot_id> "<question>"      (see hive_agent/hive_agent/knowledge/cli.py)
+# Runs the agent package from this checkout with the repo's .venv python (rank_bm25 lives there).
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+py="$here/.venv/bin/python"
+[ -x "$py" ] || py="$(command -v python3)"
+export PYTHONPATH="$here/hive_agent${PYTHONPATH:+:$PYTHONPATH}"
+export HIVE_AGENT_ROOT="${HIVE_AGENT_ROOT:-$here}"
+exec "$py" -m hive_agent.knowledge.cli "$@"

@@ -20,6 +20,7 @@ setup(
         'console_scripts': [
             'instance = hive_agent.core.instance:main',
             'fleet_supervisor = hive_agent.hive_side.fleet_supervisor:main',
+            'hive-agent = hive_agent.knowledge.cli:main',
         ],
     },
 )
