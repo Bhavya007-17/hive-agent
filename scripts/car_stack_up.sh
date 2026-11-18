@@ -55,6 +55,12 @@ stop_started() {
   local entry pgid sig
   for entry in $STARTED; do
     pgid="${entry%%:*}"
+    # right after `setsid ... &` a live child may not have made its process group yet: wait for it (2 s at most)
+    for _ in $(seq 1 20); do
+      kill -0 -- "-$pgid" 2>/dev/null && break
+      kill -0 "$pgid" 2>/dev/null || break
+      sleep 0.1
+    done
     for sig in INT TERM KILL; do
       kill -0 -- "-$pgid" 2>/dev/null || break
       [ "$sig" = KILL ] \
