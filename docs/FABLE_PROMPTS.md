@@ -1,17 +1,22 @@
 # FABLE_PROMPTS — the phase plan
 
 This file holds the plan as it was pasted into the build sessions, verbatim. It is INCOMPLETE: only
-the preamble and the phases below (A0, A0E, A1) have been pasted so far. Later phases are appended here,
+the preamble and the phases below (A0, A0E, A1, A2) have been pasted so far. Later phases are appended here,
 unchanged, when they are pasted. Nothing in this file is written from memory, and no phase is invented.
 
 Phase ids: the pasted phase texts carry no id. The first is filed as "A0" because the preamble and
 the phase refer to A0E (emulators), A1 (cmd guard) and D0 (desktop check); the second is filed as
 "A0E" because the preamble names the emulators "(A0E)"; the third is filed as "A1" because the preamble
-names the cmd guard "(A1)" and that phase builds it. Those labels are inferred, not pasted.
+names the cmd guard "(A1)" and that phase builds it; the fourth is filed as "A2" because Phase A1 says the
+car params come "from the body file in A2" and that phase builds the body schema. Those labels are inferred,
+not pasted.
 
 Missing from this file: Phase A0E tells the reader to load "Facts already established" in
 docs/FABLE_PROMPTS.md. That section has never been pasted. The facts A0E needed were read from the
 sources instead and are written down, with file:line, in docs/EMULATED_INTERFACE.md.
+Phase A2 tells the reader to load 'the "Body file" reference at the end of docs/FABLE_PROMPTS.md'. That
+reference has never been pasted either. The body schema of A2 was designed from the phase text itself and
+the A0E/A1 body facts (scripts/body.py), and its choices are in DECISIONS.md.
 
 ---
 
@@ -285,4 +290,93 @@ k. Measured floors for all three cars in robots/*.measured.yaml.
 
 NEVER: publish /cmd_vel from anything but the guard; hand-edit generated configs; let the client publish
 outside the allowlist; build without patch v1; write emulated values into a measured file.
+```
+
+---
+
+## Phase A2 — core skeleton (id inferred, see top)
+
+```text
+TASK: Build the core's skeleton: the body-file schema and loader, the ExecuteSkill server, the fleet
+supervisor and run-state handling — with only a conformance skill. No real skills yet.
+
+CONTEXT YOU MUST LOAD FIRST: fake_fleet.py (every acceptance rule: stale_run, wrong_robot, duplicate_attempt,
+robot_busy, precheck; "accepted" feedback first; cancel before the commit point -> canceled with
+{"effect_committed": false}; succeed/abort mapping); bridge/server.mjs (ROS status cross-check 4/5/6;
+rejection reason fetched via fleet_control "rejection"); executive.py refresh_status (float(battery_pct),
+health, available); contracts.py TaskEnvelope + Observation; the "Body file" reference at the end of
+docs/FABLE_PROMPTS.md. List every fake_fleet rule you will reproduce before coding.
+
+METHOD:
+1. BODY SCHEMA hive.body.v1 — strict pydantic in hive_agent/body/schema.py.
+   Field groups: identity, morphology (wheeled_ground|tracked_ground|multirotor|fixed_manipulator|
+   mobile_manipulator), body, sensors[], actuators[], primitives[], skills{name:{requires[]}}, localization,
+   frames, safety, places, agenticros.
+   Every physical value is {value, evidence: {class: declared|observed|measured|inferred|emulated|unknown,
+   source}}.
+   Closed primitive list: read, snapshot, timed_move, stop, gripper_set, nav_goal, path_check, save_map, wait,
+   check_fresh. A body may list a primitive only if its AgenticROS binding exists.
+   Profile overlay:
+     laptop  = base + measured (if any) + emulated (fills only what is still unknown)
+     desktop = base + measured only; a body that would need an emulated value fails to load
+   The loader computes body_digest (sha256 of the normalized, overlaid YAML). Every result reports it.
+2. BODY FILES robots/{camera_01,lidar_01,gripper_01}.yaml from lid-bot-ws facts + the A0E/A1 work.
+   Unknowns stay unknown in the base file. Observed/measured overlays arrive from Phase D.
+   From now on gen_agenticros_config.py and the guard params read the overlaid body.
+3. INSTANCE hive_agent/core/instance.py — one process per robot (`ros2 run hive_agent instance --robot <id>`),
+   in Hive domain 77:
+   - Threading: an rclpy MultiThreadedExecutor owns the ExecuteSkill server. One asyncio loop thread owns the
+     AgenticROS session and the skill coroutines. Bridge them with run_coroutine_threadsafe; cancel =
+     threading.Event + task.cancel().
+   - goal_callback NEVER calls MCP. It reads a cached health snapshot that a background poller refreshes every
+     2 s (sensor freshness, guard_state, MCP alive).
+   - Acceptance: fake_fleet's rules with the same codes, plus:
+       unsupported_skill  skill not in the body
+       not_ready          a required evidence is unknown, or a cached health check fails
+       manual_override    the guard says so
+     Rejection reasons are stored for fleet_control "rejection".
+   - Execute: "accepted" feedback first; "running" with progress from the skill.
+     Terminal mapping: succeeded -> succeed(); canceled -> canceled(); failed/uncertain -> abort().
+   - Always: on cancel, timeout_s, exception or process exit -> estop + zero timed_move, then report.
+     A timeout before any effect -> failed COMMAND_EXPIRED; after a possible effect -> uncertain.
+   - Status: {robot_id, location_id (places.parked_at until localization exists), health, available,
+     carried_object, current_attempt_id, battery_measured: false}. OMIT battery_pct while unmeasured.
+   - /<robot_id>/agent/describe (std_srvs/Trigger -> JSON self-model: body summary + digest + profile,
+     AgenticROS capabilities, health, knowledge index version).
+4. FLEET SUPERVISOR hive_agent/hive_side/fleet_supervisor.py serves /hive/fleet_control:
+     status    aggregate from the instances, fake_fleet's shape {run_id, active, robots{}}
+     reset     {run_id, faults}: non-empty faults -> ok=false "simulation-only". Otherwise every instance
+               cancels, stops, adopts run_id, clears attempts/rejections, KEEPS physical beliefs (carried
+               object, last location); returns {run_id, settled}
+     rejection {attempt_id} -> {code, message}
+     inject_fault / truth -> ok=false "simulation-only" (emulator faults go through the emulator's own
+               control channel, never through fleet_control)
+5. CONFORMANCE SKILL conformance_hold {mode: succeed|fail|hang, seconds}: enabled only with --conformance,
+   never in any catalog. Lets transport checks run with nothing moving.
+6. scripts/check_real.mjs: a copy of $HIVE/bridge/check.mjs retargeted to conformance_hold, covering success,
+   feedback, GoalStatus, stale-run rejection, abort, targeted cancel, cancel isolation and concurrency.
+7. scripts/fleet_up.sh / fleet_down.sh, honoring HIVE_FLEET:
+     up:   rosbridge :9090 (domain 77), the supervisor, three instances (each spawns its AgenticROS server),
+           the per-car guards and rosbridges (laptop: plus emulators_up.sh)
+     down: zero twists, then stop
+
+SELF-CHECK — LAPTOP (paste output):
+a. Body tests, each shown failing first:
+     a body citing a primitive without a binding fails to load
+     a skill whose required evidence is unknown is rejected not_ready
+b. `ros2 action info /<id>/execute_skill` in domain 77: exactly 1 server for each of the three.
+c. check_real.mjs through the AgenticROS bridge: 8/8.
+d. stale run, wrong robot, duplicate attempt, busy, unsupported skill: each rejected with its code, and each
+   code retrievable through fleet_control rejection.
+e. Kill an instance during conformance_hold(hang): the supervisor marks it unavailable; the bridge reports
+   uncertain (no false success).
+f. Executive with HIVE_GATEWAY=synapse: GET /api/exec/state shows three cars with agent-reported
+   health/availability; the Executive log shows no battery TypeError.
+g. The rule-7 grep: empty.
+SELF-CHECK — DESKTOP (Phase D):
+h. HIVE_FLEET=desktop: the loader refuses a body that still needs an emulated value (shown failing first).
+i. b, c and f again with the real cars connected.
+
+NEVER: change ExecuteSkill/FleetControl; send battery_pct as null or as a made-up number; call MCP from
+goal_callback; let reset clear physical beliefs; put conformance_hold in any catalog.
 ```
