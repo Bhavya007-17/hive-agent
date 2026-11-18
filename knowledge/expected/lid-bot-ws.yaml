@@ -1,0 +1,109 @@
+# Facts expected from lid-bot-ws at 87ba556, written by reading its files BEFORE the extractor existed
+# (Phase A3, method step 2: "That list becomes the test"). hive_agent/test/test_knowledge_expected.py and the
+# A3 self-check item a require every entry here, with exactly this value, class, file, line range and method.
+# The extractor may find more facts; it may not find these differently.
+#
+#   class    declared = read in the source; inferred = derived (an absence), labelled; unresolved = value null
+#   lines    [first, last] in the file, 1-based, the narrowest expression that holds the value
+#   method   ast (Python ast / setup.py), xml (package.xml), regex (Arduino / C++ / comments)
+schema: hive.expected-facts.v1
+repo: lid-bot-ws
+commit: 87ba556ebeef13a058d1f2f0b5998de6a105ece0
+facts:
+  # --- src/esp_bridge/esp_bridge/motor_commands.py: the cmd_vel -> serial bridge (Python AST)
+  - {key: ros.motor_commands.name, value: motor_commands, class: declared,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [13, 13], method: ast}
+  - {key: ros.motor_commands.sub.cmd_vel.topic, value: cmd_vel, class: declared,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [18, 18], method: ast}
+  - {key: ros.motor_commands.sub.cmd_vel.msg_type, value: geometry_msgs/msg/Twist, class: declared,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [17, 17], method: ast}
+  - {key: ros.motor_commands.sub.cmd_vel.callback, value: cmd_vel_callback, class: declared,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [19, 19], method: ast}
+  - {key: ros.motor_commands.sub.cmd_vel.qos_depth, value: 10, class: declared,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [20, 20], method: ast}
+  - {key: ros.motor_commands.pub.esp_data.topic, value: esp_data, class: declared,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [23, 23], method: ast}
+  - {key: ros.motor_commands.pub.esp_data.msg_type, value: std_msgs/msg/String, class: declared,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [23, 23], method: ast}
+  - {key: ros.motor_commands.pub.esp_data.qos_depth, value: 10, class: declared,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [23, 23], method: ast}
+  - {key: ros.motor_commands.pub.ros_data.topic, value: ros_data, class: declared,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [24, 24], method: ast}
+  - {key: ros.motor_commands.pub.ros_data.msg_type, value: std_msgs/msg/String, class: declared,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [24, 24], method: ast}
+  - {key: ros.motor_commands.pub.ros_data.qos_depth, value: 10, class: declared,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [24, 24], method: ast}
+  - {key: serial.motor_commands.port, value: /dev/ttyUSB0, class: declared,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [27, 27], method: ast}
+  - {key: serial.motor_commands.baud, value: 9600, class: declared,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [27, 27], method: ast}
+  - {key: serial.motor_commands.timeout_s, value: 1, class: declared,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [27, 27], method: ast}
+  - {key: ros.motor_commands.callback.cmd_vel_callback.reads, value: [msg.angular.z, msg.linear.x], class: declared,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [30, 31], method: ast}
+  - {key: ros.motor_commands.callback.cmd_vel_callback.const.wheel_base, value: 0.2032, class: declared,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [32, 32], method: ast}
+  - {key: ros.motor_commands.callback.cmd_vel_callback.scale.left_speed_normalized.divisor, value: 0.5,
+     class: declared, path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [48, 48], method: ast}
+  - {key: ros.motor_commands.callback.cmd_vel_callback.scale.left_speed_normalized.multiplier, value: 255,
+     class: declared, path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [48, 48], method: ast}
+  - {key: ros.motor_commands.callback.cmd_vel_callback.scale.left_speed_normalized.clamp, value: 255,
+     class: declared, path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [48, 48], method: ast}
+  - {key: ros.motor_commands.callback.cmd_vel_callback.scale.right_speed_normalized.divisor, value: 0.5,
+     class: declared, path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [49, 49], method: ast}
+  - {key: ros.motor_commands.callback.cmd_vel_callback.scale.right_speed_normalized.multiplier, value: 255,
+     class: declared, path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [49, 49], method: ast}
+  - {key: ros.motor_commands.callback.cmd_vel_callback.scale.right_speed_normalized.clamp, value: 255,
+     class: declared, path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [49, 49], method: ast}
+  - {key: serial.motor_commands.write_format,
+     value: "{left_speed_normalized},{left_forward},{right_speed_normalized},{right_forward}\n",
+     class: declared, path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [51, 52], method: ast}
+  - {key: ros.motor_commands.timers, value: 0, class: inferred,
+     path: src/esp_bridge/esp_bridge/motor_commands.py, lines: [9, 65], method: ast}
+  # --- src/esp_bridge/setup.py, package.xml
+  - {key: entry.esp_bridge.motor_commands, value: "esp_bridge.motor_commands:main", class: declared,
+     path: src/esp_bridge/setup.py, lines: [22, 22], method: ast}
+  - {key: pkg.esp_bridge.name, value: esp_bridge, class: declared,
+     path: src/esp_bridge/package.xml, lines: [4, 4], method: xml}
+  - {key: pkg.esp_bridge.depends, value: [rclpy, std_msgs], class: declared,
+     path: src/esp_bridge/package.xml, lines: [10, 11], method: xml}
+  - {key: pkg.esp_bridge.build_type, value: ament_python, class: declared,
+     path: src/esp_bridge/package.xml, lines: [19, 19], method: xml}
+  - {key: pkg.robot_bringup.depends, value: [rclpy, std_msgs], class: declared,
+     path: src/robot_bringup/package.xml, lines: [10, 11], method: xml}
+  # --- src/robot_bringup/launch/start_rc.launch.py (Python AST; the commented-out entry by regex)
+  - {key: launch.start_rc.launch.py.node.teleop_twist_keyboard.package, value: teleop_twist_keyboard,
+     class: declared, path: src/robot_bringup/launch/start_rc.launch.py, lines: [19, 19], method: ast}
+  - {key: launch.start_rc.launch.py.node.teleop_twist_keyboard.prefix, value: xterm -e,
+     class: declared, path: src/robot_bringup/launch/start_rc.launch.py, lines: [22, 22], method: ast}
+  - {key: launch.start_rc.launch.py.node.motor_commands.package, value: esp_bridge,
+     class: declared, path: src/robot_bringup/launch/start_rc.launch.py, lines: [27, 27], method: ast}
+  - {key: launch.start_rc.launch.py.node.motor_commands.executable, value: motor_commands,
+     class: declared, path: src/robot_bringup/launch/start_rc.launch.py, lines: [28, 28], method: ast}
+  - {key: launch.start_rc.launch.py.node.motor_commands.disabled, value: true,
+     class: declared, path: src/robot_bringup/launch/start_rc.launch.py, lines: [50, 50], method: regex}
+  - {key: launch.start_rc.launch.py.include.view_sllidar_a1_launch.py.package, value: sllidar_ros2,
+     class: declared, path: src/robot_bringup/launch/start_rc.launch.py, lines: [36, 36], method: ast}
+  - {key: launch.start_rc.launch.py.include.view_sllidar_a1_launch.py.arg.scan_mode, value: Standard,
+     class: declared, path: src/robot_bringup/launch/start_rc.launch.py, lines: [42, 42], method: ast}
+  # --- src/motor_logic: the ESP sketch (regex over .ino/.cpp/.h of the sketch folder)
+  - {key: ino.motor_logic.pin.IN3, value: 16, class: declared, path: src/motor_logic/helpers.h, lines: [10, 10],
+     method: regex}
+  - {key: ino.motor_logic.pin.IN4, value: 4, class: declared, path: src/motor_logic/helpers.h, lines: [11, 11],
+     method: regex}
+  - {key: ino.motor_logic.pin.ENB, value: 25, class: declared, path: src/motor_logic/helpers.h, lines: [12, 12],
+     method: regex}
+  - {key: ino.motor_logic.pin.IN1, value: 5, class: declared, path: src/motor_logic/helpers.h, lines: [15, 15],
+     method: regex}
+  - {key: ino.motor_logic.pin.IN2, value: 17, class: declared, path: src/motor_logic/helpers.h, lines: [16, 16],
+     method: regex}
+  - {key: ino.motor_logic.pin.ENA, value: 26, class: declared, path: src/motor_logic/helpers.h, lines: [17, 17],
+     method: regex}
+  - {key: ino.motor_logic.serial.baud, value: 9600, class: declared, path: src/motor_logic/helpers.cpp,
+     lines: [18, 18], method: regex}
+  - {key: ino.motor_logic.serial.format, value: "%d,%d,%d,%d", class: declared, path: src/motor_logic/motor_logic.ino,
+     lines: [49, 49], method: regex}
+  - {key: ino.motor_logic.loop.replies, value: [OK, ERR], class: declared, path: src/motor_logic/motor_logic.ino,
+     lines: [52, 54], method: regex}
+  - {key: ino.motor_logic.loop.time_based_stop, value: false, class: inferred, path: src/motor_logic/motor_logic.ino,
+     lines: [42, 57], method: regex}
