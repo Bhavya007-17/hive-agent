@@ -67,12 +67,12 @@ sensors:
     invalid_is_inf:
       value: true
       evidence:
-        class: declared
-        source: "sllidar_ros2:src/sllidar_node.cpp:246-247"
-        contains: "std::numeric_limits<float>::infinity()"
+        class: inferred
         note: >-
-          a zero distance (no return) is published as +inf; :244-251 is the branch taken with angle
-          compensation (reverse_data, :233)
+          read from a branch, not a literal: the extracted facts ros.sllidar_node.msg.scan_msg.ranges
+          (sllidar_node.cpp:238) and ros.sllidar_node.msg.scan_msg.ranges@247 (sllidar_node.cpp:247) assign
+          std::numeric_limits<float>::infinity() when read_value == 0.0 (:237, :246), so a zero distance (no
+          return) is published as +inf; :244-251 is the branch taken with angle compensation (reverse_data, :233)
     beams:
       value: 360
       evidence:
@@ -175,10 +175,12 @@ actuators:
     holds_last_command:
       value: true
       evidence:
-        class: declared
-        source: "lid-bot-ws:src/motor_logic/motor_logic.ino:42-57"
-        contains: "if (Serial.available()) {"
-        note: the loop acts only inside if (Serial.available()); no timeout stops the motors
+        class: inferred
+        note: >-
+          an absence, not a literal: the extracted fact ino.motor_logic.loop.time_based_stop = false (inferred,
+          motor_logic.ino:42-57): loop() acts only inside if (Serial.available()), and neither it nor the sketch
+          functions it calls use millis(), micros(), a timer or a watchdog (Serial.readBytesUntil's read
+          timeout only ends a read), so no timeout stops the motors
     pwm_start: {value: null, evidence: {class: unknown}}
     pwm_dead: {value: null, evidence: {class: unknown}}
     top_speed_mps: {value: null, evidence: {class: unknown}}

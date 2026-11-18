@@ -1164,12 +1164,13 @@ SPEC_BODY = {
         **{k: ("declared", v) for k, v in {
             **TWIST, "drive.bridge_node": "motor_commands", "drive.cmd_qos_depth": 10,
             "drive.debug_topics": ["/ros_data", "/esp_data"], "drive.wheel_base_m": 0.2032,
-            "drive.pwm_full_scale_mps": 0.5, "drive.pwm_max": 255, "drive.holds_last_command": True,
+            "drive.pwm_full_scale_mps": 0.5, "drive.pwm_max": 255,
             "lidar.topic": "/scan", "lidar.type": "sensor_msgs/msg/LaserScan", "lidar.qos_depth": 10,
             "lidar.node": "sllidar_node", "lidar.frame_id": "laser", "lidar.services": ["/start_motor", "/stop_motor"],
-            "lidar.invalid_is_inf": True,
         }.items()},
         **{k: ("inferred", v) for k, v in {
+            # A3: both rest on a code fact that is itself inferred (an absence / a branch), not on a literal
+            "drive.holds_last_command": True, "lidar.invalid_is_inf": True,
             "lidar.beams": 360, "lidar.angle_min_rad": -math.pi, "lidar.angle_max_rad": math.pi,
             "lidar.range_max_m": 12.0, "lidar.range_min_m": 0.15, "lidar.intensity_valid": 47.0,
         }.items()},
