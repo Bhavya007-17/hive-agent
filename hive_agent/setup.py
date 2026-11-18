@@ -17,6 +17,9 @@ setup(
     description='The HIVE agent core: one reusable instance agent that controls RC cars.',
     license='Proprietary',
     entry_points={
-        'console_scripts': [],
+        'console_scripts': [
+            'instance = hive_agent.core.instance:main',
+            'fleet_supervisor = hive_agent.hive_side.fleet_supervisor:main',
+        ],
     },
 )
