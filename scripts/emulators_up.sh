@@ -179,7 +179,8 @@ died=""
 WAITING="nothing yet"
 for _ in $(seq 1 "$READY_TRIES"); do
   for entry in $STARTED; do
-    kill -0 -- "-${entry%%:*}" 2>/dev/null || died="${entry##*:} (process group ${entry%%:*})"
+    # the pid first: right after `setsid ... &` the child may not have made its process group yet
+    kill -0 "${entry%%:*}" 2>/dev/null || kill -0 -- "-${entry%%:*}" 2>/dev/null || died="${entry##*:} (process group ${entry%%:*})"
   done
   [ -z "$died" ] || break
   if all_ready; then ready=1; break; fi
