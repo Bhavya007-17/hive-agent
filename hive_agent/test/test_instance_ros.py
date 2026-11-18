@@ -29,7 +29,9 @@ _ids = itertools.count(1)
 class Harness:
     def __init__(self, body, *, conformance=True, skills=None):
         self.ctx = rclpy.Context()
-        rclpy.init(context=self.ctx, domain_id=random.randint(150, 199))
+        # 40-69: the DDS ports of high domains (Cyclone 7400 + 250 * id) fall in WSL's and, with mirrored
+        # networking, Windows' dynamic port ranges, and node creation fails now and then (domain 192: 3 of 120)
+        rclpy.init(context=self.ctx, domain_id=random.randint(40, 69))
         self.car = FakeCar()
         self.inst = Instance(robot_id=ROBOT, body=body, profile="laptop", car_factory=self.car,
                              conformance=conformance, context=self.ctx, skills=skills)

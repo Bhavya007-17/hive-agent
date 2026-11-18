@@ -79,7 +79,7 @@ def fleet():
     from rclpy.executors import SingleThreadedExecutor
 
     ctx = rclpy.Context()
-    rclpy.init(context=ctx, domain_id=random.randint(150, 199))
+    rclpy.init(context=ctx, domain_id=random.randint(40, 69))  # below the dynamic port ranges: test_instance_ros
     insts = {rid: Instance(robot_id=rid, body=StubBody(rid), profile="laptop", car_factory=FakeCar(),
                            conformance=True, context=ctx) for rid in (A, B)}
     for inst in insts.values():
