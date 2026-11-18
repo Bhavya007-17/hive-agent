@@ -117,7 +117,9 @@ function goal(robot, params, opts = {}) {
   const feedback = [];
   const started = Date.now();
   const action = `/${robot}/execute_skill`;
-  const goalId = `hive:${envelope.attempt_id}`;
+  // The transport (core's pending map, rosbridge's goal handles) keys a goal by this id: a second live goal under
+  // the same id takes over the first one's result and cancel. A deliberate duplicate attempt gets its own id.
+  const goalId = `hive:${envelope.attempt_id}${opts.transportSuffix || ""}`;
   if (via === "core" || opts.forceCore) {
     const options = {
       action, actionType: ACTION_TYPE,
@@ -229,7 +231,7 @@ async function rejections() {
   const hang = goal(LIDAR, { mode: "hang", seconds: 1.0 }, { forceCore: true });
   await sleep(500);
   await expect("busy", "robot_busy", goal(LIDAR, { mode: "succeed", seconds: 0.2 }, { forceCore: true }));
-  await expect("duplicate attempt", "duplicate_attempt", goal(LIDAR, { mode: "succeed", seconds: 0.2 }, { attempt: hang.attempt, forceCore: true }));
+  await expect("duplicate attempt", "duplicate_attempt", goal(LIDAR, { mode: "succeed", seconds: 0.2 }, { attempt: hang.attempt, transportSuffix: ":dup", forceCore: true }));
   await hang.cancel();
   const end = await Promise.race([hang.promise, sleep(5000).then(() => ({ ok: false, error: "no terminal result within 5s" }))]);
   record("the hanging goal ends canceled after the busy checks", end.ok && end.r.values?.status === "canceled", summary(end));
