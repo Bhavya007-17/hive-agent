@@ -51,8 +51,9 @@ and, on desktop only, `ROS_STATIC_PEERS`. It refuses a robot that is still a pla
 | `hive_agent/hive_agent/hive_side/fleet_supervisor.py` | `/hive/fleet_control` over the instances' `/<id>/agent/control`. |
 | `robots/` | One `hive.body.v1` YAML per robot (identity, morphology, body, sensors, actuators, primitives, skills, localization, frames, safety, places, agenticros); every physical value `{value, evidence: {class, source, ...}}`. `<id>.measured.yaml` and `<id>.emulated.yaml` overlays keyed by flat fact keys. |
 | `arena/` | `arena.<profile>.yaml`. The laptop arena exists only inside the emulator. |
-| `knowledge/` | `cache/` holds read-only clones of the car repos (gitignored, never built: `COLCON_IGNORE`). `emulated/<id>.json` and `observed/<id>.json` are interface manifests; an emulated one is never filed under `observed/`. |
-| `fleet.<profile>.yaml` | Robot ids, IPs, domain ids, rosbridge ports. Both files must agree on ids/domains/ports. Read them only through `scripts/fleet.py` (`robot_env`) or `fleet_env.sh`: a placeholder's numbers look real. |
+| `knowledge/` | `cache/<robot_id>/<repo>/` holds read-only clones of the car repos at the fleet pins (`fetch.py`; gitignored, never built: `COLCON_IGNORE`). `index/<robot_id>.json` is the knowledge index (gitignored, `scripts/hive-agent index`). `expected/lid-bot-ws.yaml` is the extractor's test. `emulated/<id>.json` and `observed/<id>.json` are interface manifests; an emulated one is never filed under `observed/`. |
+| `hive_agent/hive_agent/knowledge/` | Car-code knowledge: `extract*.py` (parse only: ast / expat / regex) -> facts with provenance (`facts.py`), `chunks.py`, `index.py` (build / load, refuses a stale index), `search.py` (BM25), `cli.py` (`hive-agent index / facts / ask`). |
+| `fleet.<profile>.yaml` | Robot ids, IPs, domain ids, rosbridge ports, and each robot's `repos` pins (same on both files). Both files must agree on ids/domains/ports/repos. Read them only through `scripts/fleet.py` (`robot_env`) or `fleet_env.sh`: a placeholder's numbers look real. |
 | `scripts/` | Gates and tools, listed below. Tests in `scripts/tests/`. |
 | `runs/` | Local run output and evidence. Gitignored. |
 | `docs/` | The plan and the progress table. |
@@ -90,6 +91,10 @@ Scripts:
 | `fleet_probe.py` | `plan`, `servers`, `ready`, `status`, `describe`: the fleet seen from the Hive domain (rclpy, no daemon). |
 | `check_real.mjs` | Hive's `check.mjs` retargeted to `conformance_hold`: `--via core|bridge` (8 checks), `--rejections`, `--kill <id> --pid <pid>`. Exits 1 on any failure. |
 | `a2_checks.py`, `a2_mutants.sh`, `a2_selfcheck.sh` | The A2 laptop gate (items a-g): judges, the mutation falsification of the tests, the self-check that starts and stops everything itself. |
+| `../knowledge/fetch.py` | Clones each robot's fleet `repos` at the pin into `knowledge/cache/<robot_id>/<name>/` (read-only; `--refresh` replaces a clone at another commit). Never builds or runs them. |
+| `hive-agent` | `index <id>\|--all`, `facts <id> [--grep RE]`, `ask <id> "<question>"`: the knowledge CLI from any directory (`.venv` python). |
+| `body_lint.py` | Every body value against its evidence (extracted code facts, observed / measured / emulated files), every body topic against facts or the manifest, then the gap report (`--gaps-only`). |
+| `a3_checks.py`, `a3_selfcheck.sh` | The A3 laptop gate (items a-d): judges (expected facts, ask answers), the self-check. No ROS needed. |
 
 Tests: `.venv/bin/python -m pytest` from the repo root (source ROS first if a test needs rclpy).
 
