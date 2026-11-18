@@ -1,15 +1,16 @@
 # FABLE_PROMPTS — the phase plan
 
 This file holds the plan as it was pasted into the build sessions, verbatim. It is INCOMPLETE: only
-the preamble and the phases below (A0, A0E, A1, A2) have been pasted so far. Later phases are appended here,
+the preamble and the phases below (A0, A0E, A1, A2, A3) have been pasted so far. Later phases are appended here,
 unchanged, when they are pasted. Nothing in this file is written from memory, and no phase is invented.
 
 Phase ids: the pasted phase texts carry no id. The first is filed as "A0" because the preamble and
 the phase refer to A0E (emulators), A1 (cmd guard) and D0 (desktop check); the second is filed as
 "A0E" because the preamble names the emulators "(A0E)"; the third is filed as "A1" because the preamble
 names the cmd guard "(A1)" and that phase builds it; the fourth is filed as "A2" because Phase A1 says the
-car params come "from the body file in A2" and that phase builds the body schema. Those labels are inferred,
-not pasted.
+car params come "from the body file in A2" and that phase builds the body schema; the fifth is filed as "A3"
+because it says its search "becomes a read-only LLM context tool in A4" and it follows A2. Those labels are
+inferred, not pasted.
 
 Missing from this file: Phase A0E tells the reader to load "Facts already established" in
 docs/FABLE_PROMPTS.md. That section has never been pasted. The facts A0E needed were read from the
@@ -379,4 +380,60 @@ i. b, c and f again with the real cars connected.
 
 NEVER: change ExecuteSkill/FleetControl; send battery_pct as null or as a made-up number; call MCP from
 goal_callback; let reset clear physical beliefs; put conformance_hold in any catalog.
+```
+
+## Phase A3 — car code knowledge (id inferred, see top)
+
+```text
+TASK: Make "trained on the car's code" real at runtime. Index each car's repo into typed facts with
+provenance plus a searchable chunk index, lint every body file against them, and expose read-only search to
+the agent.
+
+CONTEXT YOU MUST LOAD FIRST: lid-bot-ws at 87ba556 (10 small files — read all of them); fleet.*.yaml repo URLs;
+preamble rule 8. Write the list of facts you expect from lid-bot-ws BEFORE writing the extractor. That list
+becomes the test.
+
+METHOD:
+1. FETCH knowledge/fetch.py: clone each car repo at its pinned commit into knowledge/cache/<robot_id>/
+   (gitignored). Never build or run it. A car with no repo gets an empty index and a gap-report line.
+2. STRUCTURED EXTRACTORS first; text search is supplementary:
+     package.xml (name, deps)
+     setup.py (entry points)
+     launch files (nodes, includes, remaps, args)
+     Python AST (create_publisher / create_subscription / create_service / ActionServer: topic, msg type,
+       QoS depth; constants used in those callbacks; serial port and baud)
+     Arduino .ino/.cpp/.h (pin constants, the serial protocol format string, whether loop() has any
+       time-based stop — an absence becomes an `inferred` fact, labelled as such)
+   Each fact: {key, value, class, source: {repo, commit, path, line_start, line_end, method: ast|xml|regex}}.
+   Dynamic names, macros and values you cannot resolve stay `unresolved`. Never guess them.
+3. CHUNK INDEX: one chunk per function/class (60-line windows otherwise), BM25 (rank_bm25), stored with the
+   commit hash. search(robot_id, query, k) -> [{path, lines, text, score}]. Refuse to serve an index whose
+   commit != the fleet file's.
+4. BODY LINT scripts/body_lint.py. Every non-unknown body value must cite evidence that exists:
+     declared -> an extracted fact with a matching value (tolerance for floats)
+     observed -> knowledge/observed
+     measured -> *.measured.yaml
+     emulated -> *.emulated.yaml (laptop profile only)
+   Body topics must appear in the extracted facts, or in the observed inventory (desktop) / the emulated
+   manifest (laptop).
+   Output a gap report: unknowns that block skills, claims without evidence, code facts the body ignores, and
+   values still waiting on a desktop session.
+5. CLI `hive-agent ask <robot_id> "<question>"` -> top-k chunks with file:line, plus matching facts. The same
+   search becomes a read-only LLM context tool in A4.
+
+SELF-CHECK — LAPTOP (paste output):
+a. lid-bot-ws facts table, each with file:line. It must include:
+     cmd_vel Twist subscription; wheel_base 0.2032
+     0.5 m/s -> PWM 255 scaling; /dev/ttyUSB0 @ 9600
+     serial format %d,%d,%d,%d; RPLIDAR A1 via view_sllidar_a1_launch.py (Standard)
+     motor_commands commented out of start_rc.launch.py
+     ESP loop() without a time-based stop (inferred); debug topics ros_data / esp_data
+b. Lint lidar_01: clean. Then set wheel_base_m to 0.25 -> lint fails citing motor_commands.py:32; revert.
+c. Gap report for all three cars, including what waits on D0.
+d. `ask` with cited answers: "what does the car do if commands stop arriving?" and "what baud does the ESP use?"
+SELF-CHECK — DESKTOP (Phase D):
+e. After D0: lint with HIVE_FLEET=desktop against knowledge/observed — every body topic is observed on the
+   real car.
+
+NEVER: execute or build car code; fill unresolved values with guesses; serve a stale index.
 ```
