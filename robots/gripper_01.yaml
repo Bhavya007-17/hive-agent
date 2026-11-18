@@ -67,3 +67,6 @@ facts:
   gripper.jaw_x_min_m: {value: null, evidence: unknown}
   gripper.jaw_x_max_m: {value: null, evidence: unknown}
   gripper.jaw_half_width_m: {value: null, evidence: unknown}
+  deadband.v_start_mps: {value: null, evidence: unknown}
+  deadband.w_start_radps: {value: null, evidence: unknown}
+  deadband.wheel_start_mps: {value: null, evidence: unknown}

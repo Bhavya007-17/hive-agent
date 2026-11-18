@@ -8,8 +8,11 @@ robots/ holds up to three files per robot:
     <id>.emulated.yaml    hive.body-emulated.v1   emulated facts (ASSUMED); fill only unknown or absent keys,
                                                   and only on the laptop profile or for the emulator
 
-Fact keys and their types are COMMON contract 2 (FACT_TYPES). Unknown never defaults to a number: an
-unknown fact has value null and stays null unless a measured or emulated value fills it.
+Fact keys and their types are COMMON contract 2 (FACT_TYPES), plus the deadband.* group: the results of the
+deadband commissioning (scripts/measure_deadband.py), which the cmd guard's per-wheel floor comes from. They are
+a group of their own, not drive.*, so that the emulator config never requires them and the emulator, which has
+its own motor model, never reads a floor. Unknown never defaults to a number: an unknown fact has value null and
+stays null unless a measured or emulated value fills it.
 A declared fact cites `<source>:<path>:<line>[-<line>]` and quotes text (`contains`) that must occur in
 those lines; lint checks it in a read-only checkout (only `git -C <root> rev-parse HEAD` is run there).
 
@@ -74,8 +77,11 @@ FACT_TYPES = {
     "gripper.topic": "str", "gripper.type": "str", "gripper.node": "str", "gripper.qos_depth": "int",
     "gripper.open_value": "bool", "gripper.starts_open": "bool", "gripper.actuation_s": "float",
     "gripper.jaw_x_min_m": "float", "gripper.jaw_x_max_m": "float", "gripper.jaw_half_width_m": "float",
+    "deadband.v_start_mps": "float", "deadband.w_start_radps": "float", "deadband.wheel_start_mps": "float",
 }
 SENSOR_GROUPS = ("lidar", "camera", "gripper")
+# Groups resolve(for_emulator=True) leaves out: commissioning results, written from emulator truth, never read by it.
+EMULATOR_EXCLUDED_GROUPS = ("deadband",)
 
 # Sanity of resolved facts, checked only where the values are present.
 POSITIVE_FACTS = (
@@ -83,6 +89,7 @@ POSITIVE_FACTS = (
     "drive.left_gain", "drive.right_gain", "body.length_m", "body.width_m", "body.height_m", "lidar.qos_depth",
     "lidar.range_max_m", "lidar.rate_hz", "lidar.sample_rate_hz", "camera.qos_depth", "camera.width",
     "camera.height", "camera.rate_hz", "camera.mount_z_m", "gripper.qos_depth", "gripper.jaw_half_width_m",
+    "deadband.v_start_mps", "deadband.w_start_radps", "deadband.wheel_start_mps",
 )
 NON_NEGATIVE_FACTS = (
     "drive.motor_time_constant_s", "lidar.range_min_m", "lidar.intensity_valid", "lidar.min_detect_m",
@@ -112,7 +119,7 @@ class BodyError(Exception):
 
 
 def fact_group(key):
-    """'drive' for drive.* and body.* keys, else the key's prefix (lidar, camera, gripper)."""
+    """'drive' for drive.* and body.* keys, else the key's prefix (lidar, camera, gripper, deadband)."""
     prefix = key.split(".", 1)[0]
     return "drive" if prefix in ("drive", "body") else prefix
 
@@ -451,6 +458,8 @@ def resolve(robots_dir, robot_id, profile, for_emulator=False):
 
     The measured overlay wins over the body file. The emulated overlay fills unknown or absent keys and is
     read only when profile is 'laptop' or for_emulator is true; on the desktop it is never opened.
+    for_emulator gives the facts the emulator is built from: every file is validated as always, but the
+    deadband group (EMULATOR_EXCLUDED_GROUPS) is left out, so the emulator is never handed a floor.
     """
     if profile not in fleet.PROFILES:
         raise ValueError(f"profile must be one of {fleet.PROFILES}, got {profile!r}")
@@ -468,7 +477,10 @@ def resolve(robots_dir, robot_id, profile, for_emulator=False):
     if problems:
         joined = "; ".join(f"{label}: {p}" for label, p in problems)
         raise BodyError(f"robot {robot_id!r} does not resolve ({len(problems)} problems): {joined}")
-    return merge_facts(files["body"], files["measured"], files["emulated"])
+    facts = merge_facts(files["body"], files["measured"], files["emulated"])
+    if not for_emulator:
+        return facts
+    return {key: fact for key, fact in facts.items() if fact_group(key) not in EMULATOR_EXCLUDED_GROUPS}
 
 
 # ----------------------------------------------------------------------------- citations
@@ -669,7 +681,8 @@ def _parser():
                                "hive: $HIVE or ~/hive_ws/src/hive)")
     resolve_cmd = sub.add_parser("resolve", parents=[common], help="print the resolved facts of one robot as JSON")
     resolve_cmd.add_argument("robot_id")
-    resolve_cmd.add_argument("--for-emulator", action="store_true", help="apply the emulated overlay on any profile")
+    resolve_cmd.add_argument("--for-emulator", action="store_true",
+                             help="the emulator's facts: the emulated overlay on any profile, no deadband.* facts")
     return parser
 
 

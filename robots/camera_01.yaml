@@ -66,3 +66,6 @@ facts:
   camera.mount_z_m: {value: null, evidence: unknown}
   camera.pitch_down_deg: {value: null, evidence: unknown}
   camera.noise_sigma: {value: null, evidence: unknown}
+  deadband.v_start_mps: {value: null, evidence: unknown}
+  deadband.w_start_radps: {value: null, evidence: unknown}
+  deadband.wheel_start_mps: {value: null, evidence: unknown}

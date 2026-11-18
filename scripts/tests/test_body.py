@@ -10,6 +10,7 @@ import copy
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -18,12 +19,16 @@ import pytest
 import yaml
 
 import body
+import car_params
+import emulator_config
 import fleet
 
 REPO = Path(__file__).resolve().parents[2]
 BODY_PY = REPO / "scripts" / "body.py"
 REAL_ROBOTS = REPO / "robots"
 ROBOT_IDS = ("camera_01", "lidar_01", "gripper_01")
+DEADBAND = ("deadband.v_start_mps", "deadband.w_start_radps", "deadband.wheel_start_mps")
+FLOOR = "deadband.wheel_start_mps"
 COMMIT = "87ba556ebeef13a058d1f2f0b5998de6a105ece0"
 OTHER_COMMIT = "34300099fadfc772965962dec837bf436706188f"
 SOURCE_TEXT = (
@@ -284,6 +289,14 @@ BODY_REJECTED = [
                  "source is not allowed with evidence unknown", id="unknown_with_source"),
     pytest.param(lambda: edit_fact(body_data(), PWM_START, contains="x"),
                  "contains is not allowed with evidence unknown", id="unknown_with_contains"),
+    # deadband (commissioning results)
+    pytest.param(lambda: with_fact(body_data(), FLOOR, {"value": 0.15, "evidence": "unknown"}),
+                 "'deadband.wheel_start_mps': value must be null for evidence unknown",
+                 id="deadband_floor_unknown_value"),
+    pytest.param(lambda: with_fact(body_data(), "deadband.v_start_mps", inferred("0.15")), "must be a finite number",
+                 id="deadband_v_start_string"),
+    pytest.param(lambda: with_fact(body_data(), "deadband.wheel_start", unknown()), "not a registered fact key",
+                 id="deadband_key_typo"),
 ]
 
 
@@ -396,6 +409,9 @@ SANITY_REJECTED = [
                  id="jaw_swapped"),
     pytest.param({"camera.hfov_deg": 180.0}, "(0, 180)", id="hfov_180"),
     pytest.param({"camera.hfov_deg": 0.0}, "(0, 180)", id="hfov_0"),
+    pytest.param({FLOOR: -0.15}, "'deadband.wheel_start_mps': value must be > 0, got -0.15", id="floor_negative"),
+    pytest.param({"deadband.w_start_radps": -1.2}, "'deadband.w_start_radps': value must be > 0",
+                 id="w_start_negative"),
 ]
 
 
@@ -590,12 +606,20 @@ def test_validators_accept_the_builders():
 
 
 def test_registry_matches_common_contract_2():
-    assert len(body.FACT_TYPES) == 64  # 19 drive/body + 21 lidar + 14 camera + 10 gripper
-    assert {body.fact_group(k) for k in body.FACT_TYPES} == {"drive", "lidar", "camera", "gripper"}
+    assert len(body.FACT_TYPES) == 67  # 19 drive/body + 21 lidar + 14 camera + 10 gripper + 3 deadband
+    assert {body.fact_group(k) for k in body.FACT_TYPES} == {"drive", "lidar", "camera", "gripper", "deadband"}
     assert body.group_keys("drive")[-4:] == ("body.length_m", "body.width_m", "body.height_m", "body.color_rgb")
     assert body.FACT_TYPES["body.color_rgb"] == "rgb"
     assert body.FACT_TYPES["lidar.services"] == "list[str]"
     assert set(body.POSITIVE_FACTS + body.NON_NEGATIVE_FACTS) <= set(body.FACT_TYPES)
+
+
+def test_deadband_facts_are_a_positive_float_group_of_their_own():
+    assert body.group_keys("deadband") == DEADBAND
+    assert all(body.FACT_TYPES[key] == "float" and key in body.POSITIVE_FACTS for key in DEADBAND)
+    assert not set(DEADBAND) & set(body.group_keys("drive"))  # the emulator config requires every drive.* key
+    assert "deadband" not in body.SENSOR_GROUPS
+    assert car_params.FLOOR_FACT in DEADBAND
 
 
 # ---------------------------------------------------------------- verify_citations: rejections
@@ -770,6 +794,13 @@ LINT_REJECTED = [
     pytest.param(lambda: {**good_files(), "lidar_01.backup.yaml": body_data()}, ("lidar_01",),
                  "FAIL  robots/lidar_01.backup.yaml: file name must be", id="unexpected_file_name"),
     pytest.param(good_files, None, "FAIL  fleet.laptop.yaml: cannot read", id="fleet_file_missing"),
+    pytest.param(lambda: {**good_files(), "lidar_01.yaml": with_fact(body_data(), FLOOR, {"value": 0.15, "evidence":
+                                                                                      "unknown"})},
+                 ("lidar_01",), "FAIL  robots/lidar_01.yaml: fact 'deadband.wheel_start_mps': value must be null for "
+                 "evidence unknown", id="body_floor_value_with_evidence_unknown"),
+    pytest.param(lambda: {**good_files(), "lidar_01.emulated.yaml": with_fact(emulated_data(), FLOOR, emulated(-0.15))},
+                 ("lidar_01",), "FAIL  robots/lidar_01 (resolved): fact 'deadband.wheel_start_mps': value must be > 0, "
+                 "got -0.15", id="emulated_floor_negative"),
 ]
 
 
@@ -865,6 +896,88 @@ def test_cli_resolve_reads_the_profile_from_dotenv(tmp_path):
     assert json.loads(result.stdout)[PWM_START]["value"] == 60
 
 
+# ---------------------------------------------------------------- deadband facts: emulator config and car params
+
+
+def copied_root(tmp_path, deadband_in_body=True):
+    """A copy of the laptop files that emulator_config and car_params read, with no deadband value anywhere: the
+    overlays lose their deadband facts (a commissioning run may have written them); the body files keep their
+    unknown ones unless deadband_in_body is false."""
+    root = tmp_path / "copied"
+    shutil.copytree(REAL_ROBOTS, root / "robots")
+    shutil.copytree(REPO / "arena", root / "arena")
+    shutil.copy(REPO / "fleet.laptop.yaml", root / "fleet.laptop.yaml")
+    (root / "hive_car_stack" / "config").mkdir(parents=True)
+    shutil.copy(REPO / car_params.CAPS_FILE, root / car_params.CAPS_FILE)
+    for path in (root / "robots").glob("*.yaml"):
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        keep = deadband_in_body and body._classify(path.name)[1] == "body"
+        write_yaml(path, {**data, "facts": {k: v for k, v in data["facts"].items() if keep or k not in DEADBAND}})
+    return root
+
+
+def edit_overlay(root, robot_id, change):
+    path = root / "robots" / f"{robot_id}.emulated.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    write_yaml(path, {**data, "facts": change(data["facts"])})
+
+
+def test_emulator_config_completeness_check_refuses_an_unknown_drive_fact(tmp_path):
+    """Positive control: the check that leaves the deadband facts alone is active for drive.* keys."""
+    root = copied_root(tmp_path)
+    edit_overlay(root, "lidar_01", lambda facts: {k: v for k, v in facts.items() if k != PWM_START})
+    with pytest.raises(emulator_config.ConfigError, match=r"lidar_01: drive\.pwm_start has no value") as info:
+        emulator_config.build(root)
+    print(f"REJECTED: {info.value}")
+    assert "deadband" not in str(info.value)
+
+
+def test_resolve_for_emulator_still_validates_the_deadband_facts(tmp_path):
+    root = copied_root(tmp_path)
+    edit_overlay(root, "lidar_01", lambda facts: {**facts, FLOOR: emulated(-0.15)})
+    with pytest.raises(body.BodyError, match=r"'deadband\.wheel_start_mps': value must be > 0, got -0\.15"):
+        body.resolve(root / "robots", "lidar_01", "laptop", for_emulator=True)
+    with pytest.raises(emulator_config.ConfigError, match=r"value must be > 0, got -0\.15"):
+        emulator_config.build(root)
+
+
+def test_emulator_config_builds_with_the_deadband_facts_unknown_and_is_never_handed_them(tmp_path):
+    root = copied_root(tmp_path)
+    assert all(body.resolve(root / "robots", rid, "laptop")[FLOOR]["evidence"] == "unknown" for rid in ROBOT_IDS)
+    config = emulator_config.build(root)
+    assert [car["id"] for car in config["cars"]] == list(ROBOT_IDS)
+    assert all(not set(DEADBAND) & set(car["facts"]) for car in config["cars"])
+
+
+def test_emulator_config_does_not_ask_for_the_deadband_facts(tmp_path):
+    config = emulator_config.build(copied_root(tmp_path, deadband_in_body=False))
+    assert all(not set(DEADBAND) & set(car["facts"]) for car in config["cars"])
+
+
+def test_emulator_config_leaves_out_a_commissioned_floor(tmp_path):
+    root = copied_root(tmp_path)
+    edit_overlay(root, "lidar_01", lambda facts: {**facts, FLOOR: emulated(0.15)})
+    assert body.resolve(root / "robots", "lidar_01", "laptop")[FLOOR]["value"] == 0.15
+    assert FLOOR not in body.resolve(root / "robots", "lidar_01", "laptop", for_emulator=True)
+    lidar = next(car for car in emulator_config.build(root)["cars"] if car["id"] == "lidar_01")
+    assert not set(DEADBAND) & set(lidar["facts"])
+
+
+def test_the_emulator_package_never_names_a_deadband_fact():
+    sources = sorted((REPO / "hive_car_emulator" / "hive_car_emulator").glob("*.py"))
+    assert sources
+    assert [path.name for path in sources if "deadband." in path.read_text(encoding="utf-8")] == []
+
+
+def test_car_params_finds_the_floor_fact_unknown_then_reads_its_value(tmp_path):
+    root = copied_root(tmp_path)
+    for robot_id in ROBOT_IDS:
+        assert body.resolve(root / "robots", robot_id, "laptop")[FLOOR]["evidence"] == "unknown"
+        assert car_params.resolve(root, robot_id, "laptop")["wheel_start_mps"] == {"value": None, "evidence": "unknown"}
+    edit_overlay(root, "lidar_01", lambda facts: {**facts, FLOOR: emulated(0.15)})
+    assert car_params.resolve(root, "lidar_01", "laptop")["wheel_start_mps"] == {"value": 0.15, "evidence": "emulated"}
+
+
 # ---------------------------------------------------------------- the real robots/ files (after the rejections)
 
 DRIVE_BODY_UNKNOWN = (
@@ -892,7 +1005,7 @@ SPEC_BODY = {
             "lidar.beams": 360, "lidar.angle_min_rad": -math.pi, "lidar.angle_max_rad": math.pi,
             "lidar.range_max_m": 12.0, "lidar.range_min_m": 0.15, "lidar.intensity_valid": 47.0,
         }.items()},
-        **{k: ("unknown", None) for k in DRIVE_BODY_UNKNOWN + (
+        **{k: ("unknown", None) for k in DRIVE_BODY_UNKNOWN + DEADBAND + (
             "lidar.rate_hz", "lidar.sample_rate_hz", "lidar.min_detect_m", "lidar.noise_sigma_m", "lidar.dropout_prob",
             "lidar.mount_x_m", "lidar.mount_y_m", "lidar.mount_yaw_rad",
         )},
@@ -901,7 +1014,7 @@ SPEC_BODY = {
         **{k: ("declared", v) for k, v in {
             **TWIST, "camera.topic": "/camera/raw", "camera.type": "sensor_msgs/msg/Image"}.items()},
         **{k: ("inferred", v) for k, v in SAME_BRIDGE_INFERRED.items()},
-        **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + (
+        **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + DEADBAND + (
             "camera.node", "camera.frame_id", "camera.qos_depth", "camera.width", "camera.height", "camera.encoding",
             "camera.rate_hz", "camera.hfov_deg", "camera.mount_x_m", "camera.mount_z_m", "camera.pitch_down_deg",
             "camera.noise_sigma",
@@ -912,7 +1025,7 @@ SPEC_BODY = {
             **TWIST, "gripper.topic": "/gripper_open", "gripper.type": "std_msgs/msg/Bool",
             "gripper.open_value": True}.items()},
         **{k: ("inferred", v) for k, v in SAME_BRIDGE_INFERRED.items()},
-        **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + (
+        **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + DEADBAND + (
             "gripper.node", "gripper.qos_depth", "gripper.starts_open", "gripper.actuation_s", "gripper.jaw_x_min_m",
             "gripper.jaw_x_max_m", "gripper.jaw_half_width_m",
         )},
@@ -949,6 +1062,10 @@ SPEC_EMULATED = {
     },
 }
 
+# Phase A1 deadband commissioning (scripts/measure_deadband.py, answers from emulator truth): the block at the end of
+# every emulated overlay. The same on every emulated car, and what the emulator's motor model gives for the sweep.
+COMMISSIONED = {"deadband.v_start_mps": 0.15, "deadband.w_start_radps": 1.2, "deadband.wheel_start_mps": 0.15}
+
 SPEC_SOURCES = {"lidar_01": {"lid-bot-ws", "sllidar_ros2"}, "camera_01": {"hive"}, "gripper_01": {"hive"}}
 
 
@@ -975,8 +1092,9 @@ def test_real_body_file_has_exactly_the_specified_evidence_and_values(robot_id):
 @pytest.mark.parametrize("robot_id", ROBOT_IDS)
 def test_real_emulated_overlay_has_exactly_the_specified_values(robot_id):
     facts = body.load_emulated(REAL_ROBOTS, robot_id)["facts"]
-    assert {k: f["value"] for k, f in facts.items()} == SPEC_EMULATED[robot_id]
+    assert {k: f["value"] for k, f in facts.items()} == {**SPEC_EMULATED[robot_id], **COMMISSIONED}
     assert all(f["note"].startswith("ASSUMED") and len(f["note"]) > len("ASSUMED: ") for f in facts.values())
+    assert all("scripts/measure_deadband.py" in facts[key]["note"] for key in COMMISSIONED)
 
 
 @pytest.mark.parametrize("robot_id", ROBOT_IDS)
@@ -1002,6 +1120,12 @@ def test_real_body_files_match_the_laptop_fleet_ids():
     ids = {robot["id"] for robot in fleet.load_fleet(REPO / "fleet.laptop.yaml")["robots"]}
     assert {p.name for p in REAL_ROBOTS.glob("*.yaml")} == (
         {f"{rid}.yaml" for rid in ids} | {f"{rid}.emulated.yaml" for rid in ids})
+
+
+@pytest.mark.parametrize("robot_id", ROBOT_IDS)
+def test_real_desktop_deadband_facts_are_unknown(robot_id):
+    facts = body.resolve(REAL_ROBOTS, robot_id, "desktop")
+    assert all(facts[key] == {"value": None, "evidence": "unknown", "source": None, "note": None} for key in DEADBAND)
 
 
 def test_real_resolve_desktop_keeps_unknowns_and_laptop_fills_them():
