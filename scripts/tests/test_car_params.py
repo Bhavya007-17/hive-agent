@@ -1,8 +1,9 @@
 """Tests for scripts/car_params.py: guard caps, a car's resolved A1 parameters and the guard params file (G2).
 
 Falsification first: every refusal is shown on a temp root (copies of the real fleet files and robots/, plus a
-caps file written by the test) with one deliberate break; the real repo files are accepted afterwards. The body
-fact deadband.wheel_start_mps is not in scripts/body.py yet: both of its cases go through a patched body.resolve.
+caps file written by the test) with one deliberate break; the real repo files are accepted afterwards. The real
+cars carry the floor of the deadband commissioning (scripts/measure_deadband.py, robots/<id>.emulated.yaml); the
+other floor cases go through a patched body.resolve.
 Every guard params file the tests accept is also accepted by the guard's own loader (guard_core).
 """
 import json
@@ -25,7 +26,7 @@ ROBOT_IDS = ("camera_01", "lidar_01", "gripper_01")
 LAPTOP = {"HIVE_FLEET": "laptop"}
 FLOOR = "deadband.wheel_start_mps"
 CAPS = {"v_max_mps": 0.3, "w_max_radps": 2.0}
-NO_FLOOR = {"value": None, "evidence": "unknown"}
+COMMISSIONED_FLOOR = {"value": 0.15, "evidence": "emulated"}  # the deadband block of robots/<id>.emulated.yaml
 GOOD_CAPS = {"schema": "hive.guard-caps.v1",
              "robots": {rid: {"kind": "rover", **CAPS} for rid in ROBOT_IDS}}
 
@@ -331,7 +332,7 @@ EXPECTED = {
         "topics": {"cmd_vel": "/cmd_vel", "lidar": None, "camera": "/camera/raw", "gripper": None},
         "types": {"cmd_vel": "geometry_msgs/msg/Twist", "lidar": None, "camera": "sensor_msgs/msg/Image",
                   "gripper": None},
-        "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "inferred"}, "wheel_start_mps": NO_FLOOR,
+        "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "inferred"}, "wheel_start_mps": COMMISSIONED_FLOOR,
     },
     "lidar_01": {
         "schema": "hive.car-params.v1", "robot_id": "lidar_01", "profile": "laptop", "emulated": True,
@@ -339,7 +340,7 @@ EXPECTED = {
         "topics": {"cmd_vel": "/cmd_vel", "lidar": "/scan", "camera": None, "gripper": None},
         "types": {"cmd_vel": "geometry_msgs/msg/Twist", "lidar": "sensor_msgs/msg/LaserScan", "camera": None,
                   "gripper": None},
-        "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "declared"}, "wheel_start_mps": NO_FLOOR,
+        "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "declared"}, "wheel_start_mps": COMMISSIONED_FLOOR,
     },
     "gripper_01": {
         "schema": "hive.car-params.v1", "robot_id": "gripper_01", "profile": "laptop", "emulated": True,
@@ -347,7 +348,7 @@ EXPECTED = {
         "topics": {"cmd_vel": "/cmd_vel", "lidar": None, "camera": None, "gripper": "/gripper_open"},
         "types": {"cmd_vel": "geometry_msgs/msg/Twist", "lidar": None, "camera": None,
                   "gripper": "std_msgs/msg/Bool"},
-        "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "inferred"}, "wheel_start_mps": NO_FLOOR,
+        "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "inferred"}, "wheel_start_mps": COMMISSIONED_FLOOR,
     },
 }
 KEY_ORDER = ["schema", "robot_id", "profile", "emulated", "kind", "domain_id", "rosbridge_url", "features", "topics",
@@ -417,7 +418,7 @@ def test_real_cars_resolve(robot_id):
 def test_real_cars_guard_params(robot_id):
     doc = car_params.guard_params(car_params.resolve(REPO, robot_id, "laptop"))
     assert doc == {"schema": "hive.guard-params.v1", "robot_id": robot_id, "cmd_vel_topic": "/cmd_vel",
-                   "v_max_mps": 0.3, "w_max_radps": 2.0, "wheel_base_m": 0.2032, "wheel_start_mps": None}
+                   "v_max_mps": 0.3, "w_max_radps": 2.0, "wheel_base_m": 0.2032, "wheel_start_mps": 0.15}
     assert g2_accepted(doc).robot_id == robot_id
 
 
