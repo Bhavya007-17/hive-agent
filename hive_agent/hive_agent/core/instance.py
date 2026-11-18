@@ -1,6 +1,6 @@
 """One instance agent: the ExecuteSkill server of one robot, in the Hive domain.
 
-    ros2 run hive_agent instance --robot <id> --root <repo> [--conformance] [--log-dir DIR]
+    ros2 run hive_agent instance --robot <id> [--root <repo>] [--conformance] [--log-dir DIR]
 
 Threads: an rclpy MultiThreadedExecutor (its own thread) owns the action server and the services; one asyncio
 loop thread owns the car's AgenticROS session (act/agenticros.py), the health poller and the skill coroutines.
@@ -441,18 +441,29 @@ def resolve_profile(environ, root):
 def _parser():
     parser = argparse.ArgumentParser(prog="instance", description="HIVE instance agent of one robot.")
     parser.add_argument("--robot", required=True, help="robot id (robots/<id>.yaml)")
-    parser.add_argument("--root", default=os.environ.get("HIVE_AGENT_ROOT"),
-                        help="the agent repo (robots/, agenticros/configs/); default $HIVE_AGENT_ROOT")
+    parser.add_argument("--root", help="the agent repo (robots/, agenticros/configs/); default $HIVE_AGENT_ROOT, "
+                                       "else the working directory when it holds robots/<id>.yaml")
     parser.add_argument("--conformance", action="store_true", help="enable the conformance skill conformance_hold")
     parser.add_argument("--log-dir", help="directory for the AgenticROS call log (default <root>/runs/agent)")
     return parser
 
 
+def resolve_root(arg, environ, cwd, robot_id):
+    """The agent repo: --root, else $HIVE_AGENT_ROOT, else cwd when it holds robots/<robot_id>.yaml; else None."""
+    for given in (arg, environ.get("HIVE_AGENT_ROOT")):
+        if given:
+            return Path(given)
+    cwd = Path(cwd)
+    return cwd if (cwd / "robots" / f"{robot_id}.yaml").is_file() else None
+
+
 def main(argv=None, environ=None):
     environ = os.environ if environ is None else environ
     args = _parser().parse_args(argv)
-    if not args.root:
-        print("instance: --root or HIVE_AGENT_ROOT is required", file=sys.stderr)
+    args.root = resolve_root(args.root, environ, Path.cwd(), args.robot)
+    if args.root is None:
+        print(f"instance: no agent repo: pass --root, set HIVE_AGENT_ROOT, or run from a directory holding "
+              f"robots/{args.robot}.yaml", file=sys.stderr)
         return 2
     domain = environ.get("ROS_DOMAIN_ID", "")
     if not domain.isdigit():
