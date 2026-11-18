@@ -282,6 +282,8 @@ class StandInNode:
         self.timers[period] = callback
 
     def count_publishers(self, _topic):
+        if isinstance(self.publishers, Exception):
+            raise self.publishers
         return self.publishers
 
     def get_logger(self):
@@ -500,6 +502,17 @@ def test_node_exit_zeros_only_when_the_guard_was_not_silent_and_nobody_else_driv
     assert any("3 exit zeros sent on /cmd_vel" in line for line in node.logged), node.logged
 
 
+def test_node_exit_zeros_go_out_when_the_publisher_count_fails(tmp_path):
+    """A failed count (an rcl graph error) must not leave the car with the guard's last motion: the zeros go out as
+    if nobody else drove the car."""
+    node, guard = stand_in_guard(tmp_path)
+    node.callbacks["/hive/cmd_vel_timed"](timed_msg(0.2, 0.0, 2.0, 1))
+    node.publishers = RuntimeError("injected rcl graph error")
+    guard.send_exit_zeros()
+    assert sent_twists(node) == [ZERO] * 3 + [(0.2, 0.0)] + [ZERO] * 3
+    assert any("publisher count failed" in line for line in node.logged), node.logged
+
+
 # -------------------------------------------------------------------------- the module guard, domain 71
 
 
@@ -597,7 +610,9 @@ def test_estop_during_a_timed_move_latches_for_a_second(probe, guard):
     assert probe.docs(te)[-1]["last"]["timed"] == {"seq": seq, "status": "cancelled", "reason": "estop"}
 
 
-def test_manual_override_silences_the_guard_and_nothing_resumes(probe, guard):
+def test_manual_override_silences_the_guard_then_zeros_follow_and_nothing_resumes(probe, guard):
+    """The operator's publisher never publishes, like a teleop node waiting for a key: once it leaves, the car must
+    not keep the guard's last motion."""
     quiet(probe)
     seq = next(SEQ)
     t0 = probe.timed(0.2, 0.0, 2.5, seq)
@@ -615,7 +630,9 @@ def test_manual_override_silences_the_guard_and_nothing_resumes(probe, guard):
     t_off = time.monotonic()
     wait_for("idle after the override", lambda: "idle" in [d["mode"] for d in probe.docs(t_off)], timeout=3)
     pace_until(t0 + 3.0)  # the old move would have lasted until t0 + 2.5
-    assert not probe.cmd(t_on + 0.3), "the guard published after the override"
+    after = probe.cmd(t_on + 0.3)
+    assert len(after) == 3 and all(is_zero(m) for m in after), f"after the override exactly 3 zeros: {after}"
+    assert all(m[0] >= t_off - CLOCK_SKEW_S for m in after), f"a zero came during the override: {after}"
     assert probe.docs(t_off)[-1]["last"]["timed"] == {"seq": seq, "status": "cancelled", "reason": "override"}
     assert probe.docs(t_off)[-1]["foreign_pubs"] == 0
 

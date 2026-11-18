@@ -214,10 +214,15 @@ class Guard:
         self.state_pub.publish(String(data=json.dumps(document, allow_nan=False)))
 
     def send_exit_zeros(self):
-        """Best effort, on every way out: zeros when the guard was not silent and nobody else drives the car."""
+        """Best effort, on every way out: zeros when the guard was not silent and nobody else drives the car. A failed
+        publisher count counts as nobody else: a zero too many stops the car, a missing one leaves it moving."""
         log, topic = self.node.get_logger(), self.params.cmd_vel_topic
         try:
             count = self.node.count_publishers(topic)
+        except Exception as exc:  # noqa: BLE001 - the zeros must still go out; the failure is logged
+            log.error(f"the publisher count failed ({exc!r}): exit zeros as if nobody else drove the car")
+            count = 1
+        try:
             if not core.needs_exit_zeros(self.state, count):
                 log.info(f"no exit zeros needed: mode {self.state.mode}, {count} publishers on {topic}")
                 return

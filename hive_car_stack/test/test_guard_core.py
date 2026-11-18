@@ -7,8 +7,10 @@ shown before the accepted cases. The floor tests are exactly the tests named tes
 """
 import ast
 import dataclasses
+import itertools
 import json
 import math
+import random
 from pathlib import Path
 
 import pytest
@@ -691,8 +693,35 @@ def test_override_nothing_resumes_when_it_ends():
     events += [(1.0 + k / 10, nav(params, 0.1, 0.0)) for k in range(3)]  # nav stops at the override
     publishers = lambda t: 2 if 1.3 < t < 1.6 else 1  # noqa: E731
     state, log = run(quiet(params), params, end=3.5, events=events, publishers=publishers)
-    assert set(outputs(log)[3:]) == {None}  # silent during and after the override, although the move had time left
+    assert set(outputs(log)[3:6]) == {None}  # silent during the override
+    # then the idle zeros the cut-short motion is owed, and no motion, although the move had time left
+    assert outputs(log)[6:9] == [ZERO] * 3 and set(outputs(log)[9:]) == {None}
     assert [mode for _, mode, _ in log[3:7]] == ["override"] * 3 + ["idle"]
+
+
+@pytest.mark.parametrize("source", ["timed", "direct", "nav"])
+def test_override_that_cuts_a_motion_short_owes_idle_zeros_once_the_operator_leaves(source):
+    """The car keeps the last command it got. A foreign publisher that shows up while a motion of ours runs may never
+    publish (a teleop node waiting for a key, a fault without a twist): the car would keep our last nonzero command.
+    So nothing goes out during the override, and the idle zeros on the first tick without a foreign publisher."""
+    params = guard_params()
+    begin = {"timed": timed(params, v=0.2, duration_s=2.0, seq=1), "direct": direct(params, 0.2, 0.0),
+             "nav": nav(params, 0.2, 0.0)}[source]
+    state, log = run(quiet(params), params, end=3.0, events=[(1.0, begin)],
+                     publishers=lambda t: 2 if 1.3 < t < 1.6 else 1)
+    outs, modes = outputs(log), [mode for _, mode, _ in log]
+    assert all(out not in (None, ZERO) for out in outs[:3]), outs[:3]
+    assert (modes[3:6], outs[3:6]) == (["override"] * 3, [None] * 3)
+    assert outs[6:9] == [ZERO] * 3 and set(outs[9:]) == {None}
+    assert (state.mode, state.zeros_owed) == ("idle", 0)
+
+
+def test_override_keeps_the_owed_zeros_for_as_long_as_the_operator_stays():
+    params = guard_params()
+    state, log = run(quiet(params), params, end=5.0, events=[(1.0, timed(params, v=0.2, duration_s=1.0, seq=1))],
+                     publishers=lambda t: 2 if 1.3 < t < 4.0 else 1)  # past the end the move had
+    assert set(outputs(log)[3:30]) == {None}
+    assert outputs(log)[30:33] == [ZERO] * 3 and set(outputs(log)[33:]) == {None}
 
 
 def test_override_drops_pending_idle_zeros():
@@ -904,7 +933,55 @@ def test_exit_zeros_needed_only_when_the_guard_was_publishing_and_nobody_else_is
     assert owing.mode == "estop" and core.needs_exit_zeros(owing, 1) is True
     assert core.needs_exit_zeros(core.initial_state(params), 1) is True  # start-up zeros not yet sent
     overridden, _ = core.tick(moving, params, 1.3, 2)
-    assert core.needs_exit_zeros(overridden, 1) is False
+    assert core.needs_exit_zeros(overridden, 2) is False  # the operator is still there
+    assert core.needs_exit_zeros(overridden, 1) is True  # the override cut the move short: the car still has it
+    zeroed = overridden
+    for k in range(params.idle_zeros):
+        zeroed, out = core.tick(zeroed, params, 1.4 + k / 10, 1)
+        assert out == ZERO
+    assert core.needs_exit_zeros(zeroed, 1) is False
+    ended, _ = run(quiet(params), params, end=1.9, events=[(1.0, timed(params, duration_s=0.3, seq=1))])
+    after_zeros, _ = core.tick(ended, params, 2.0, 2)
+    assert core.needs_exit_zeros(after_zeros, 1) is False  # the guard's last output was a zero already
+
+
+def random_inputs(params, rng, seqs):
+    """One random input of any source: (what, the event function)."""
+    kind = rng.choice(("move", "stop", "direct", "estop", "nav"))
+    if kind == "move":
+        v, w, d = rng.choice((0.05, 0.2, -0.2)), rng.choice((0.0, 1.0)), rng.choice((0.2, 0.7, 2.0))
+        return f"timed v={v} w={w} {d} s", timed(params, v=v, w=w, duration_s=d, seq=next(seqs))
+    if kind == "stop":
+        return "timed stop", timed(params, v=0.0, w=0.0, seq=next(seqs))
+    if kind == "direct":
+        v, w = rng.choice((0.1, 0.2)), rng.choice((0.0, -1.0))
+        return f"direct v={v} w={w}", direct(params, v, w)
+    if kind == "estop":
+        return "estop", direct(params, 0.0, 0.0)
+    v, w = rng.choice((0.1, 0.25)), rng.choice((0.0, 0.5))
+    return f"nav v={v} w={w}", nav(params, v, w)
+
+
+def test_property_once_inputs_stop_and_no_operator_is_left_the_last_output_is_a_zero():
+    """Whatever came before (moves of every source, stops, estops, foreign publishers coming and going), once the
+    inputs stop and no foreign publisher is left, the guard's last /cmd_vel output is a zero and it owes nothing: the
+    car, which keeps its last command, never keeps a motion of ours. 400 random runs from a fixed seed."""
+    params = guard_params()
+    rng = random.Random(20261117)
+    for run_no in range(400):
+        seqs = itertools.count(1)
+        inputs = [(round(rng.uniform(1.0, 4.0), 3), *random_inputs(params, rng, seqs))
+                  for _ in range(rng.randint(1, 8))]
+        windows = []
+        for _ in range(rng.randint(0, 2)):
+            a = rng.uniform(1.0, 3.9)
+            windows.append((a, rng.uniform(a, 4.0)))
+        publishers = lambda t, ws=tuple(windows): 1 + sum(a < t < b for a, b in ws)  # noqa: E731
+        state, log = run(quiet(params), params, end=7.5, events=[(t, f) for t, _, f in inputs], publishers=publishers)
+        sent = [out for out in outputs(log) if out is not None]
+        story = f"run {run_no}: inputs {[(t, what) for t, what, _ in inputs]}, foreign windows {windows}"
+        assert not sent or sent[-1] == ZERO, f"the last output is {sent[-1]}: {story}"
+        assert state.mode == "idle" and not core.needs_exit_zeros(state, 1), f"{state}: {story}"
 
 
 # ----------------------------------------------------------------------------- due: an end at its time

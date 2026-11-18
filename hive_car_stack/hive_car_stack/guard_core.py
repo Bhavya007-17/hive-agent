@@ -4,7 +4,9 @@ One guard per car is the only publisher of ours on the car's /cmd_vel. The car h
 ever, so every motion the guard sends is bounded: a timed move ends after its duration, a direct pulse and a
 nav stream end when they are not refreshed within the deadman time, a zero on the direct input latches an
 estop, and every return to idle is followed by `idle_zeros` zero twists. A second /cmd_vel publisher (a manual
-operator) makes the guard silent (mode override) and drops what it was doing; nothing resumes afterwards.
+operator) makes the guard silent (mode override) and drops what it was doing; nothing resumes afterwards. When the
+override cut a motion of ours short, the `idle_zeros` zeros go out as soon as no foreign publisher is left: an
+operator who never publishes must not leave the car with our last command. While one stays, the car is theirs.
 
 Nothing here reads a clock, does I/O or imports ROS: `now` (monotonic seconds) and `wall_time` are arguments,
 so every rule is testable without ROS. hive_car_stack.cmd_guard wires this module to ROS.
@@ -36,6 +38,7 @@ GUARD_TOPICS = (TIMED_TOPIC, NAV_TOPIC, DIRECT_TOPIC, STATE_TOPIC)
 
 IDLE, TIMED, DIRECT, NAV, ESTOP, OVERRIDE = "idle", "timed", "direct", "nav", "estop", "override"
 ACTIVE_MODES = (TIMED, DIRECT, NAV, ESTOP)
+MOTION_MODES = (TIMED, DIRECT, NAV)  # the active modes whose output moves the car (estop sends zeros)
 PRECEDENCE = (ESTOP, TIMED, DIRECT, NAV)  # the active modes, highest first
 ACTIVE, COMPLETED, REPLACED, CANCELLED = "active", "completed", "replaced", "cancelled"
 
@@ -120,7 +123,7 @@ class CmdRecord:
 class GuardState:
     mode: str
     zeros_owed: int
-    zeros_from_startup: bool  # the owed zeros are the start-up ones, which an override does not drop
+    zeros_from_startup: bool  # the owed zeros are the start-up ones, which an override does not drop either
     foreign_pubs: int = 0
     timed: TimedMove | None = None  # the most recent accepted timed move
     ended: TimedMove | None = None  # the most recent timed move that ended, with its final status
@@ -422,11 +425,19 @@ def _enter(state, mode):
     return replace(state, mode=mode, zeros_owed=0, zeros_from_startup=False)
 
 
-def _override(state, foreign):
-    """A manual operator drives: everything of ours is dropped. The latch keeps its end time; owed start-up zeros
-    wait for the first tick without a foreign publisher."""
+def _override(state, params, foreign):
+    """A manual operator drives: everything of ours is dropped and nothing goes out. The latch keeps its end time.
+    What the guard owes the car waits for the first tick without a foreign publisher: the start-up zeros, and
+    idle_zeros when the override cut a motion of ours short, because the car keeps our last nonzero command for as
+    long as the operator does not publish. Idle zeros still owed after a motion's end are dropped: the guard's last
+    output was a zero already."""
     dropped = _end_active(state, CANCELLED, "override")
-    owed = state.zeros_owed if state.zeros_from_startup else 0
+    if state.mode in MOTION_MODES:
+        owed = params.idle_zeros
+    elif state.mode == OVERRIDE or state.zeros_from_startup:
+        owed = state.zeros_owed
+    else:
+        owed = 0
     return replace(dropped, mode=OVERRIDE, foreign_pubs=foreign, pulse=None, stream=None, zeros_owed=owed)
 
 
@@ -453,7 +464,7 @@ def tick(state, params, now, publisher_count):
     state = _settle_timed(state, now)
     foreign = max(publisher_count - 1, 0)
     if foreign > 0:
-        return _override(state, foreign), None
+        return _override(state, params, foreign), None
     state = replace(state, foreign_pubs=0)
     mode = _select(state, now)
     if mode == ESTOP:
