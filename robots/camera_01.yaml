@@ -2,70 +2,91 @@
 # This car's own repo is not in knowledge/cache: the declared facts come from the Hive app's "Camera RC Car"
 # preset, the drive facts are inferred from the lidar car's bridge.
 schema: hive.body.v1
-robot_id: camera_01
 sources:
   hive:
     url: https://github.com/eshaqam23/hive
     commit: "ec1df838c47f4ae346affc40d6fc918bc648efb3"
-facts:
-  drive.cmd_topic:
-    value: /cmd_vel
-    evidence: declared
-    source: "hive:src/App.jsx:29"
-    contains: 'name: "/cmd_vel"'
-    note: topic list of the Hive app's Camera RC Car preset
-  drive.cmd_type:
-    value: geometry_msgs/msg/Twist
-    evidence: declared
-    source: "hive:src/App.jsx:29"
-    contains: 'type: "geometry_msgs/msg/Twist"'
-  drive.cmd_qos_depth:
-    value: 10
-    evidence: inferred
-    note: &same_bridge >-
-      same drive bridge as lidar_01 (plan A0E: 'DRIVE (all three cars)'); this car's own repo is not in
-      knowledge/cache
-  drive.bridge_node: {value: motor_commands, evidence: inferred, note: *same_bridge}
-  drive.debug_topics: {value: null, evidence: unknown}
-  drive.wheel_base_m: {value: 0.2032, evidence: inferred, note: *same_bridge}
-  drive.pwm_full_scale_mps: {value: 0.5, evidence: inferred, note: *same_bridge}
-  drive.pwm_max: {value: 255, evidence: inferred, note: *same_bridge}
-  drive.holds_last_command: {value: true, evidence: inferred, note: *same_bridge}
-  drive.pwm_start: {value: null, evidence: unknown}
-  drive.pwm_dead: {value: null, evidence: unknown}
-  drive.top_speed_mps: {value: null, evidence: unknown}
-  drive.left_gain: {value: null, evidence: unknown}
-  drive.right_gain: {value: null, evidence: unknown}
-  drive.motor_time_constant_s: {value: null, evidence: unknown}
-  body.length_m: {value: null, evidence: unknown}
-  body.width_m: {value: null, evidence: unknown}
-  body.height_m: {value: null, evidence: unknown}
-  body.color_rgb: {value: null, evidence: unknown}
-  camera.topic:
-    value: /camera/raw
-    evidence: declared
-    source: "hive:src/App.jsx:30"
-    contains: 'name: "/camera/raw"'
-    note: >-
-      topic list of the Hive app's Camera RC Car preset; fleet.laptop.yaml camera_topic is the topic the
-      emulator publishes; Phase D0 replaces both with the topic observed on the car
-  camera.type:
-    value: sensor_msgs/msg/Image
-    evidence: declared
-    source: "hive:src/App.jsx:30"
-    contains: 'type: "sensor_msgs/msg/Image"'
-  camera.node: {value: null, evidence: unknown}
-  camera.frame_id: {value: null, evidence: unknown}
-  camera.qos_depth: {value: null, evidence: unknown}
-  camera.width: {value: null, evidence: unknown}
-  camera.height: {value: null, evidence: unknown}
-  camera.encoding: {value: null, evidence: unknown}
-  camera.rate_hz: {value: null, evidence: unknown}
-  camera.hfov_deg: {value: null, evidence: unknown}
-  camera.mount_x_m: {value: null, evidence: unknown}
-  camera.mount_z_m: {value: null, evidence: unknown}
-  camera.pitch_down_deg: {value: null, evidence: unknown}
-  camera.noise_sigma: {value: null, evidence: unknown}
-  deadband.v_start_mps: {value: null, evidence: unknown}
-  deadband.w_start_radps: {value: null, evidence: unknown}
-  deadband.wheel_start_mps: {value: null, evidence: unknown}
+identity: {robot_id: camera_01, name: camera RC car}
+morphology: wheeled_ground
+body:
+  length_m: {value: null, evidence: {class: unknown}}
+  width_m: {value: null, evidence: {class: unknown}}
+  height_m: {value: null, evidence: {class: unknown}}
+  color_rgb: {value: null, evidence: {class: unknown}}
+sensors:
+  - id: camera
+    kind: camera
+    topic:
+      value: /camera/raw
+      evidence:
+        class: declared
+        source: "hive:src/App.jsx:30"
+        contains: 'name: "/camera/raw"'
+        note: >-
+          topic list of the Hive app's Camera RC Car preset; fleet.laptop.yaml camera_topic is the topic the
+          emulator publishes; Phase D0 replaces both with the topic observed on the car
+    type:
+      value: sensor_msgs/msg/Image
+      evidence: {class: declared, source: "hive:src/App.jsx:30", contains: 'type: "sensor_msgs/msg/Image"'}
+    node: {value: null, evidence: {class: unknown}}
+    frame_id: {value: null, evidence: {class: unknown}}
+    qos_depth: {value: null, evidence: {class: unknown}}
+    width: {value: null, evidence: {class: unknown}}
+    height: {value: null, evidence: {class: unknown}}
+    encoding: {value: null, evidence: {class: unknown}}
+    rate_hz: {value: null, evidence: {class: unknown}}
+    hfov_deg: {value: null, evidence: {class: unknown}}
+    mount_x_m: {value: null, evidence: {class: unknown}}
+    mount_z_m: {value: null, evidence: {class: unknown}}
+    pitch_down_deg: {value: null, evidence: {class: unknown}}
+    noise_sigma: {value: null, evidence: {class: unknown}}
+actuators:
+  - id: drive
+    kind: differential_drive
+    cmd_topic:
+      value: /cmd_vel
+      evidence:
+        class: declared
+        source: "hive:src/App.jsx:29"
+        contains: 'name: "/cmd_vel"'
+        note: topic list of the Hive app's Camera RC Car preset
+    cmd_type:
+      value: geometry_msgs/msg/Twist
+      evidence: {class: declared, source: "hive:src/App.jsx:29", contains: 'type: "geometry_msgs/msg/Twist"'}
+    cmd_qos_depth:
+      value: 10
+      evidence:
+        class: inferred
+        note: &same_bridge >-
+          same drive bridge as lidar_01 (plan A0E: 'DRIVE (all three cars)'); this car's own repo is not in
+          knowledge/cache
+    bridge_node: {value: motor_commands, evidence: {class: inferred, note: *same_bridge}}
+    debug_topics: {value: null, evidence: {class: unknown}}
+    wheel_base_m: {value: 0.2032, evidence: {class: inferred, note: *same_bridge}}
+    pwm_full_scale_mps: {value: 0.5, evidence: {class: inferred, note: *same_bridge}}
+    pwm_max: {value: 255, evidence: {class: inferred, note: *same_bridge}}
+    holds_last_command: {value: true, evidence: {class: inferred, note: *same_bridge}}
+    pwm_start: {value: null, evidence: {class: unknown}}
+    pwm_dead: {value: null, evidence: {class: unknown}}
+    top_speed_mps: {value: null, evidence: {class: unknown}}
+    left_gain: {value: null, evidence: {class: unknown}}
+    right_gain: {value: null, evidence: {class: unknown}}
+    motor_time_constant_s: {value: null, evidence: {class: unknown}}
+    deadband:  # commissioning results (scripts/measure_deadband.py); values only in an overlay
+      v_start_mps: {value: null, evidence: {class: unknown}}
+      w_start_radps: {value: null, evidence: {class: unknown}}
+      wheel_start_mps: {value: null, evidence: {class: unknown}}
+primitives: [read, check_fresh, snapshot, timed_move, stop, wait]
+skills:
+  capture_image: {requires: [snapshot, camera.topic, camera.type]}
+  inspect_area: {requires: [snapshot, camera.topic, camera.type]}
+localization: {method: none}
+frames:
+  base: {value: null, evidence: {class: unknown}}
+safety:
+  v_max_mps: 0.30
+  w_max_radps: 2.0
+  note: "policy of ours (the A1 deadband sweep range), not a car property; was hive_car_stack/config/guard_caps.yaml"
+places:
+  parked_at: {value: null, evidence: {class: unknown}}
+agenticros: {kind: rover, capabilities: [gripper_set, list_topics, subscribe_once, take_snapshot, timed_move]}

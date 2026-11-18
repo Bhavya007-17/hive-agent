@@ -1,0 +1,918 @@
+"""hive.body.v1: the strict schema of a robot body file and of its two overlays (pydantic v2).
+
+A body file (`robots/<id>.yaml`) groups what a robot is: identity, morphology, the body itself, sensors,
+actuators, the primitives it offers, the skills it declares and what each requires, localization, frames, our
+safety policy, places, and how its AgenticROS server is configured. Every physical value is a Fact:
+
+    {value: <value or null>, evidence: {class: <evidence class>, source?, contains?, note?}}
+
+Evidence classes (one rule each, see fact_problems):
+    declared  read in a pinned source checkout: source `<name>:<path>:<line>[-<line>]` (name a key of sources)
+              and contains (text that occurs in those lines)
+    observed  seen on the robot: source (where), no contains
+    measured  a commissioning run: source (the run), no contains
+    inferred  derived, not read: note (from what), no source / contains
+    emulated  ASSUMED for an emulated robot: note starting with "ASSUMED", no source / contains
+    unknown   value null, no source / contains; unknown never defaults to a number
+
+Every fact has a stable flat key, the id every consumer uses: the body group gives body.<field>, a sensor or
+actuator item gives <item id>.<field>, the drive's nested deadband group gives deadband.<field>, then
+frames.<field> and places.<field>. FACT_TYPES lists every key with its value type, in the order of the model
+fields. Overlays (`<id>.measured.yaml`, `<id>.emulated.yaml`) hold facts by flat key.
+
+Everything is strict: unknown keys are refused at every level, every fact of a present group must be listed
+(unknown is written out, never left out), and value types are checked exactly (an integer is not a bool, a
+float is finite). validate_file() returns (model, problems) for any parsed file.
+"""
+import math
+import re
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Annotated, Any, ClassVar, Literal, Union
+
+from pydantic import (
+    BaseModel, ConfigDict, Field, ValidationError, create_model, field_validator, model_serializer, model_validator,
+)
+
+SCHEMA = "hive.body.v1"
+MEASURED_SCHEMA = "hive.body-measured.v1"
+EMULATED_SCHEMA = "hive.body-emulated.v1"
+
+EVIDENCE_CLASSES = ("declared", "observed", "measured", "inferred", "emulated", "unknown")
+FILE_CLASSES = {"body": ("declared", "inferred", "unknown"), "measured": ("measured", "observed"),
+                "emulated": ("emulated",)}
+FILE_LABELS = {"body": "a body file", "measured": "a measured overlay", "emulated": "an emulated overlay"}
+MORPHOLOGIES = ("wheeled_ground", "tracked_ground", "multirotor", "fixed_manipulator", "mobile_manipulator")
+PRIMITIVES = ("read", "snapshot", "timed_move", "stop", "gripper_set", "nav_goal", "path_check", "save_map", "wait",
+              "check_fresh")
+AGENTICROS_KINDS = ("amr", "arm", "drone", "rover")  # Synapse's robot kinds (core/src/config.ts:206-216)
+# The capabilities a generated AgenticROS config may allow (scripts/gen_agenticros_config.py ALLOWLIST).
+AGENTICROS_CAPABILITIES = ("gripper_set", "list_topics", "subscribe_once", "take_snapshot", "timed_move")
+LOCALIZATION_METHODS = ("none",)
+
+ROBOT_ID_PATTERN = r"[a-z][a-z0-9_]*"
+SKILL_NAME_PATTERN = r"[a-z][a-z0-9_]*"
+SOURCE_NAME_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
+_ROBOT_ID_RE = re.compile(ROBOT_ID_PATTERN)
+_SKILL_NAME_RE = re.compile(SKILL_NAME_PATTERN)
+_SOURCE_NAME_RE = re.compile(SOURCE_NAME_PATTERN)
+_CITATION_RE = re.compile(
+    rf"(?P<name>{SOURCE_NAME_PATTERN}):(?P<path>[^:\s]+):(?P<start>[1-9][0-9]*)(?:-(?P<end>[1-9][0-9]*))?"
+)
+_COMMIT_RE = re.compile(r"[0-9a-f]{7,40}")
+
+# Fields a fact of each evidence class may not carry (declared needs source + contains, see fact_problems).
+FORBIDDEN_FIELDS = MappingProxyType({
+    "declared": (),
+    "observed": ("contains",),
+    "measured": ("contains",),
+    "inferred": ("source", "contains"),
+    "emulated": ("source", "contains"),
+    "unknown": ("source", "contains"),
+})
+
+
+# ------------------------------------------------------------------------------- value checks
+
+
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value):
+    return _is_int(value) or (isinstance(value, float) and math.isfinite(value))
+
+
+def _is_text(value):
+    return isinstance(value, str) and value.strip() != ""
+
+
+def _type_name(value):
+    return "null" if value is None else type(value).__name__
+
+
+def _got(value):
+    return "got null" if value is None else f"got {_type_name(value)} {value!r}"
+
+
+TYPE_CHECKS = MappingProxyType({
+    "int": _is_int,
+    "float": _is_number,
+    "bool": lambda v: isinstance(v, bool),
+    "str": _is_text,
+    "rgb": lambda v: isinstance(v, list) and len(v) == 3 and all(_is_int(c) and 0 <= c <= 255 for c in v),
+    "list[str]": lambda v: isinstance(v, list) and all(_is_text(item) for item in v),
+})
+TYPE_DESCRIPTIONS = MappingProxyType({
+    "int": "an integer",
+    "float": "a finite number",
+    "bool": "a boolean (true / false)",
+    "str": "a non-empty string",
+    "rgb": "a list of 3 integers 0..255",
+    "list[str]": "a list of non-empty strings",
+})
+
+
+def parse_citation(text):
+    """(source_name, path, first_line, last_line) of a declared fact's source, None when malformed."""
+    match = _CITATION_RE.fullmatch(text) if isinstance(text, str) else None
+    if match is None:
+        return None
+    start = int(match["start"])
+    return match["name"], match["path"], start, int(match["end"]) if match["end"] else start
+
+
+def _citation_problems(text):
+    """Format problems of a declared fact's source; whether its name is a key of sources is the body's check."""
+    parsed = parse_citation(text)
+    if parsed is None:
+        return [f"source must look like <source_name>:<path>:<line> or <source_name>:<path>:<line>-<line>, "
+                f"got {text!r}"]
+    _, path, start, end = parsed
+    parts = path.split("/")
+    problems = []
+    if path.startswith("/") or ".." in parts:
+        problems.append(f"source path {path!r} must be relative to the checkout, without '..'")
+    if end < start:
+        problems.append(f"source line range {start}-{end} is reversed")
+    return problems
+
+
+# ------------------------------------------------------------------------------------- models
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+
+class _Sparse(_Model):
+    """A model whose optional fields are left out of a dump while unset (an explicit null never validates)."""
+
+    @model_serializer(mode="wrap")
+    def _without_unset(self, handler):
+        return {key: value for key, value in handler(self).items() if value is not None}
+
+
+class Evidence(_Sparse):
+    """Where a value comes from. `class` is a Python keyword: the attribute is class_ (alias "class")."""
+
+    class_: str = Field(alias="class")
+    source: str | None = None
+    contains: str | None = None
+    note: str | None = None
+
+    @field_validator("class_", mode="before")
+    @classmethod
+    def _known_class(cls, value, info):
+        context = info.context or {}
+        allowed = context.get("classes", EVIDENCE_CLASSES)
+        if not isinstance(value, str) or value not in allowed:
+            where = f" in {context['label']}" if "label" in context else ""
+            raise ValueError(f"evidence {value!r} is not allowed{where} (allowed: {', '.join(allowed)})")
+        return value
+
+
+class Fact(_Model):
+    """One physical value and its evidence. TYPE is the value type tag of the subclass (FACT_TYPES)."""
+
+    TYPE: ClassVar[str] = ""
+    value: Any
+    evidence: Evidence
+
+    @property
+    def evidence_class(self):
+        return self.evidence.class_
+
+    @property
+    def known(self):
+        return self.evidence.class_ != "unknown"
+
+    @model_validator(mode="after")
+    def _evidence_rules(self):
+        problems = fact_problems(self.TYPE, self.value, self.evidence)
+        if problems:
+            raise ValueError("\n".join(problems))
+        return self
+
+
+def fact_problems(type_tag, value, evidence):
+    """The value and evidence rules of one fact (its type tag, its value, its Evidence); empty when it holds."""
+    cls_, given = evidence.class_, evidence.model_fields_set
+    problems = []
+    if cls_ == "unknown":
+        if value is not None:
+            problems.append(f"value must be null for evidence unknown (unknown never defaults to a number), "
+                            f"got {value!r}")
+    elif value is None:
+        problems.append(f"value must not be null for evidence {cls_}; use evidence class unknown when it is not known")
+    elif not TYPE_CHECKS[type_tag](value):
+        problems.append(f"value must be {TYPE_DESCRIPTIONS[type_tag]}, got {_type_name(value)} {value!r}")
+    problems += [f"{field} is not allowed with evidence {cls_}; remove it"
+                 for field in FORBIDDEN_FIELDS[cls_] if field in given]
+    if cls_ == "declared":
+        if "source" in given and evidence.source is not None:
+            problems += _citation_problems(evidence.source)
+        else:
+            problems.append("declared facts need source '<source_name>:<path>:<line>[-<line>]'")
+        if not _is_text(evidence.contains):
+            problems.append("declared facts need contains: non-empty text that occurs in the cited lines")
+    if cls_ == "measured" and not _is_text(evidence.source):
+        problems.append("measured facts need source: the commissioning run the value came from")
+    if cls_ == "observed" and not _is_text(evidence.source):
+        problems.append("observed facts need source: where on the robot the value was seen")
+    note = evidence.note
+    if cls_ == "inferred" and not _is_text(note):
+        problems.append("inferred facts need a note saying what the value is inferred from")
+    elif cls_ == "emulated" and not (_is_text(note) and note.startswith("ASSUMED")):
+        problems.append("emulated facts need a note starting with 'ASSUMED' that says what the value stands for")
+    elif "note" in given and not _is_text(note):
+        problems.append(f"note must be a non-empty string, got {note!r}")
+    return problems
+
+
+class IntFact(Fact):
+    TYPE: ClassVar[str] = "int"
+
+
+class FloatFact(Fact):
+    TYPE: ClassVar[str] = "float"
+
+
+class StrFact(Fact):
+    TYPE: ClassVar[str] = "str"
+
+
+class BoolFact(Fact):
+    TYPE: ClassVar[str] = "bool"
+
+
+class StrListFact(Fact):
+    TYPE: ClassVar[str] = "list[str]"
+
+
+class RgbFact(Fact):
+    TYPE: ClassVar[str] = "rgb"
+
+
+class BodyGroup(_Model):
+    length_m: FloatFact
+    width_m: FloatFact
+    height_m: FloatFact
+    color_rgb: RgbFact
+
+
+class Deadband(_Model):
+    """Deadband commissioning results (scripts/measure_deadband.py): the cmd guard's per-wheel floor."""
+
+    v_start_mps: FloatFact
+    w_start_radps: FloatFact
+    wheel_start_mps: FloatFact
+
+
+class LidarSensor(_Model):
+    id: Literal["lidar"]
+    kind: Literal["lidar"]
+    topic: StrFact
+    type: StrFact
+    qos_depth: IntFact
+    node: StrFact
+    frame_id: StrFact
+    services: StrListFact
+    invalid_is_inf: BoolFact
+    beams: IntFact
+    angle_min_rad: FloatFact
+    angle_max_rad: FloatFact
+    range_min_m: FloatFact
+    range_max_m: FloatFact
+    intensity_valid: FloatFact
+    rate_hz: FloatFact
+    sample_rate_hz: FloatFact
+    min_detect_m: FloatFact
+    noise_sigma_m: FloatFact
+    dropout_prob: FloatFact
+    mount_x_m: FloatFact
+    mount_y_m: FloatFact
+    mount_yaw_rad: FloatFact
+
+
+class CameraSensor(_Model):
+    id: Literal["camera"]
+    kind: Literal["camera"]
+    topic: StrFact
+    type: StrFact
+    node: StrFact
+    frame_id: StrFact
+    qos_depth: IntFact
+    width: IntFact
+    height: IntFact
+    encoding: StrFact
+    rate_hz: FloatFact
+    hfov_deg: FloatFact
+    mount_x_m: FloatFact
+    mount_z_m: FloatFact
+    pitch_down_deg: FloatFact
+    noise_sigma: FloatFact
+
+
+class DriveActuator(_Model):
+    id: Literal["drive"]
+    kind: Literal["differential_drive"]
+    cmd_topic: StrFact
+    cmd_type: StrFact
+    cmd_qos_depth: IntFact
+    bridge_node: StrFact
+    debug_topics: StrListFact
+    wheel_base_m: FloatFact
+    pwm_full_scale_mps: FloatFact
+    pwm_max: IntFact
+    holds_last_command: BoolFact
+    pwm_start: IntFact
+    pwm_dead: IntFact
+    top_speed_mps: FloatFact
+    left_gain: FloatFact
+    right_gain: FloatFact
+    motor_time_constant_s: FloatFact
+    deadband: Deadband
+
+
+class GripperActuator(_Model):
+    id: Literal["gripper"]
+    kind: Literal["gripper"]
+    topic: StrFact
+    type: StrFact
+    open_value: BoolFact
+    node: StrFact
+    qos_depth: IntFact
+    starts_open: BoolFact
+    actuation_s: FloatFact
+    jaw_x_min_m: FloatFact
+    jaw_x_max_m: FloatFact
+    jaw_half_width_m: FloatFact
+
+
+Sensor = Annotated[Union[LidarSensor, CameraSensor], Field(discriminator="kind")]
+Actuator = Annotated[Union[DriveActuator, GripperActuator], Field(discriminator="kind")]
+SENSOR_MODELS = (LidarSensor, CameraSensor)
+ACTUATOR_MODELS = (DriveActuator, GripperActuator)
+
+
+class Frames(_Model):
+    base: StrFact
+
+
+class Places(_Model):
+    """parked_at is a Hive location id: where the robot is until localization exists."""
+
+    parked_at: StrFact
+
+
+def _text(value, what="must be a non-empty string"):
+    if not _is_text(value):
+        raise ValueError(f"{what}, {_got(value)}")
+    return value
+
+
+def _unique(values, what):
+    seen = set()
+    for value in values:
+        if value in seen:
+            raise ValueError(f"{what} {value} is listed twice")
+        seen.add(value)
+    return values
+
+
+class Source(_Sparse):
+    url: str
+    commit: str
+    note: str | None = None
+
+    @field_validator("url", mode="before")
+    @classmethod
+    def _https(cls, value):
+        if not (isinstance(value, str) and value.startswith("https://") and len(value) > len("https://")):
+            raise ValueError(f"must be an https:// URL string, {_got(value)}")
+        return value
+
+    @field_validator("commit", mode="before")
+    @classmethod
+    def _commit(cls, value):
+        if not (isinstance(value, str) and _COMMIT_RE.fullmatch(value)):
+            raise ValueError(f"must be a git commit hash of 7 to 40 lowercase hex digits (quote it in YAML), "
+                             f"{_got(value)}")
+        return value
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def _note(cls, value):
+        return _text(value)
+
+
+class Identity(_Model):
+    robot_id: str
+    name: str
+
+    @field_validator("robot_id")
+    @classmethod
+    def _robot_id(cls, value):
+        if not _ROBOT_ID_RE.fullmatch(value):
+            raise ValueError(f"must match ^{ROBOT_ID_PATTERN}$, got {value!r}")
+        return value
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _name(cls, value):
+        return _text(value)
+
+
+class Skill(_Model):
+    """requires: primitive names the body lists and fact keys of the body; an unknown fact makes it not ready."""
+
+    requires: list[str]
+
+    @field_validator("requires")
+    @classmethod
+    def _requires(cls, values):
+        seen = set()
+        for value in values:
+            if value in seen:
+                raise ValueError(f"lists {value!r} twice")
+            seen.add(value)
+        return values
+
+
+class Localization(_Sparse):
+    method: Literal[LOCALIZATION_METHODS]
+    note: str | None = None
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def _note(cls, value):
+        return _text(value)
+
+
+def _cap(value, unit):
+    if not (_is_number(value) and value > 0):
+        raise ValueError(f"must be a finite number > 0 ({unit}), {_got(value)}")
+    return value
+
+
+class Safety(_Model):
+    """Our speed caps (a policy, not a car property): plain numbers, read by the cmd guard's params."""
+
+    v_max_mps: float
+    w_max_radps: float
+    note: str
+
+    @field_validator("v_max_mps", mode="before")
+    @classmethod
+    def _v(cls, value):
+        return _cap(value, "m/s")
+
+    @field_validator("w_max_radps", mode="before")
+    @classmethod
+    def _w(cls, value):
+        return _cap(value, "rad/s")
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def _note(cls, value):
+        return _text(value)
+
+
+class AgenticRos(_Model):
+    kind: Literal[AGENTICROS_KINDS]
+    capabilities: list[Literal[AGENTICROS_CAPABILITIES]]
+
+    @field_validator("capabilities")
+    @classmethod
+    def _unique_capabilities(cls, values):
+        return _unique(values, "capability")
+
+
+class Body(_Model):
+    """One robot body file (hive.body.v1), or a body with its overlays applied."""
+
+    schema_: Literal[SCHEMA] = Field(alias="schema")
+    sources: dict[str, Source]
+    identity: Identity
+    morphology: Literal[MORPHOLOGIES]
+    body: BodyGroup
+    sensors: list[Sensor]
+    actuators: list[Actuator]
+    primitives: list[Literal[PRIMITIVES]]
+    skills: dict[str, Skill]
+    localization: Localization
+    frames: Frames
+    safety: Safety
+    places: Places
+    agenticros: AgenticRos
+
+    @field_validator("sources")
+    @classmethod
+    def _source_names(cls, sources):
+        for name in sources:
+            if not _SOURCE_NAME_RE.fullmatch(name):
+                raise ValueError(f"source name {name!r} must match ^{SOURCE_NAME_PATTERN}$")
+        return sources
+
+    @field_validator("skills")
+    @classmethod
+    def _skill_names(cls, skills):
+        for name in skills:
+            if not _SKILL_NAME_RE.fullmatch(name):
+                raise ValueError(f"skill name {name!r} must match ^{SKILL_NAME_PATTERN}$")
+        return skills
+
+    @field_validator("primitives")
+    @classmethod
+    def _unique_primitives(cls, values):
+        return _unique(values, "primitive")
+
+    @model_validator(mode="after")
+    def _body_rules(self):
+        problems = body_problems(self)
+        if problems:
+            raise ValueError("\n".join(problems))
+        return self
+
+
+def body_problems(body):
+    """The rules across groups: kinds unique, morphology, skill requirements, declared sources are listed."""
+    problems = []
+    for group, items in (("sensor", body.sensors), ("actuator", body.actuators)):
+        kinds = [item.kind for item in items]
+        problems += [f"{group} kind {kind} is listed twice (kinds are unique)"
+                     for kind in dict.fromkeys(kinds) if kinds.count(kind) > 1]
+    present = features(body)
+    if body.morphology == "wheeled_ground" and "drive" not in present:
+        problems.append("morphology wheeled_ground needs a drive actuator (kind differential_drive)")
+    facts = flatten(body)
+    for name, skill in body.skills.items():
+        for entry in skill.requires:
+            if entry in PRIMITIVES:
+                if entry not in body.primitives:
+                    problems.append(f"skill {name} requires primitive {entry}, which primitives does not list")
+            elif entry in FACT_MODELS:
+                if entry not in facts:
+                    problems.append(f"skill {name} requires {entry}, but the body has no {feature_of(entry)}")
+            else:
+                problems.append(f"skill {name} requires {entry!r}, which is neither a primitive nor a fact key")
+    known = ", ".join(sorted(body.sources)) or "none"
+    for key, fact in facts.items():
+        parsed = parse_citation(fact.evidence.source) if fact.evidence_class == "declared" else None
+        if parsed is not None and parsed[0] not in body.sources:
+            problems.append(f"fact {key!r}: source name {parsed[0]!r} is not a key of sources ({known})")
+    return problems
+
+
+# ----------------------------------------------------------------------------- the fact registry
+
+# (key prefix, the model holding the group's facts), in registry order.
+_GROUPS = (("drive", DriveActuator), ("body", BodyGroup), ("lidar", LidarSensor), ("camera", CameraSensor),
+           ("gripper", GripperActuator), ("deadband", Deadband), ("frames", Frames), ("places", Places))
+FACT_MODELS = MappingProxyType({
+    f"{prefix}.{name}": field.annotation
+    for prefix, model in _GROUPS
+    for name, field in model.model_fields.items()
+    if isinstance(field.annotation, type) and issubclass(field.annotation, Fact)
+})
+FACT_TYPES = MappingProxyType({key: model.TYPE for key, model in FACT_MODELS.items()})
+_ORDER = {key: index for index, key in enumerate(FACT_MODELS)}
+# The prefix of an item's keys: its id, fixed per kind (a discriminator tag in a validation error's location).
+_ITEM_PREFIX = {"lidar": "lidar", "camera": "camera", "differential_drive": "drive", "gripper": "gripper"}
+_FEATURE_OF_PREFIX = {"drive": "drive", "deadband": "drive", "lidar": "lidar", "camera": "camera",
+                      "gripper": "gripper"}
+
+
+def fact_keys():
+    """Every fact key, in registry order (the order of the model fields)."""
+    return tuple(FACT_MODELS)
+
+
+def _groups(body):
+    """{key prefix: the model holding that group's facts} of a body: only the groups it has."""
+    groups = {"body": body.body, "frames": body.frames, "places": body.places}
+    for item in list(body.sensors) + list(body.actuators):
+        groups[item.id] = item
+        if isinstance(item, DriveActuator):
+            groups["deadband"] = item.deadband
+    return groups
+
+
+def flatten(body):
+    """{fact key: Fact} of a body in registry order; keys of groups the body lacks are absent."""
+    groups = _groups(body)
+    out = {}
+    for key in FACT_MODELS:
+        prefix, field = key.split(".", 1)
+        if prefix in groups:
+            out[key] = getattr(groups[prefix], field)
+    return out
+
+
+def features(body):
+    """The ids of a body's sensors and actuators."""
+    return tuple(item.id for item in list(body.sensors) + list(body.actuators))
+
+
+def fact_path(body_dump, key):
+    """Where fact `key` lives in a body's dump (keys / list indexes), None when the body lacks its group."""
+    prefix, field = key.split(".", 1)
+    if prefix in ("body", "frames", "places"):
+        return (prefix, field)
+    item_id = "drive" if prefix == "deadband" else prefix
+    for group in ("sensors", "actuators"):
+        for index, item in enumerate(body_dump[group]):
+            if item["id"] == item_id:
+                return (group, index, "deadband", field) if prefix == "deadband" else (group, index, field)
+    return None
+
+
+def feature_of(key):
+    """The sensor or actuator id a fact key belongs to, None for the body, frames and places groups."""
+    return _FEATURE_OF_PREFIX.get(key.split(".", 1)[0])
+
+
+# ------------------------------------------------------------------------------------- overlays
+
+
+class _OverlayFacts(_Model):
+    """Base of the overlay facts model: one optional field per fact key (alias = the flat key)."""
+
+    @model_validator(mode="after")
+    def _not_empty(self):
+        if not self.model_fields_set:
+            raise ValueError("must be a non-empty mapping of fact key -> {value, evidence}")
+        return self
+
+
+OverlayFacts = create_model(
+    "OverlayFacts", __base__=_OverlayFacts,
+    **{key.replace(".", "__"): (model, Field(default=None, alias=key)) for key, model in FACT_MODELS.items()},
+)
+
+
+class MeasuredOverlay(_Model):
+    schema_: Literal[MEASURED_SCHEMA] = Field(alias="schema")
+    robot_id: str
+    facts: OverlayFacts
+
+
+class EmulatedOverlay(_Model):
+    schema_: Literal[EMULATED_SCHEMA] = Field(alias="schema")
+    robot_id: str
+    facts: OverlayFacts
+
+
+def overlay_facts(overlay):
+    """{fact key: Fact} of an overlay model, in registry order."""
+    facts = overlay.facts
+    keys = sorted((OverlayFacts.model_fields[name].alias for name in facts.model_fields_set), key=_ORDER.get)
+    return {key: getattr(facts, key.replace(".", "__")) for key in keys}
+
+
+# ------------------------------------------------------------------------------- error messages
+
+
+def _where(loc):
+    """A location as text: sensors[0].topic; discriminator tags of sensors / actuators left out."""
+    text = ""
+    for index, part in enumerate(loc):
+        if isinstance(part, int):
+            text += f"[{part}]"
+        elif index == 2 and loc[0] in ("sensors", "actuators") and part in _ITEM_PREFIX:
+            continue
+        else:
+            text += f".{part}" if text else str(part)
+    return text
+
+
+def _fact_loc(loc):
+    """(fact key, the rest of loc) when loc points into a fact (or a fact field of a group), else None."""
+    if len(loc) >= 2 and loc[0] in ("body", "frames", "places", "facts") and isinstance(loc[1], str):
+        return (loc[1] if loc[0] == "facts" else f"{loc[0]}.{loc[1]}"), loc[2:]
+    if len(loc) >= 4 and loc[0] in ("sensors", "actuators") and isinstance(loc[1], int) and loc[2] in _ITEM_PREFIX:
+        field = loc[3]
+        if field == "deadband" and loc[2] == "differential_drive" and len(loc) >= 5:
+            return f"deadband.{loc[4]}", loc[5:]
+        if field in ("id", "kind", "deadband"):
+            return None
+        return f"{_ITEM_PREFIX[loc[2]]}.{field}", loc[4:]
+    return None
+
+
+def _lines(message):
+    return message.removeprefix("Value error, ").split("\n")
+
+
+def _fact_error(key, rest, error):
+    kind, value = error["type"], error.get("input")
+    where = f"fact {key!r}"
+    if kind == "extra_forbidden":
+        if not rest:
+            return [f"{where}: not a registered fact key (COMMON contract 2); check the spelling"]
+        if rest[0] == "evidence":
+            return [f"{where}: unknown key {rest[-1]!r} in evidence (allowed: class, source, contains, note)"]
+        return [f"{where}: unknown key {rest[-1]!r} (allowed: value, evidence)"]
+    if kind == "missing":
+        if not rest:
+            return [f"{where}: missing; every fact of a group is listed (an unknown one as "
+                    "{value: null, evidence: {class: unknown}})"]
+        suffix = " in evidence" if rest[0] == "evidence" and len(rest) > 1 else ""
+        return [f"{where}: missing key {rest[-1]!r}{suffix}"]
+    if kind in ("model_type", "dict_type", "model_attributes_type"):
+        if not rest:
+            return [f"{where}: must be a mapping with value and evidence, {_got(value)}"]
+        return [f"{where}: {'.'.join(map(str, rest))} must be a mapping, {_got(value)}"]
+    if kind == "value_error":
+        return [f"{where}: {line}" for line in _lines(error["msg"])]
+    if kind == "string_type":
+        return [f"{where}: {rest[-1]} must be a non-empty string, {_got(value)}"]
+    return [f"{where}: {'.'.join(map(str, rest))}: {error['msg']}"]
+
+
+def _error(error):
+    loc, kind, value = tuple(error["loc"]), error["type"], error.get("input")
+    fact = _fact_loc(loc)
+    if fact is not None:
+        return _fact_error(*fact, error)
+    where = _where(loc)
+    if not loc:
+        if kind in ("model_type", "dict_type", "model_attributes_type"):
+            return [f"top level must be a mapping, got {_type_name(value)}"]
+        return _lines(error["msg"])
+    if kind in ("extra_forbidden", "missing"):
+        what = "unknown key" if kind == "extra_forbidden" else "missing key"
+        return [f"{what} {loc[-1]!r} at top level"] if len(loc) == 1 else [f"{_where(loc[:-1])}: {what} {loc[-1]!r}"]
+    if kind == "literal_error":
+        expected = error["ctx"]["expected"]
+        choice = "" if expected.count("'") == 2 else "one of "
+        return [f"{where} must be {choice}{expected}, got {value!r}"]
+    if kind in ("model_type", "dict_type", "model_attributes_type"):
+        return [f"{where} must be a mapping, got {_type_name(value)}"]
+    if kind == "list_type":
+        return [f"{where} must be a list, got {_type_name(value)}"]
+    if kind == "union_tag_invalid":
+        return [f"{where}: kind {error['ctx']['tag']!r} is not one of {error['ctx']['expected_tags']}"]
+    if kind == "union_tag_not_found":
+        return [f"{where}: missing key 'kind'"]
+    if kind == "string_type":
+        return [f"{where} must be a non-empty string, {_got(value)}"]
+    if kind == "value_error":
+        return [f"{where} {line}" if line.startswith("must ") else f"{where}: {line}" for line in _lines(error["msg"])]
+    return [f"{where}: {error['msg']}, {_got(value)}"]
+
+
+def format_errors(exc):
+    """The problems of a pydantic ValidationError as lines in the vocabulary of the body files."""
+    return [line for error in exc.errors() for line in _error(error)]
+
+
+# ------------------------------------------------------------------------------------- validating
+
+_FILE_MODELS = {"body": Body, "measured": MeasuredOverlay, "emulated": EmulatedOverlay}
+
+
+def _stem_problems(data, kind, robot_id):
+    if robot_id is None or not isinstance(data, dict):
+        return []
+    holder = data.get("identity") if kind == "body" else data
+    if not isinstance(holder, dict) or "robot_id" not in holder or holder["robot_id"] == robot_id:
+        return []
+    return [f"robot_id must equal the file name stem {robot_id!r}, got {holder['robot_id']!r}"]
+
+
+def validate_file(data, kind, robot_id=None):
+    """(model, []) of a parsed file of one kind (body, measured, emulated), or (None, problems).
+
+    robot_id, when given, is the file name stem the file's robot_id must equal.
+    """
+    if kind not in _FILE_MODELS:
+        raise ValueError(f"file kind must be one of {', '.join(_FILE_MODELS)}, got {kind!r}")
+    problems = _stem_problems(data, kind, robot_id)
+    context = {"classes": FILE_CLASSES[kind], "label": FILE_LABELS[kind]}
+    try:
+        model = _FILE_MODELS[kind].model_validate(data, context=context)
+    except ValidationError as exc:
+        return None, problems + format_errors(exc)
+    return (None, problems) if problems else (model, [])
+
+
+def validate_overlaid(data):
+    """(Body, []) of a body dump with overlays applied (every evidence class allowed), or (None, problems)."""
+    try:
+        return Body.model_validate(data, context={"classes": EVIDENCE_CLASSES}), []
+    except ValidationError as exc:
+        return None, format_errors(exc)
+
+
+# ------------------------------------------------------------------------------- sanity of values
+
+POSITIVE_FACTS = (
+    "drive.cmd_qos_depth", "drive.wheel_base_m", "drive.pwm_full_scale_mps", "drive.pwm_max", "drive.top_speed_mps",
+    "drive.left_gain", "drive.right_gain", "body.length_m", "body.width_m", "body.height_m", "lidar.qos_depth",
+    "lidar.range_max_m", "lidar.rate_hz", "lidar.sample_rate_hz", "camera.qos_depth", "camera.width",
+    "camera.height", "camera.rate_hz", "camera.mount_z_m", "gripper.qos_depth", "gripper.jaw_half_width_m",
+    "deadband.v_start_mps", "deadband.w_start_radps", "deadband.wheel_start_mps",
+)
+NON_NEGATIVE_FACTS = (
+    "drive.motor_time_constant_s", "lidar.range_min_m", "lidar.intensity_valid", "lidar.min_detect_m",
+    "lidar.noise_sigma_m", "camera.noise_sigma", "gripper.actuation_s",
+)
+ORDERED_FACTS = (
+    ("drive.pwm_dead", "drive.pwm_start", "<="),
+    ("drive.pwm_start", "drive.pwm_max", "<="),
+    ("drive.pwm_dead", "drive.pwm_max", "<"),
+    ("lidar.range_min_m", "lidar.range_max_m", "<"),
+    ("lidar.angle_min_rad", "lidar.angle_max_rad", "<"),
+    ("gripper.jaw_x_min_m", "gripper.jaw_x_max_m", "<"),
+)
+
+
+def sanity_problems(values):
+    """Sanity problems of fact values (key -> value); keys without a numeric value are not checked."""
+    def number(key):
+        value = values.get(key)
+        return value if _is_number(value) else None
+
+    problems = [f"fact {k!r}: value must be > 0, got {number(k)!r}"
+                for k in POSITIVE_FACTS if number(k) is not None and number(k) <= 0]
+    problems += [f"fact {k!r}: value must be >= 0, got {number(k)!r}"
+                 for k in NON_NEGATIVE_FACTS if number(k) is not None and number(k) < 0]
+    for low, high, op in ORDERED_FACTS:
+        a, b = number(low), number(high)
+        if a is not None and b is not None and not (a <= b if op == "<=" else a < b):
+            problems.append(f"{low} ({a!r}) must be {op} {high} ({b!r})")
+    beams, dropout, hfov = (number(k) for k in ("lidar.beams", "lidar.dropout_prob", "camera.hfov_deg"))
+    if beams is not None and beams < 2:
+        problems.append(f"fact 'lidar.beams': value must be >= 2, got {beams!r}")
+    if dropout is not None and not 0 <= dropout <= 1:
+        problems.append(f"fact 'lidar.dropout_prob': value must be a probability in [0, 1], got {dropout!r}")
+    if hfov is not None and not 0 < hfov < 180:
+        problems.append(f"fact 'camera.hfov_deg': value must be in (0, 180) degrees for a pinhole camera, got {hfov!r}")
+    return problems
+
+
+# ---------------------------------------------------------------------------- primitive bindings
+
+
+@dataclass(frozen=True)
+class Binding:
+    """What a primitive needs: an allowed AgenticROS capability, a feature, and facts of it that are known."""
+
+    capability: str | None
+    feature: str | None
+    facts: tuple[str, ...]
+
+
+PRIMITIVE_BINDINGS = MappingProxyType({
+    "read": Binding("subscribe_once", None, ()),
+    "check_fresh": Binding("subscribe_once", None, ()),
+    "snapshot": Binding("take_snapshot", "camera", ("camera.topic", "camera.type")),
+    "timed_move": Binding("timed_move", "drive", ("drive.cmd_topic", "drive.cmd_type", "drive.wheel_base_m")),
+    "stop": Binding(None, "drive", ("drive.cmd_topic", "drive.cmd_type")),  # ros2_estop -> cmd_vel binding -> guard
+    "gripper_set": Binding("gripper_set", "gripper", ("gripper.topic", "gripper.type")),
+    "wait": Binding(None, None, ()),  # local to the instance
+    "nav_goal": None,  # no binding in this build: navigate_to_place is excluded
+    "path_check": None,
+    "save_map": None,
+})
+_FEATURE_KIND = {"camera": "sensor", "lidar": "sensor", "drive": "actuator", "gripper": "actuator"}
+
+
+def binding_problems(body):
+    """Problems of the listed primitives whose binding does not exist on this (overlaid) body."""
+    facts, present = flatten(body), features(body)
+    problems = []
+    for name in body.primitives:
+        binding = PRIMITIVE_BINDINGS[name]
+        if binding is None:
+            problems.append(f"primitive {name!r} has no binding in this build (navigate_to_place is excluded); "
+                            "remove it from primitives")
+            continue
+        needs = []
+        if binding.capability is not None and binding.capability not in body.agenticros.capabilities:
+            needs.append(f"{binding.capability} in agenticros.capabilities")
+        if binding.feature is not None and binding.feature not in present:
+            needs.append(f"a {binding.feature} {_FEATURE_KIND[binding.feature]}")
+        else:
+            needs += [f"{key} known (it is unknown)" for key in binding.facts if not facts[key].known]
+        if needs:
+            problems.append(f"primitive {name!r} has no binding: it needs {', '.join(needs)}")
+    return problems
+
+
+def required_facts(body):
+    """{fact key: what requires it} of the facts a body's skills and listed primitives' bindings require."""
+    facts = flatten(body)
+    out = {}
+    for name, skill in body.skills.items():
+        for entry in skill.requires:
+            if entry in facts:
+                out.setdefault(entry, []).append(f"skill {name}")
+    for name in body.primitives:
+        binding = PRIMITIVE_BINDINGS[name]
+        for key in (binding.facts if binding is not None else ()):
+            if key in facts:
+                out.setdefault(key, []).append(f"primitive {name}")
+    return {key: tuple(out[key]) for key in sorted(out, key=_ORDER.get)}

@@ -5,6 +5,8 @@ in tmp_path; the real robots/ files are only accepted after the rejections (test
 real files' citation check needs the read-only source checkouts, which are not in git: those tests
 skip with the missing paths as the reason. Citation tests on temp checkouts replace body.git_head, so
 no git repository is created; git_head itself is tested read-only on this repo.
+The files are hive.body.v1 (grouped, nested evidence; hive_agent.body has the schema and the loader); body.py
+keeps its flat view: resolve() gives key -> {value, evidence (the class), source, note}.
 """
 import copy
 import json
@@ -22,6 +24,8 @@ import body
 import car_params
 import emulator_config
 import fleet
+from hive_agent.body import LoadedBody
+from hive_agent.body import schema as agent_schema
 
 REPO = Path(__file__).resolve().parents[2]
 BODY_PY = REPO / "scripts" / "body.py"
@@ -45,48 +49,68 @@ QOS = "drive.cmd_qos_depth"  # inferred
 PWM_START = "drive.pwm_start"  # unknown in the body, emulated in the overlay
 LEFT = "drive.left_gain"  # unknown in the body, measured in the overlay
 
+DRIVE_FIELDS = (
+    "cmd_topic", "cmd_type", "cmd_qos_depth", "bridge_node", "debug_topics", "wheel_base_m", "pwm_full_scale_mps",
+    "pwm_max", "holds_last_command", "pwm_start", "pwm_dead", "top_speed_mps", "left_gain", "right_gain",
+    "motor_time_constant_s",
+)
+LIDAR_FIELDS = (
+    "topic", "type", "qos_depth", "node", "frame_id", "services", "invalid_is_inf", "beams", "angle_min_rad",
+    "angle_max_rad", "range_min_m", "range_max_m", "intensity_valid", "rate_hz", "sample_rate_hz", "min_detect_m",
+    "noise_sigma_m", "dropout_prob", "mount_x_m", "mount_y_m", "mount_yaw_rad",
+)
+
 
 # ---------------------------------------------------------------- in-memory builders
 
 
 def declared(value, source, contains, **extra):
-    return {"value": value, "evidence": "declared", "source": source, "contains": contains, **extra}
+    return {"value": value, "evidence": {"class": "declared", "source": source, "contains": contains, **extra}}
 
 
 def inferred(value, note="same bridge as lidar_01 (test)"):
-    return {"value": value, "evidence": "inferred", "note": note}
+    return {"value": value, "evidence": {"class": "inferred", "note": note}}
 
 
 def unknown(**extra):
-    return {"value": None, "evidence": "unknown", **extra}
+    return {"value": None, "evidence": {"class": "unknown", **extra}}
 
 
 def measured(value, source="runs/commissioning/2026-12-01/lidar_01.json"):
-    return {"value": value, "evidence": "measured", "source": source}
+    return {"value": value, "evidence": {"class": "measured", "source": source}}
 
 
 def emulated(value, note="ASSUMED: test value"):
-    return {"value": value, "evidence": "emulated", "note": note}
+    return {"value": value, "evidence": {"class": "emulated", "note": note}}
 
 
 def body_data(robot_id="lidar_01"):
+    drive = {"id": "drive", "kind": "differential_drive", **{f: unknown() for f in DRIVE_FIELDS},
+             "deadband": {key.split(".", 1)[1]: unknown() for key in DEADBAND}}
+    drive.update({
+        "wheel_base_m": declared(0.2032, "repo:src/bridge.py:3", "wheel_base = 0.2032"),
+        "cmd_topic": declared("/cmd_vel", "repo:src/bridge.py:3-4", "'cmd_vel'", note="relative name cmd_vel"),
+        "cmd_qos_depth": inferred(10),
+        "pwm_max": inferred(255),
+        "holds_last_command": inferred(True),
+        "debug_topics": unknown(note="not known for this car"),
+    })
     return {
         "schema": "hive.body.v1",
-        "robot_id": robot_id,
         "sources": {"repo": {"url": "https://example.invalid/repo", "commit": COMMIT}},
-        "facts": {
-            WHEEL: declared(0.2032, "repo:src/bridge.py:3", "wheel_base = 0.2032"),
-            TOPIC: declared("/cmd_vel", "repo:src/bridge.py:3-4", "'cmd_vel'", note="relative name cmd_vel"),
-            QOS: inferred(10),
-            "drive.pwm_max": inferred(255),
-            "drive.holds_last_command": inferred(True),
-            PWM_START: unknown(),
-            "drive.pwm_dead": unknown(),
-            LEFT: unknown(),
-            "drive.debug_topics": unknown(note="not known for this car"),
-            "body.color_rgb": unknown(),
-            "lidar.dropout_prob": unknown(),
-        },
+        "identity": {"robot_id": robot_id, "name": "test car"},
+        "morphology": "wheeled_ground",
+        "body": {f: unknown() for f in ("length_m", "width_m", "height_m", "color_rgb")},
+        "sensors": [{"id": "lidar", "kind": "lidar", **{f: unknown() for f in LIDAR_FIELDS}}],
+        "actuators": [drive],
+        "primitives": ["read", "check_fresh", "wait"],
+        "skills": {"scan_route": {"requires": ["read", "check_fresh", TOPIC]}},
+        "localization": {"method": "none"},
+        "frames": {"base": unknown()},
+        "safety": {"v_max_mps": 0.3, "w_max_radps": 2.0, "note": "policy of ours (test)"},
+        "places": {"parked_at": unknown()},
+        "agenticros": {"kind": "rover", "capabilities": ["gripper_set", "list_topics", "subscribe_once",
+                                                         "take_snapshot", "timed_move"]},
     }
 
 
@@ -104,7 +128,7 @@ def emulated_data(robot_id="lidar_01"):
             "drive.debug_topics": emulated([]),
             "body.color_rgb": emulated([50, 55, 90]),
             "lidar.dropout_prob": emulated(0.01),
-            "drive.right_gain": emulated(0.98),  # absent from the body file: filling it is allowed
+            "drive.right_gain": emulated(0.98),
         },
     }
 
@@ -117,18 +141,60 @@ def without_top(data, key):
     return {k: v for k, v in copy.deepcopy(data).items() if k != key}
 
 
+def _path(data, key):
+    """Where fact `key` lives: ("facts", key) in an overlay, its group field in a body file."""
+    if "facts" in data:
+        return ("facts", key)
+    prefix, field = key.split(".", 1)
+    if prefix in ("body", "frames", "places"):
+        return (prefix, field)
+    item_id = "drive" if prefix == "deadband" else prefix
+    for group in ("sensors", "actuators"):
+        for index, item in enumerate(data[group]):
+            if item["id"] == item_id:
+                return (group, index, "deadband", field) if prefix == "deadband" else (group, index, field)
+    raise KeyError(key)
+
+
+def get_fact(data, key):
+    node = data
+    for part in _path(data, key):
+        node = node[part]
+    return node
+
+
 def with_fact(data, key, fact):
     out = copy.deepcopy(data)
-    out["facts"] = {**out["facts"], key: fact}
+    *parents, last = _path(out, key)
+    node = out
+    for part in parents:
+        node = node[part]
+    node[last] = copy.deepcopy(fact)
     return out
 
 
 def edit_fact(data, key, **changes):
-    return with_fact(data, key, {**data["facts"][key], **changes})
+    """value= the value, evidence= the class, source/contains/note= evidence fields, anything else the fact's own."""
+    fact = copy.deepcopy(get_fact(data, key))
+    for name, value in changes.items():
+        if name == "value":
+            fact["value"] = value
+        elif name == "evidence":
+            fact["evidence"]["class"] = value
+        elif name in ("source", "contains", "note"):
+            fact["evidence"][name] = value
+        else:
+            fact[name] = value
+    return with_fact(data, key, fact)
 
 
 def drop_field(data, key, field):
-    return with_fact(data, key, {k: v for k, v in data["facts"][key].items() if k != field})
+    fact = copy.deepcopy(get_fact(data, key))
+    if field in ("value", "evidence"):
+        del fact[field]
+    else:
+        del fact["evidence"][field]
+    return with_fact(data, key, fact)
 
 
 def source_entry(**changes):
@@ -151,22 +217,25 @@ BODY_REJECTED = [
     # top level
     pytest.param(lambda: with_top(body_data(), extra=1), "unknown key 'extra' at top level", id="unknown_top_key"),
     pytest.param(lambda: without_top(body_data(), "sources"), "missing key 'sources'", id="missing_sources"),
-    pytest.param(lambda: without_top(body_data(), "facts"), "missing key 'facts'", id="missing_facts"),
+    pytest.param(lambda: without_top(body_data(), "actuators"), "missing key 'actuators'", id="missing_actuators"),
     pytest.param(lambda: without_top(body_data(), "schema"), "missing key 'schema'", id="missing_schema"),
     pytest.param(lambda: with_top(body_data(), schema="hive.body.v2"), "schema must be 'hive.body.v1'",
                  id="wrong_schema"),
     pytest.param(lambda: with_top(body_data(), schema="hive.body-emulated.v1"), "schema must be", id="overlay_schema"),
-    pytest.param(lambda: with_top(body_data(), robot_id="camera_01"), "robot_id must equal", id="robot_id_not_stem"),
-    pytest.param(lambda: with_top(body_data(), robot_id=None), "robot_id must equal", id="robot_id_null"),
+    pytest.param(lambda: with_top(body_data(), identity={"robot_id": "camera_01", "name": "x"}), "robot_id must equal",
+                 id="robot_id_not_stem"),
+    pytest.param(lambda: with_top(body_data(), identity={"robot_id": None, "name": "x"}), "robot_id must equal",
+                 id="robot_id_null"),
     pytest.param(lambda: ["schema", "robot_id"], "top level must be a mapping", id="top_level_list"),
     pytest.param(lambda: None, "top level must be a mapping", id="empty_file"),
-    pytest.param(lambda: with_top(body_data(), facts={}), "facts must be a non-empty mapping", id="facts_empty"),
-    pytest.param(lambda: with_top(body_data(), facts=[WHEEL]), "facts must be a non-empty mapping", id="facts_list"),
+    pytest.param(lambda: with_top(body_data(), facts={WHEEL: inferred(0.2)}), "unknown key 'facts' at top level",
+                 id="flat_facts_refused"),
+    pytest.param(lambda: with_top(body_data(), sensors={}), "sensors must be a list", id="sensors_mapping"),
     # sources
     pytest.param(lambda: with_top(body_data(), sources=["repo"]), "sources must be a mapping", id="sources_list"),
     pytest.param(
         lambda: with_top(body_data(), sources={"repo": "https://example.invalid/repo"}),
-        "must be a mapping with url and commit", id="source_entry_string",
+        "sources.repo must be a mapping", id="source_entry_string",
     ),
     pytest.param(
         lambda: with_top(body_data(), sources={"repo": {"url": "https://example.invalid/repo"}}),
@@ -188,8 +257,8 @@ BODY_REJECTED = [
     # fact keys and fields
     pytest.param(lambda: with_fact(body_data(), "drive.wheelbase_m", inferred(0.2)), "not a registered fact key",
                  id="fact_key_typo"),
-    pytest.param(lambda: with_fact(body_data(), "odom.topic", unknown()), "not a registered fact key",
-                 id="fact_key_unregistered_group"),
+    pytest.param(lambda: with_top(body_data(), sensors=[{"id": "odom", "kind": "odom", "topic": unknown()}]),
+                 "kind 'odom' is not one of", id="fact_key_unregistered_group"),
     pytest.param(lambda: with_fact(body_data(), WHEEL, 0.2032), "must be a mapping with value and evidence",
                  id="fact_bare_value"),
     pytest.param(lambda: edit_fact(body_data(), WHEEL, unit="m"), "unknown key 'unit'", id="fact_unknown_field"),
@@ -258,12 +327,13 @@ BODY_REJECTED = [
                  id="declared_source_absolute_path"),
     pytest.param(lambda: edit_fact(body_data(), WHEEL, source="repo:src/../../x.py:1"), "relative",
                  id="declared_source_dotdot"),
-    pytest.param(lambda: edit_fact(body_data(), WHEEL, source=32), "source must look like", id="declared_source_int"),
+    pytest.param(lambda: edit_fact(body_data(), WHEEL, source=32), "source must be a non-empty string",
+                 id="declared_source_int"),
     pytest.param(lambda: drop_field(body_data(), WHEEL, "contains"), "declared facts need contains",
                  id="declared_without_contains"),
     pytest.param(lambda: edit_fact(body_data(), WHEEL, contains="  "), "declared facts need contains",
                  id="declared_contains_blank"),
-    pytest.param(lambda: edit_fact(body_data(), WHEEL, contains=0.2032), "declared facts need contains",
+    pytest.param(lambda: edit_fact(body_data(), WHEEL, contains=0.2032), "contains must be a non-empty string",
                  id="declared_contains_number"),
     pytest.param(lambda: edit_fact(body_data(), TOPIC, note=""), "note must be a non-empty string",
                  id="declared_note_empty"),
@@ -273,7 +343,8 @@ BODY_REJECTED = [
                  id="inferred_without_note"),
     pytest.param(lambda: edit_fact(body_data(), QOS, note="   "), "inferred facts need a note",
                  id="inferred_note_blank"),
-    pytest.param(lambda: edit_fact(body_data(), QOS, note=10), "inferred facts need a note", id="inferred_note_number"),
+    pytest.param(lambda: edit_fact(body_data(), QOS, note=10), "note must be a non-empty string",
+                 id="inferred_note_number"),
     pytest.param(lambda: edit_fact(body_data(), QOS, source="repo:src/bridge.py:5"),
                  "source is not allowed with evidence inferred", id="inferred_with_source"),
     pytest.param(lambda: edit_fact(body_data(), QOS, contains="depth = 10"),
@@ -290,13 +361,20 @@ BODY_REJECTED = [
     pytest.param(lambda: edit_fact(body_data(), PWM_START, contains="x"),
                  "contains is not allowed with evidence unknown", id="unknown_with_contains"),
     # deadband (commissioning results)
-    pytest.param(lambda: with_fact(body_data(), FLOOR, {"value": 0.15, "evidence": "unknown"}),
+    pytest.param(lambda: with_fact(body_data(), FLOOR, {"value": 0.15, "evidence": {"class": "unknown"}}),
                  "'deadband.wheel_start_mps': value must be null for evidence unknown",
                  id="deadband_floor_unknown_value"),
     pytest.param(lambda: with_fact(body_data(), "deadband.v_start_mps", inferred("0.15")), "must be a finite number",
                  id="deadband_v_start_string"),
     pytest.param(lambda: with_fact(body_data(), "deadband.wheel_start", unknown()), "not a registered fact key",
                  id="deadband_key_typo"),
+    # the groups hive.body.v1 adds
+    pytest.param(lambda: with_fact(body_data(), "places.parked_at", {"value": "dock", "evidence": {"class": "unknown"}}),
+                 "'places.parked_at': value must be null", id="parked_at_unknown_value"),
+    pytest.param(lambda: with_top(body_data(), primitives=["read", "teleport"]), "must be one of",
+                 id="primitive_not_in_the_closed_list"),
+    pytest.param(lambda: with_top(body_data(), skills={"scan": {"requires": ["camera.topic"]}}),
+                 "but the body has no camera", id="skill_requires_an_absent_feature"),
 ]
 
 
@@ -314,6 +392,8 @@ MEASURED_REJECTED = [
     pytest.param(lambda: with_top(measured_data(), robot_id="gripper_01"), "robot_id must equal",
                  id="robot_id_not_stem"),
     pytest.param(lambda: without_top(measured_data(), "facts"), "missing key 'facts'", id="missing_facts"),
+    pytest.param(lambda: with_top(measured_data(), facts={}), "facts must be a non-empty mapping", id="facts_empty"),
+    pytest.param(lambda: with_top(measured_data(), facts=[LEFT]), "facts must be a", id="facts_list"),
     pytest.param(lambda: edit_fact(measured_data(), LEFT, evidence="declared"), "not allowed in a measured overlay",
                  id="declared_in_measured"),
     pytest.param(lambda: edit_fact(measured_data(), LEFT, evidence="emulated", note="ASSUMED: x"),
@@ -473,9 +553,10 @@ def test_load_overlay_refuses_empty_file(tmp_path):
 def test_load_body_refuses_duplicate_fact_key(tmp_path):
     folder = robots_dir(tmp_path, body_file=body_data())
     path = folder / "lidar_01.yaml"
-    text = path.read_text(encoding="utf-8").replace("  drive.pwm_dead:\n", "  drive.pwm_start:\n")
-    path.write_text(text, encoding="utf-8")
-    with pytest.raises(body.BodyError, match="duplicate key 'drive.pwm_start'"):
+    text = path.read_text(encoding="utf-8")
+    assert text.count("  pwm_dead:\n") == 1
+    path.write_text(text.replace("  pwm_dead:\n", "  pwm_start:\n"), encoding="utf-8")
+    with pytest.raises(body.BodyError, match="duplicate key 'pwm_start'"):
         body.load_body(folder, "lidar_01")
 
 
@@ -523,6 +604,23 @@ def test_resolve_refuses_unknown_profile(tmp_path):
         body.resolve(robots_dir(tmp_path, body_file=body_data()), "lidar_01", "prod")
 
 
+def test_resolve_refuses_a_primitive_without_its_binding(tmp_path):
+    primitives = ["read", "check_fresh", "timed_move"]
+    folder = robots_dir(tmp_path, body_file=with_top(body_data(), primitives=primitives))
+    with pytest.raises(body.BodyError, match="primitive 'timed_move' has no binding: it needs drive.cmd_type known"):
+        body.resolve(folder, "lidar_01", "laptop")
+
+
+def test_resolve_desktop_refuses_a_body_that_would_need_an_emulated_value(tmp_path):
+    base = with_top(body_data(), skills={"scan_route": {"requires": ["read", "lidar.rate_hz"]}})
+    overlay = with_fact(emulated_data(), "lidar.rate_hz", emulated(7.2))
+    folder = robots_dir(tmp_path, body_file=base, emulated_file=overlay)
+    assert body.resolve(folder, "lidar_01", "laptop")["lidar.rate_hz"]["evidence"] == "emulated"
+    with pytest.raises(body.BodyError, match="would need an emulated value: lidar.rate_hz"):
+        body.resolve(folder, "lidar_01", "desktop")
+    assert body.resolve(folder, "lidar_01", "desktop", for_emulator=True)["lidar.rate_hz"]["value"] == 7.2
+
+
 # ---------------------------------------------------------------- resolve: precedence (after the rejections)
 
 
@@ -537,14 +635,14 @@ def test_resolve_desktop_never_reads_the_emulated_overlay(tmp_path):
     (folder / "lidar_01.emulated.yaml").write_text("this: is: not: yaml: [\n", encoding="utf-8")
     facts = body.resolve(folder, "lidar_01", "desktop")
     assert facts[PWM_START] == {"value": None, "evidence": "unknown", "source": None, "note": None}
-    assert "drive.right_gain" not in facts
+    assert facts["drive.right_gain"]["evidence"] == "unknown"
     with pytest.raises(body.BodyError, match="lidar_01.emulated.yaml"):
         body.resolve(folder, "lidar_01", "laptop")
     with pytest.raises(body.BodyError, match="lidar_01.emulated.yaml"):
         body.resolve(folder, "lidar_01", "desktop", for_emulator=True)
 
 
-def test_resolve_laptop_lets_emulated_fill_only_unknown_or_absent_keys(tmp_path):
+def test_resolve_laptop_lets_emulated_fill_only_unknown_keys(tmp_path):
     folder = robots_dir(tmp_path, body_file=body_data(), emulated_file=emulated_data())
     facts = body.resolve(folder, "lidar_01", "laptop")
     assert facts[PWM_START] == {"value": 60, "evidence": "emulated", "source": None, "note": "ASSUMED: test value"}
@@ -555,7 +653,21 @@ def test_resolve_laptop_lets_emulated_fill_only_unknown_or_absent_keys(tmp_path)
     assert facts[TOPIC]["note"] == "relative name cmd_vel"
     assert facts[QOS] == {"value": 10, "evidence": "inferred", "source": None, "note": "same bridge as lidar_01 (test)"}
     assert facts[LEFT]["evidence"] == "unknown"
-    assert list(facts)[: len(body_data()["facts"])] == list(body_data()["facts"])
+
+
+def test_resolve_gives_every_fact_of_the_body_in_registry_order(tmp_path):
+    folder = robots_dir(tmp_path, body_file=body_data(), emulated_file=emulated_data())
+    facts = body.resolve(folder, "lidar_01", "laptop")
+    groups = ("drive", "body", "lidar", "deadband", "frames", "places")
+    assert list(facts) == [key for key in body.FACT_TYPES if key.split(".", 1)[0] in groups]
+    assert all(list(fact) == ["value", "evidence", "source", "note"] for fact in facts.values())
+
+
+def test_resolve_for_emulator_leaves_out_deadband_frames_and_places(tmp_path):
+    folder = robots_dir(tmp_path, body_file=body_data(), emulated_file=emulated_data())
+    facts = body.resolve(folder, "lidar_01", "laptop", for_emulator=True)
+    assert {key.split(".", 1)[0] for key in facts} == {"drive", "body", "lidar"}
+    assert body.EMULATOR_EXCLUDED_GROUPS == ("deadband", "frames", "places")
 
 
 def test_resolve_for_emulator_applies_the_emulated_overlay_on_desktop(tmp_path):
@@ -578,14 +690,24 @@ def test_resolve_result_is_json_serialisable_and_fresh(tmp_path):
     first = body.resolve(folder, "lidar_01", "laptop")
     text = json.dumps(first, allow_nan=False)
     first[PWM_START]["value"] = 0
+    first["drive.debug_topics"]["value"].append("/x")
     assert json.loads(text) == body.resolve(folder, "lidar_01", "laptop")
+
+
+def test_load_gives_the_agent_loaded_body(tmp_path):
+    folder = robots_dir(tmp_path, body_file=body_data(), emulated_file=emulated_data())
+    loaded = body.load(folder, "lidar_01", "laptop")
+    assert isinstance(loaded, LoadedBody) and loaded.kind == "rover" and loaded.safety["v_max_mps"] == 0.3
+    assert body.resolved_facts(loaded) == body.resolve(folder, "lidar_01", "laptop")
+    assert body.load(folder, "lidar_01", "desktop", for_emulator=True).profile == "laptop"
 
 
 def test_merge_facts_is_pure():
     base, overlay = body_data(), emulated_data()
     before = (copy.deepcopy(base), copy.deepcopy(overlay))
-    body.merge_facts(base, None, overlay)
+    merged = body.merge_facts(base, None, overlay)
     assert (base, overlay) == before
+    assert merged[PWM_START]["value"] == 60 and merged[WHEEL]["evidence"] == "declared"
 
 
 def test_resolved_sanity_skips_unknown_values_and_accepts_edges():
@@ -596,22 +718,37 @@ def test_resolved_sanity_skips_unknown_values_and_accepts_edges():
     assert body.validate_resolved(resolved_facts({"drive.pwm_dead": 60, PWM_START: 60, "drive.pwm_max": 255})) == []
 
 
+def minimal_body():
+    """No source and nothing declared: a body of unknowns."""
+    data = with_top(body_data(), sources={}, skills={})
+    for key in (WHEEL, TOPIC):
+        data = with_fact(data, key, unknown())
+    return data
+
+
 def test_validators_accept_the_builders():
     """The bases the bad cases are mutated from are valid, so each rejection is the mutation's."""
     assert body.validate_body(body_data(), "lidar_01") == []
     assert body.validate_measured(measured_data(), "lidar_01") == []
     assert body.validate_emulated(emulated_data(), "lidar_01") == []
     assert body.validate_shadowing(body_data(), measured_data(), emulated_data()) == []
-    assert body.validate_body(with_top(body_data(), sources={}, facts={PWM_START: unknown()}), "lidar_01") == []
+    assert body.validate_body(minimal_body(), "lidar_01") == []
 
 
 def test_registry_matches_common_contract_2():
-    assert len(body.FACT_TYPES) == 67  # 19 drive/body + 21 lidar + 14 camera + 10 gripper + 3 deadband
-    assert {body.fact_group(k) for k in body.FACT_TYPES} == {"drive", "lidar", "camera", "gripper", "deadband"}
+    assert len(body.FACT_TYPES) == 69  # 19 drive/body + 21 lidar + 14 camera + 10 gripper + 3 deadband + 2
+    assert {body.fact_group(k) for k in body.FACT_TYPES} == {"drive", "lidar", "camera", "gripper", "deadband",
+                                                             "frames", "places"}
     assert body.group_keys("drive")[-4:] == ("body.length_m", "body.width_m", "body.height_m", "body.color_rgb")
     assert body.FACT_TYPES["body.color_rgb"] == "rgb"
     assert body.FACT_TYPES["lidar.services"] == "list[str]"
+    assert body.FACT_TYPES["frames.base"] == body.FACT_TYPES["places.parked_at"] == "str"
     assert set(body.POSITIVE_FACTS + body.NON_NEGATIVE_FACTS) <= set(body.FACT_TYPES)
+
+
+def test_registry_equals_the_agent_schema_in_keys_order_and_types():
+    """scripts/body.py FACT_TYPES is written out; the agent schema derives its keys from the models."""
+    assert list(body.FACT_TYPES.items()) == list(agent_schema.FACT_TYPES.items())
 
 
 def test_deadband_facts_are_a_positive_float_group_of_their_own():
@@ -654,6 +791,9 @@ CITATION_REJECTED = [
                  "does not match the recorded commit", id="commit_prefix_too_short"),
     pytest.param(lambda root: (edit_fact(body_data(), WHEEL, source="nowhere:src/bridge.py:3"), {"repo": root}),
                  "not listed in sources", id="source_name_not_listed"),
+    pytest.param(lambda root: (with_fact(body_data(), "lidar.topic", declared("/scan", "repo:src/bridge.py:4",
+                                                                              "'scan'")), {"repo": root}),
+                 "fact 'lidar.topic'", id="sensor_fact_checked_too"),
 ]
 
 
@@ -767,6 +907,8 @@ def make_root(tmp_path, files, fleet_ids=("lidar_01",)):
     return root
 
 
+NEEDS_EMULATED = with_top(body_data(), skills={"scan_route": {"requires": ["read", "lidar.rate_hz"]}})
+
 LINT_REJECTED = [
     pytest.param(lambda: {**good_files(), "lidar_01.yaml": with_top(body_data(), extra=1)}, ("lidar_01",),
                  "FAIL  robots/lidar_01.yaml: unknown key 'extra' at top level", id="invalid_body"),
@@ -795,12 +937,20 @@ LINT_REJECTED = [
                  "FAIL  robots/lidar_01.backup.yaml: file name must be", id="unexpected_file_name"),
     pytest.param(good_files, None, "FAIL  fleet.laptop.yaml: cannot read", id="fleet_file_missing"),
     pytest.param(lambda: {**good_files(), "lidar_01.yaml": with_fact(body_data(), FLOOR, {"value": 0.15, "evidence":
-                                                                                      "unknown"})},
+                                                                                      {"class": "unknown"}})},
                  ("lidar_01",), "FAIL  robots/lidar_01.yaml: fact 'deadband.wheel_start_mps': value must be null for "
                  "evidence unknown", id="body_floor_value_with_evidence_unknown"),
     pytest.param(lambda: {**good_files(), "lidar_01.emulated.yaml": with_fact(emulated_data(), FLOOR, emulated(-0.15))},
                  ("lidar_01",), "FAIL  robots/lidar_01 (resolved): fact 'deadband.wheel_start_mps': value must be > 0, "
                  "got -0.15", id="emulated_floor_negative"),
+    pytest.param(lambda: {**good_files(),
+                          "lidar_01.yaml": with_top(body_data(), primitives=["read", "check_fresh", "nav_goal"])},
+                 ("lidar_01",), "FAIL  robots/lidar_01 (resolved): primitive 'nav_goal' has no binding in this build",
+                 id="primitive_without_binding"),
+    pytest.param(lambda: {"lidar_01.yaml": NEEDS_EMULATED,
+                          "lidar_01.emulated.yaml": with_fact(emulated_data(), "lidar.rate_hz", emulated(7.2))},
+                 ("lidar_01",), "FAIL  robots/lidar_01 (desktop): the desktop never takes an emulated value",
+                 id="desktop_would_need_an_emulated_value"),
 ]
 
 
@@ -814,6 +964,7 @@ def test_lint_rejected(tmp_path, checkout, capsys, files, fleet_ids, expect):
     assert any(expect in line for line in lines), lines
     assert lines[-1].startswith("BODY LINT: FAIL (")
     assert lines[-1] == f"BODY LINT: FAIL ({sum(1 for line in lines if line.startswith('FAIL  '))} problems)"
+    assert len(lines) == len(set(lines)), "a problem is reported once"
 
 
 def test_cli_lint_missing_checkout_is_a_fail_not_a_skip(tmp_path):
@@ -880,7 +1031,8 @@ def test_cli_resolve_prints_the_facts_of_the_active_profile(tmp_path, capsys):
     assert body.main(["resolve", "lidar_01", "--root", str(root)], environ={"HIVE_FLEET": "desktop"}) == 0
     assert json.loads(capsys.readouterr().out)[PWM_START]["evidence"] == "unknown"
     assert body.main(["resolve", "lidar_01", "--root", str(root)], environ={"HIVE_FLEET": "laptop"}) == 0
-    assert json.loads(capsys.readouterr().out)[PWM_START] == emulated(60) | {"source": None}
+    assert json.loads(capsys.readouterr().out)[PWM_START] == {"value": 60, "evidence": "emulated", "source": None,
+                                                             "note": "ASSUMED: test value"}
     args = ["resolve", "lidar_01", "--root", str(root), "--for-emulator"]
     assert body.main(args, environ={"HIVE_FLEET": "desktop"}) == 0
     assert json.loads(capsys.readouterr().out)[PWM_START]["value"] == 60
@@ -899,20 +1051,17 @@ def test_cli_resolve_reads_the_profile_from_dotenv(tmp_path):
 # ---------------------------------------------------------------- deadband facts: emulator config and car params
 
 
-def copied_root(tmp_path, deadband_in_body=True):
+def copied_root(tmp_path):
     """A copy of the laptop files that emulator_config and car_params read, with no deadband value anywhere: the
     overlays lose their deadband facts (a commissioning run may have written them); the body files keep their
-    unknown ones unless deadband_in_body is false."""
+    unknown ones (hive.body.v1 lists every fact of the drive's deadband group)."""
     root = tmp_path / "copied"
     shutil.copytree(REAL_ROBOTS, root / "robots")
     shutil.copytree(REPO / "arena", root / "arena")
     shutil.copy(REPO / "fleet.laptop.yaml", root / "fleet.laptop.yaml")
-    (root / "hive_car_stack" / "config").mkdir(parents=True)
-    shutil.copy(REPO / car_params.CAPS_FILE, root / car_params.CAPS_FILE)
-    for path in (root / "robots").glob("*.yaml"):
+    for path in (root / "robots").glob("*.emulated.yaml"):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        keep = deadband_in_body and body._classify(path.name)[1] == "body"
-        write_yaml(path, {**data, "facts": {k: v for k, v in data["facts"].items() if keep or k not in DEADBAND}})
+        write_yaml(path, {**data, "facts": {k: v for k, v in data["facts"].items() if k not in DEADBAND}})
     return root
 
 
@@ -949,9 +1098,10 @@ def test_emulator_config_builds_with_the_deadband_facts_unknown_and_is_never_han
     assert all(not set(DEADBAND) & set(car["facts"]) for car in config["cars"])
 
 
-def test_emulator_config_does_not_ask_for_the_deadband_facts(tmp_path):
-    config = emulator_config.build(copied_root(tmp_path, deadband_in_body=False))
-    assert all(not set(DEADBAND) & set(car["facts"]) for car in config["cars"])
+def test_emulator_config_does_not_ask_for_the_deadband_frames_or_places_facts(tmp_path):
+    config = emulator_config.build(copied_root(tmp_path))
+    for car in config["cars"]:
+        assert not any(key.split(".", 1)[0] in ("deadband", "frames", "places") for key in car["facts"])
 
 
 def test_emulator_config_leaves_out_a_commissioned_floor(tmp_path):
@@ -989,6 +1139,7 @@ SAME_BRIDGE_INFERRED = {
     "drive.pwm_full_scale_mps": 0.5, "drive.pwm_max": 255, "drive.holds_last_command": True,
 }
 TWIST = {"drive.cmd_topic": "/cmd_vel", "drive.cmd_type": "geometry_msgs/msg/Twist"}
+NEW_GROUPS_UNKNOWN = ("frames.base", "places.parked_at")  # hive.body.v1: unknown in every body file
 
 # TASK_config.md section 4: robot -> {key: (evidence, value)} for every fact of the body file.
 SPEC_BODY = {
@@ -1005,7 +1156,7 @@ SPEC_BODY = {
             "lidar.beams": 360, "lidar.angle_min_rad": -math.pi, "lidar.angle_max_rad": math.pi,
             "lidar.range_max_m": 12.0, "lidar.range_min_m": 0.15, "lidar.intensity_valid": 47.0,
         }.items()},
-        **{k: ("unknown", None) for k in DRIVE_BODY_UNKNOWN + DEADBAND + (
+        **{k: ("unknown", None) for k in DRIVE_BODY_UNKNOWN + DEADBAND + NEW_GROUPS_UNKNOWN + (
             "lidar.rate_hz", "lidar.sample_rate_hz", "lidar.min_detect_m", "lidar.noise_sigma_m", "lidar.dropout_prob",
             "lidar.mount_x_m", "lidar.mount_y_m", "lidar.mount_yaw_rad",
         )},
@@ -1014,7 +1165,7 @@ SPEC_BODY = {
         **{k: ("declared", v) for k, v in {
             **TWIST, "camera.topic": "/camera/raw", "camera.type": "sensor_msgs/msg/Image"}.items()},
         **{k: ("inferred", v) for k, v in SAME_BRIDGE_INFERRED.items()},
-        **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + DEADBAND + (
+        **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + DEADBAND + NEW_GROUPS_UNKNOWN + (
             "camera.node", "camera.frame_id", "camera.qos_depth", "camera.width", "camera.height", "camera.encoding",
             "camera.rate_hz", "camera.hfov_deg", "camera.mount_x_m", "camera.mount_z_m", "camera.pitch_down_deg",
             "camera.noise_sigma",
@@ -1025,11 +1176,23 @@ SPEC_BODY = {
             **TWIST, "gripper.topic": "/gripper_open", "gripper.type": "std_msgs/msg/Bool",
             "gripper.open_value": True}.items()},
         **{k: ("inferred", v) for k, v in SAME_BRIDGE_INFERRED.items()},
-        **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + DEADBAND + (
+        **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + DEADBAND + NEW_GROUPS_UNKNOWN + (
             "gripper.node", "gripper.qos_depth", "gripper.starts_open", "gripper.actuation_s", "gripper.jaw_x_min_m",
             "gripper.jaw_x_max_m", "gripper.jaw_half_width_m",
         )},
     },
+}
+
+# The phase text (A2): what each body offers and its skills' requirements.
+SPEC_GROUPS = {
+    "camera_01": (["camera"], ["drive"], ["read", "check_fresh", "snapshot", "timed_move", "stop", "wait"],
+                  {"capture_image": ["snapshot", "camera.topic", "camera.type"],
+                   "inspect_area": ["snapshot", "camera.topic", "camera.type"]}),
+    "lidar_01": (["lidar"], ["drive"], ["read", "check_fresh", "timed_move", "stop", "wait"],
+                 {"scan_route": ["read", "check_fresh", "lidar.topic", "lidar.type"]}),
+    "gripper_01": ([], ["drive", "gripper"], ["read", "check_fresh", "timed_move", "stop", "gripper_set", "wait"],
+                   {"pick_object": ["gripper_set", "timed_move", "gripper.topic", "gripper.type", "gripper.open_value"],
+                    "place_object": ["gripper_set", "gripper.topic", "gripper.type", "gripper.open_value"]}),
 }
 
 
@@ -1061,6 +1224,8 @@ SPEC_EMULATED = {
         "gripper.jaw_half_width_m": 0.045,
     },
 }
+# The phase text (A2): where each emulated car starts, a Hive location id (arena/arena.laptop.yaml start_poses).
+PARKED_AT = {"camera_01": "camera_post", "lidar_01": "lidar_post", "gripper_01": "dropoff_zone"}
 
 # Phase A1 deadband commissioning (scripts/measure_deadband.py, answers from emulator truth): the block at the end of
 # every emulated overlay. The same on every emulated car, and what the emulator's motor model gives for the sweep.
@@ -1085,16 +1250,35 @@ def test_real_body_and_overlay_validate(robot_id):
 
 @pytest.mark.parametrize("robot_id", ROBOT_IDS)
 def test_real_body_file_has_exactly_the_specified_evidence_and_values(robot_id):
-    facts = body.load_body(REAL_ROBOTS, robot_id)["facts"]
-    assert {k: (f["evidence"], f["value"]) for k, f in facts.items()} == SPEC_BODY[robot_id]
+    facts = body.file_facts(body.load_body(REAL_ROBOTS, robot_id))
+    assert {k: (f["evidence"]["class"], f["value"]) for k, f in facts.items()} == SPEC_BODY[robot_id]
+
+
+@pytest.mark.parametrize("robot_id", ROBOT_IDS)
+def test_real_body_file_has_the_specified_groups(robot_id):
+    data = body.load_body(REAL_ROBOTS, robot_id)
+    sensors, actuators, primitives, skills = SPEC_GROUPS[robot_id]
+    assert [s["id"] for s in data["sensors"]] == sensors and [a["id"] for a in data["actuators"]] == actuators
+    assert data["primitives"] == primitives
+    assert {name: skill["requires"] for name, skill in data["skills"].items()} == skills
+    assert (data["morphology"], data["localization"]) == ("wheeled_ground", {"method": "none"})
+    assert data["identity"]["robot_id"] == robot_id
+    assert data["agenticros"] == {"kind": "rover", "capabilities": ["gripper_set", "list_topics", "subscribe_once",
+                                                                    "take_snapshot", "timed_move"]}
+    assert {k: v for k, v in data["safety"].items() if k != "note"} == {"v_max_mps": 0.30, "w_max_radps": 2.0}
+    assert "policy of ours" in data["safety"]["note"] and "not a car property" in data["safety"]["note"]
 
 
 @pytest.mark.parametrize("robot_id", ROBOT_IDS)
 def test_real_emulated_overlay_has_exactly_the_specified_values(robot_id):
     facts = body.load_emulated(REAL_ROBOTS, robot_id)["facts"]
-    assert {k: f["value"] for k, f in facts.items()} == {**SPEC_EMULATED[robot_id], **COMMISSIONED}
-    assert all(f["note"].startswith("ASSUMED") and len(f["note"]) > len("ASSUMED: ") for f in facts.values())
-    assert all("scripts/measure_deadband.py" in facts[key]["note"] for key in COMMISSIONED)
+    assert {k: f["value"] for k, f in facts.items()} == {**SPEC_EMULATED[robot_id], **COMMISSIONED,
+                                                         "places.parked_at": PARKED_AT[robot_id]}
+    notes = {k: f["evidence"]["note"] for k, f in facts.items()}
+    assert all(note.startswith("ASSUMED") and len(note) > len("ASSUMED: ") for note in notes.values())
+    assert all("scripts/measure_deadband.py" in notes[key] for key in COMMISSIONED)
+    assert notes["places.parked_at"] == (f"ASSUMED: the emulator starts the car at arena/arena.laptop.yaml "
+                                         f"start_poses.{robot_id}, inside zone {PARKED_AT[robot_id]}")
 
 
 @pytest.mark.parametrize("robot_id", ROBOT_IDS)
@@ -1110,10 +1294,10 @@ def test_real_notes_record_the_open_conflicts():
     lidar = body.load_body(REAL_ROBOTS, "lidar_01")
     assert "upstream HEAD on 2026-11-14; the commit checked out on the car is unknown" in (
         lidar["sources"]["sllidar_ros2"]["note"])
-    assert "CONFLICT" in lidar["facts"]["lidar.range_min_m"]["note"]
-    assert "start_rc.launch.py:38" in json.dumps(lidar["facts"])
+    assert "CONFLICT" in body.file_facts(lidar)["lidar.range_min_m"]["evidence"]["note"]
+    assert "start_rc.launch.py:38" in json.dumps(lidar)
     gripper = body.load_body(REAL_ROBOTS, "gripper_01")
-    assert "/gripper_command" in gripper["facts"]["gripper.topic"]["note"]
+    assert "/gripper_command" in body.file_facts(gripper)["gripper.topic"]["evidence"]["note"]
 
 
 def test_real_body_files_match_the_laptop_fleet_ids():
@@ -1126,6 +1310,7 @@ def test_real_body_files_match_the_laptop_fleet_ids():
 def test_real_desktop_deadband_facts_are_unknown(robot_id):
     facts = body.resolve(REAL_ROBOTS, robot_id, "desktop")
     assert all(facts[key] == {"value": None, "evidence": "unknown", "source": None, "note": None} for key in DEADBAND)
+    assert facts["places.parked_at"]["value"] is None
 
 
 def test_real_resolve_desktop_keeps_unknowns_and_laptop_fills_them():
@@ -1133,6 +1318,7 @@ def test_real_resolve_desktop_keeps_unknowns_and_laptop_fills_them():
     laptop = body.resolve(REAL_ROBOTS, "lidar_01", "laptop")
     assert desktop[PWM_START] == {"value": None, "evidence": "unknown", "source": None, "note": None}
     assert laptop[PWM_START]["value"] == 60 and laptop[PWM_START]["evidence"] == "emulated"
+    assert laptop["places.parked_at"]["value"] == "lidar_post"
     for facts in (desktop, laptop):
         assert facts[WHEEL]["value"] == 0.2032
         assert facts[WHEEL]["evidence"] == "declared"

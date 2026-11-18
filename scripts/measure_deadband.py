@@ -530,7 +530,8 @@ def _answer_list(result, axis):
 
 
 def deadband_facts(result):
-    """The three deadband facts of a result, as body file facts (value, evidence, source for measured, note)."""
+    """The three deadband facts of a result, as overlay facts of hive.body.v1: {value, evidence: {class, source
+    (measured only), note}}."""
     run = f"scripts/measure_deadband.py, {result.date}"
     spin = round(result.w_start * result.wheel_base / 2, 6)
     first = "the first yes of the sweep, confirmed by the next step when there is one"
@@ -544,29 +545,33 @@ def deadband_facts(result):
     values = dict(zip(DEADBAND_KEYS, (result.v_start, result.w_start, result.wheel_start)))
     if result.evidence == "measured":
         source = f"{run}: operator answers {_answer_list(result, 'v')}; {_answer_list(result, 'w')}"
-        return {key: {"value": values[key], "evidence": "measured", "source": source,
-                      "note": f"{result.method}; {rules[key]}"} for key in DEADBAND_KEYS}
-    return {key: {"value": values[key], "evidence": result.evidence,
-                  "note": " ".join(filter(None, (f"ASSUMED: {result.method}.", f"Run {run}.",
-                                                 f"Steps {steps[key]}." if key in steps else "", f"{rules[key]}.")))}
+        return {key: {"value": values[key], "evidence": {"class": "measured", "source": source,
+                                                         "note": f"{result.method}; {rules[key]}"}}
+                for key in DEADBAND_KEYS}
+    return {key: {"value": values[key], "evidence": {
+                "class": result.evidence,
+                "note": " ".join(filter(None, (f"ASSUMED: {result.method}.", f"Run {run}.",
+                                               f"Steps {steps[key]}." if key in steps else "", f"{rules[key]}.")))}}
             for key in DEADBAND_KEYS}
 
 
 def _folded(field, text):
-    indent = "      "
+    """An evidence field (under evidence:, at 6 spaces) as a folded scalar, its text at 8 spaces."""
+    indent = "        "
     lines = textwrap.wrap(text, MAX_LINE - len(indent), break_long_words=False, break_on_hyphens=False)
-    return [f"    {field}: >-"] + [indent + line for line in lines]
+    return [f"      {field}: >-"] + [indent + line for line in lines]
 
 
 def block_lines(facts):
     """The marked block of the three facts, one line per entry, without newlines."""
     lines = [BEGIN_MARK]
     for key in DEADBAND_KEYS:
-        fact = facts[key]
-        lines += [f"  {key}:", f"    value: {float(fact['value'])!r}", f"    evidence: {fact['evidence']}"]
+        fact, evidence = facts[key], facts[key]["evidence"]
+        lines += [f"  {key}:", f"    value: {float(fact['value'])!r}", "    evidence:",
+                  f"      class: {evidence['class']}"]
         for field in ("source", "note"):
-            if field in fact:
-                lines += _folded(field, fact[field])
+            if field in evidence:
+                lines += _folded(field, evidence[field])
     return lines + [END_MARK]
 
 
@@ -643,7 +648,7 @@ def _validated(robots_dir, robot_id, profile, kind, text, facts, params):
         except body.BodyError as exc:
             raise Refused(f"robots/{name} would not resolve: {exc}") from exc
     shadowed = [key for key in DEADBAND_KEYS if (resolved[key]["value"], resolved[key]["evidence"]) !=
-                (facts[key]["value"], facts[key]["evidence"])]
+                (facts[key]["value"], facts[key]["evidence"]["class"])]
     if shadowed:
         raise Refused(f"robots/{name}: on profile {profile} another file decides {', '.join(shadowed)}")
     if params is not None:

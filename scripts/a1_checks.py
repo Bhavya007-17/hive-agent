@@ -1039,15 +1039,15 @@ def expected(root, write):
 
 
 def config_root(directory, root):
-    """A new root for gen_agenticros_config.py --check: root's fleet files, robots/, guard caps and laptop configs
-    (never .env), with drive_base added to the capabilities of its first config, as a hand edit would.
-    (root path, the edited file relative to it)."""
+    """A new root for gen_agenticros_config.py --check: root's fleet files, robots/ (the bodies hold the caps) and
+    laptop configs (never .env), with drive_base added to the capabilities of its first config, as a hand edit
+    would. (root path, the edited file relative to it)."""
     target = Path(directory)
     if target.exists():
         raise CheckError(f"{target} exists already: give config-root a new directory")
     new = target / "root"
-    (new / Path(car_params.CAPS_FILE).parent).mkdir(parents=True)
-    for name in ("fleet.laptop.yaml", "fleet.desktop.yaml", car_params.CAPS_FILE):
+    new.mkdir(parents=True)
+    for name in ("fleet.laptop.yaml", "fleet.desktop.yaml"):
         shutil.copy(Path(root) / name, new / name)
     shutil.copytree(Path(root) / "robots", new / "robots")
     shutil.copytree(Path(root) / CONFIG_DIR, new / CONFIG_DIR)
@@ -1663,7 +1663,7 @@ def main(argv=None, environ=None, make_world=open_world, make_client=real_client
     except (CheckError, OSError, emulator_config.ConfigError, body.BodyError) as exc:
         write(f"CHECK {args.check}: ERROR - {_reason(exc)}")
         return EXIT_ERROR
-    write(f"CONFIG ROOT {new}: fleet.*.yaml, robots/, {car_params.CAPS_FILE} and {CONFIG_DIR}/*.json copied (no "
+    write(f"CONFIG ROOT {new}: fleet.*.yaml, robots/ and {CONFIG_DIR}/*.json copied (no "
           f".env); {edited} hand-edited: drive_base added to robots[0].capabilities")
     return EXIT_PASS
 

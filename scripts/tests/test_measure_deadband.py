@@ -667,15 +667,27 @@ def test_with_block_appends_then_replaces_in_place():
 def test_deadband_facts_notes():
     facts = md.deadband_facts(result())
     assert [facts[k]["value"] for k in KEYS] == [0.15, 1.2, 0.15]
-    assert all(facts[k]["evidence"] == "emulated" and facts[k]["note"].startswith("ASSUMED") for k in KEYS)
-    assert all("source" not in facts[k] for k in KEYS)
-    assert "v (m/s): 0.05 n, 0.1 n, 0.15 y, 0.2 y" in facts[KEYS[0]]["note"]
-    assert "w (rad/s): 0.3 n," in facts[KEYS[1]]["note"] and "1.2 y, 1.3 y" in facts[KEYS[1]]["note"]
-    assert "max(v_start 0.15, w_start 1.2 * wheel_base 0.2032 / 2 = 0.12192) = 0.15" in facts[KEYS[2]]["note"]
-    assert all(DATE in facts[k]["note"] for k in KEYS)
+    assert all(list(facts[k]) == ["value", "evidence"] for k in KEYS)  # hive.body.v1: nested evidence
+    notes = {k: facts[k]["evidence"]["note"] for k in KEYS}
+    assert all(facts[k]["evidence"]["class"] == "emulated" and notes[k].startswith("ASSUMED") for k in KEYS)
+    assert all("source" not in facts[k]["evidence"] for k in KEYS)
+    assert "v (m/s): 0.05 n, 0.1 n, 0.15 y, 0.2 y" in notes[KEYS[0]]
+    assert "w (rad/s): 0.3 n," in notes[KEYS[1]] and "1.2 y, 1.3 y" in notes[KEYS[1]]
+    assert "max(v_start 0.15, w_start 1.2 * wheel_base 0.2032 / 2 = 0.12192) = 0.15" in notes[KEYS[2]]
+    assert all(DATE in notes[k] for k in KEYS)
     measured = md.deadband_facts(result("measured"))
-    assert all(measured[k]["evidence"] == "measured" and DATE in measured[k]["source"] for k in KEYS)
-    assert "operator answers v (m/s): 0.05 n" in measured[KEYS[0]]["source"]
+    evidence = {k: measured[k]["evidence"] for k in KEYS}
+    assert all(evidence[k]["class"] == "measured" and DATE in evidence[k]["source"] for k in KEYS)
+    assert "operator answers v (m/s): 0.05 n" in evidence[KEYS[0]]["source"]
+
+
+def test_block_lines_write_the_nested_evidence_of_hive_body_v1():
+    lines = md.block_lines(md.deadband_facts(result("measured")))
+    assert lines[0] == md.BEGIN_MARK and lines[-1] == md.END_MARK
+    assert lines[1:5] == [f"  {KEYS[0]}:", "    value: 0.15", "    evidence:", "      class: measured"]
+    assert lines[5] == "      source: >-" and lines[6].startswith("        scripts/measure_deadband.py, ")
+    assert not any(line.startswith("    evidence: ") for line in lines)
+    assert max(len(line) for line in lines) <= md.MAX_LINE
 
 
 # ------------------------------------------------------------------------------------- writing: refusals
@@ -830,7 +842,8 @@ def test_write_atomic_that_fails_leaves_the_file_and_no_temp_file(tmp_path, monk
 
 
 def temp_root(tmp_path):
-    """What main() reads: both fleet files (desktop: filled in, no placeholders), robots/ and the guard caps."""
+    """What main() reads: both fleet files (desktop: filled in, no placeholders) and robots/ (the caps are in the
+    bodies)."""
     root = tmp_path / "root"
     root.mkdir()
     shutil.copy(REPO / "fleet.laptop.yaml", root)
@@ -839,8 +852,6 @@ def temp_root(tmp_path):
         robot.update({"ip": f"192.168.50.{11 + n}", "placeholder": False})
     (root / "fleet.desktop.yaml").write_text(yaml.safe_dump(desktop, sort_keys=False), encoding="utf-8")
     robots_copy(root)
-    (root / "hive_car_stack" / "config").mkdir(parents=True)
-    shutil.copy(REPO / car_params.CAPS_FILE, root / car_params.CAPS_FILE)
     return root
 
 
@@ -946,10 +957,10 @@ def test_cli_refuses_a_source_of_the_wrong_class_before_anything_moves(tmp_path)
 
 def test_cli_refuses_caps_below_the_sweep_before_anything_moves(tmp_path):
     root = temp_root(tmp_path)
-    caps_path = root / car_params.CAPS_FILE
-    caps = yaml.safe_load(caps_path.read_text(encoding="utf-8"))
-    caps["robots"][CAR]["w_max_radps"] = 1.5
-    caps_path.write_text(yaml.safe_dump(caps, sort_keys=False), encoding="utf-8")
+    body_path = root / "robots" / f"{CAR}.yaml"
+    data = yaml.safe_load(body_path.read_text(encoding="utf-8"))
+    body_path.write_text(yaml.safe_dump({**data, "safety": {**data["safety"], "w_max_radps": 1.5}}, sort_keys=False),
+                         encoding="utf-8")
     status, out, guard = cli(root, [CAR])
     assert status == 1 and guard.published == [] and guard.reads == 0 and "above the cap w_max_radps 1.5" in out
 

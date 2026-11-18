@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Phase A1 car parameters: guard caps, one car's resolved parameters, the guard params file (stdlib + PyYAML).
+"""Phase A1 car parameters: guard caps, one car's resolved parameters, the guard params file (PyYAML + pydantic).
 
-hive_car_stack/config/guard_caps.yaml (schema hive.guard-caps.v1) holds each robot's kind and speed caps: a
-policy of ours, not a property of the car. Everything else comes from the validated sources: the fleet file of
-the profile through scripts/fleet.py and robots/ through scripts/body.py. resolve() is the one place where a
-car's A1 parameters are put together (schema hive.car-params.v1); guard_params() turns them into COMMON
-contract G2. Nothing is defaulted: a missing value is refused, an unknown deadband floor is an explicit null.
+Each robot's kind and speed caps are in its body file robots/<id>.yaml (agenticros.kind and safety.*, schema
+hive.body.v1): the caps are a policy of ours, not a property of the car. Everything comes from the validated
+sources: the fleet file of the profile through scripts/fleet.py and the overlaid body through scripts/body.py
+(hive_agent.body). resolve() is the one place where a car's A1 parameters are put together (schema
+hive.car-params.v1); guard_params() turns them into COMMON contract G2. Nothing is defaulted: a missing value is
+refused, an unknown deadband floor is an explicit null.
 
-    python3 scripts/car_params.py lint                                     guard_caps.yaml vs the active fleet
+    python3 scripts/car_params.py lint                                     the bodies of the active fleet's robots
     python3 scripts/car_params.py resolve <robot_id>                       the car's parameters as JSON
     python3 scripts/car_params.py guard <robot_id> [--no-floor] [--out FILE]   the guard params file (G2)
 
@@ -23,16 +24,10 @@ from pathlib import Path
 
 import body
 import fleet
-from strict_yaml import StrictYamlError, load_yaml_strict
 
-CAPS_SCHEMA = "hive.guard-caps.v1"
 PARAMS_SCHEMA = "hive.car-params.v1"
 GUARD_SCHEMA = "hive.guard-params.v1"
-CAPS_FILE = "hive_car_stack/config/guard_caps.yaml"
-CAPS_TOP_KEYS = ("schema", "robots")
-CAPS_ROBOT_KEYS = ("kind", "v_max_mps", "w_max_radps")
-CAP_UNITS = (("v_max_mps", "m/s"), ("w_max_radps", "rad/s"))
-KINDS = ("amr", "arm", "drone", "rover")  # Synapse's documented robot kinds (core/src/config.ts:206-216)
+CAP_KEYS = ("v_max_mps", "w_max_radps")
 TWIST = "geometry_msgs/msg/Twist"
 FLOOR_FACT = "deadband.wheel_start_mps"
 UNKNOWN = {"value": None, "evidence": "unknown"}
@@ -62,52 +57,6 @@ def _got(value):
     return "got null" if value is None else f"got {_type_name(value)} {value!r}"
 
 
-# ------------------------------------------------------------------------------- caps file
-
-
-def load_caps(root):
-    """The parsed guard caps file under root (not validated). Raises CarParamsError."""
-    try:
-        return load_yaml_strict(Path(root) / CAPS_FILE)
-    except StrictYamlError as exc:
-        raise CarParamsError(str(exc)) from exc
-
-
-def _entry_problems(robot_id, entry):
-    where = f"robots.{robot_id}"
-    if not isinstance(entry, dict):
-        return [f"{where} must be a mapping with {', '.join(CAPS_ROBOT_KEYS)}, {_got(entry)}"]
-    problems = [f"{where}: unknown key {k!r} (allowed: {', '.join(CAPS_ROBOT_KEYS)})"
-                for k in sorted(set(entry) - set(CAPS_ROBOT_KEYS), key=str)]
-    problems += [f"{where}: missing key {k!r} (there are no defaults)" for k in CAPS_ROBOT_KEYS if k not in entry]
-    if "kind" in entry and entry["kind"] not in KINDS:
-        problems.append(f"{where}.kind must be one of {', '.join(KINDS)}, {_got(entry['kind'])}")
-    problems += [f"{where}.{key} must be a finite number > 0 ({unit}), {_got(entry[key])}"
-                 for key, unit in CAP_UNITS if key in entry and not _positive(entry[key])]
-    return problems
-
-
-def validate_caps(data, robot_ids, profile):
-    """Problems of the caps file against the robot ids of fleet.<profile>.yaml; empty when valid."""
-    if not isinstance(data, dict):
-        return [f"top level must be a mapping, {_got(data)}"]
-    problems = [f"unknown key {k!r} at top level" for k in sorted(set(data) - set(CAPS_TOP_KEYS), key=str)]
-    problems += [f"missing key {k!r} at top level" for k in CAPS_TOP_KEYS if k not in data]
-    if "schema" in data and data["schema"] != CAPS_SCHEMA:
-        problems.append(f"schema must be {CAPS_SCHEMA!r}, {_got(data['schema'])}")
-    robots = data.get("robots")
-    if "robots" not in data:
-        return problems
-    if not isinstance(robots, dict) or not robots:
-        shape = ", ".join(CAPS_ROBOT_KEYS)
-        return problems + [f"robots must be a non-empty mapping of robot id -> {{{shape}}}, {_got(robots)}"]
-    problems += [f"robots: robot {rid!r} of fleet.{profile}.yaml has no caps; add it (there are no defaults)"
-                 for rid in robot_ids if rid not in robots]
-    problems += [f"robots: robot {rid!r} is not in fleet.{profile}.yaml; remove it"
-                 for rid in robots if rid not in robot_ids]
-    return problems + [p for rid, entry in robots.items() if rid in robot_ids for p in _entry_problems(rid, entry)]
-
-
 # --------------------------------------------------------------------------------- fleet
 
 
@@ -120,17 +69,24 @@ def _fleet(root, profile):
     return data, fleet.validate_fleet(data, profile)
 
 
+def _body_problems(root, robot_id, profile):
+    """(label, problem) pairs of loading one robot's body on the profile; its safety and kind are part of it."""
+    try:
+        body.load(Path(root) / "robots", robot_id, profile)
+    except body.BodyError as exc:
+        pairs = exc.problems or ((body.file_name(robot_id, "body"), str(exc)),)
+        return [(f"robots/{label}", problem) for label, problem in pairs]
+    return []
+
+
 def lint(root, profile):
-    """(output lines, problem count): the caps file against the robots of the validated fleet.<profile>.yaml."""
+    """(output lines, problem count): the body (its safety caps and agenticros kind among the rest) of every robot
+    of the validated fleet.<profile>.yaml, loaded on that profile."""
     data, fleet_problems = _fleet(root, profile)
     if fleet_problems:
         found = [(f"fleet.{profile}.yaml", p) for p in fleet_problems]
     else:
-        try:
-            ids = [robot["id"] for robot in data["robots"]]
-            found = [(CAPS_FILE, p) for p in validate_caps(load_caps(root), ids, profile)]
-        except CarParamsError as exc:
-            found = [(CAPS_FILE, str(exc))]
+        found = [pair for robot in data["robots"] for pair in _body_problems(root, robot["id"], profile)]
     lines = [f"FAIL  {label}: {problem}" for label, problem in found]
     lines.append("GUARD CAPS LINT: OK" if not found else f"GUARD CAPS LINT: FAIL ({len(found)} problems)")
     return lines, len(found)
@@ -149,14 +105,6 @@ def _fleet_robot(root, robot_id, profile):
     except fleet.FleetError as exc:
         raise CarParamsError(str(exc)) from exc
     return data, next(robot for robot in data["robots"] if robot["id"] == robot_id)
-
-
-def _caps(root, fleet_data, robot_id, profile):
-    caps = load_caps(root)
-    problems = validate_caps(caps, [robot["id"] for robot in fleet_data["robots"]], profile)
-    if problems:
-        raise CarParamsError(f"{CAPS_FILE} does not validate ({len(problems)} problems): " + "; ".join(problems))
-    return caps["robots"][robot_id]
 
 
 def _value(facts, key):
@@ -202,12 +150,12 @@ def _floor(robot_id, facts):
 def resolve(root, robot_id, profile):
     """The A1 parameters of one car (schema hive.car-params.v1) as a new dict. Raises CarParamsError."""
     root = Path(root)
-    fleet_data, robot = _fleet_robot(root, robot_id, profile)
-    caps = _caps(root, fleet_data, robot_id, profile)
+    _, robot = _fleet_robot(root, robot_id, profile)
     try:
-        facts = body.resolve(root / "robots", robot_id, profile)
+        loaded = body.load(root / "robots", robot_id, profile)
     except body.BodyError as exc:
         raise CarParamsError(str(exc)) from exc
+    facts = body.resolved_facts(loaded)
     topics, types = _streams(robot_id, robot, facts, profile)
     present = {feature for feature, key, _, _ in STREAMS if topics[key] is not None}
     return {
@@ -215,13 +163,13 @@ def resolve(root, robot_id, profile):
         "robot_id": robot_id,
         "profile": profile,
         "emulated": robot["emulated"],
-        "kind": caps["kind"],
+        "kind": loaded.kind,
         "domain_id": robot["domain_id"],
         "rosbridge_url": f"ws://127.0.0.1:{robot['rosbridge_port']}",
         "features": [feature for feature in FEATURE_ORDER if feature in present],
         "topics": topics,
         "types": types,
-        "caps": {key: float(caps[key]) for key, _ in CAP_UNITS},
+        "caps": {key: float(loaded.safety[key]) for key in CAP_KEYS},
         "wheel_base_m": _wheel_base(robot_id, facts),
         "wheel_start_mps": _floor(robot_id, facts),
     }
@@ -277,13 +225,13 @@ def guard_params(params, no_floor=False):
 
 
 def _parser():
-    root_help = "directory holding fleet.*.yaml, robots/, hive_car_stack/config/ and .env (default: the repo root)"
+    root_help = "directory holding fleet.*.yaml, robots/ and .env (default: the repo root)"
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", default=argparse.SUPPRESS, help=root_help)
     parser = argparse.ArgumentParser(prog="car_params.py", description="HIVE Phase A1 car parameters.")
     parser.add_argument("--root", default=str(fleet.DEFAULT_ROOT), help=root_help)
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("lint", parents=[common], help="validate guard_caps.yaml against the active fleet")
+    sub.add_parser("lint", parents=[common], help="validate the bodies (caps, kind) of the active fleet's robots")
     resolve_cmd = sub.add_parser("resolve", parents=[common], help="print one car's parameters as JSON")
     resolve_cmd.add_argument("robot_id")
     guard_cmd = sub.add_parser("guard", parents=[common], help="print or write the guard params file (G2)")

@@ -276,7 +276,7 @@ def _parser():
     parser = argparse.ArgumentParser(prog="gen_agenticros_config.py",
                                      description="Generate the per-car AgenticROS (Synapse) configs.")
     parser.add_argument("--root", default=str(fleet.DEFAULT_ROOT),
-                        help="directory holding fleet.*.yaml, robots/, hive_car_stack/config/ and agenticros/ "
+                        help="directory holding fleet.*.yaml, robots/ and agenticros/ "
                              "(default: the repo root)")
     parser.add_argument("--profile", choices=fleet.PROFILES, help="the profile (default: HIVE_FLEET, else .env)")
     mode = parser.add_mutually_exclusive_group()

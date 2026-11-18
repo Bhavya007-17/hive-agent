@@ -1,9 +1,10 @@
 """Tests for scripts/car_params.py: guard caps, a car's resolved A1 parameters and the guard params file (G2).
 
-Falsification first: every refusal is shown on a temp root (copies of the real fleet files and robots/, plus a
-caps file written by the test) with one deliberate break; the real repo files are accepted afterwards. The real
-cars carry the floor of the deadband commissioning (scripts/measure_deadband.py, robots/<id>.emulated.yaml); the
-other floor cases go through a patched body.resolve.
+Falsification first: every refusal is shown on a temp root (copies of the real fleet files and robots/) with one
+deliberate break; the real repo files are accepted afterwards. The caps and the kind come from the robot body
+(safety.*, agenticros.kind of robots/<id>.yaml, schema hive.body.v1); hive_car_stack/config/guard_caps.yaml is
+gone. The real cars carry the floor of the deadband commissioning (scripts/measure_deadband.py,
+robots/<id>.emulated.yaml); the other floor cases go through a patched body.resolved_facts.
 Every guard params file the tests accept is also accepted by the guard's own loader (guard_core).
 """
 import json
@@ -21,32 +22,22 @@ from hive_car_stack import guard_core
 
 REPO = Path(__file__).resolve().parents[2]
 CAR_PARAMS_PY = REPO / "scripts" / "car_params.py"
-CAPS_REL = Path("hive_car_stack") / "config" / "guard_caps.yaml"
 ROBOT_IDS = ("camera_01", "lidar_01", "gripper_01")
 LAPTOP = {"HIVE_FLEET": "laptop"}
 FLOOR = "deadband.wheel_start_mps"
 CAPS = {"v_max_mps": 0.3, "w_max_radps": 2.0}
 COMMISSIONED_FLOOR = {"value": 0.15, "evidence": "emulated"}  # the deadband block of robots/<id>.emulated.yaml
-GOOD_CAPS = {"schema": "hive.guard-caps.v1",
-             "robots": {rid: {"kind": "rover", **CAPS} for rid in ROBOT_IDS}}
 
 
 # ---------------------------------------------------------------- temp roots and builders
 
 
-def write_caps(root, data):
-    path = root / CAPS_REL
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
-
-
-def copy_root(tmp_path, caps=GOOD_CAPS):
+def copy_root(tmp_path):
     root = tmp_path / "root"
     root.mkdir()
     for name in ("fleet.laptop.yaml", "fleet.desktop.yaml"):
         shutil.copy(REPO / name, root / name)
     shutil.copytree(REPO / "robots", root / "robots")
-    write_caps(root, caps)
     return root
 
 
@@ -55,36 +46,51 @@ def edit_yaml(path, change):
     path.write_text(yaml.safe_dump(change(data), sort_keys=False), encoding="utf-8")
 
 
-def robot_caps(robot_id, **changes):
-    return {**GOOD_CAPS, "robots": {**GOOD_CAPS["robots"], robot_id: {**GOOD_CAPS["robots"][robot_id], **changes}}}
+def body_path(root, robot_id):
+    return root / "robots" / f"{robot_id}.yaml"
 
 
-def robot_caps_without(robot_id, key):
-    entry = {k: v for k, v in GOOD_CAPS["robots"][robot_id].items() if k != key}
-    return {**GOOD_CAPS, "robots": {**GOOD_CAPS["robots"], robot_id: entry}}
+def set_top(key, value):
+    return lambda data: {**data, key: value}
 
 
-def caps_without_robot(robot_id):
-    return {**GOOD_CAPS, "robots": {k: v for k, v in GOOD_CAPS["robots"].items() if k != robot_id}}
+def without_top(key):
+    return lambda data: {k: v for k, v in data.items() if k != key}
+
+
+def set_safety(**changes):
+    return lambda data: {**data, "safety": {**data["safety"], **changes}}
+
+
+def safety_without(key):
+    return lambda data: {**data, "safety": {k: v for k, v in data["safety"].items() if k != key}}
+
+
+def set_kind(kind):
+    return lambda data: {**data, "agenticros": {**data["agenticros"], "kind": kind}}
+
+
+def set_drive_fact(field, fact):
+    """A fact of the drive actuator of a hive.body.v1 body file."""
+    def change(data):
+        actuators = [{**a, field: fact} if a["kind"] == "differential_drive" else a for a in data["actuators"]]
+        return {**data, "actuators": actuators}
+    return change
 
 
 def set_fleet_robot(robot_id, **changes):
     return lambda data: {**data, "robots": [{**r, **changes} if r["id"] == robot_id else r for r in data["robots"]]}
 
 
-def set_body_fact(key, fact):
-    return lambda data: {**data, "facts": {**data["facts"], key: fact}}
-
-
 def patch_facts(monkeypatch, extra=None, drop=()):
-    """body.resolve with facts added (e.g. the deadband floor, unknown to body.py today) or removed."""
-    real = body.resolve
+    """body.resolved_facts with facts added (e.g. a deadband floor the files do not have) or removed."""
+    real = body.resolved_facts
 
-    def resolve(robots_dir, robot_id, profile, for_emulator=False):
-        facts = real(robots_dir, robot_id, profile, for_emulator=for_emulator)
+    def resolved_facts(loaded, for_emulator=False):
+        facts = real(loaded, for_emulator=for_emulator)
         return {**{k: v for k, v in facts.items() if k not in drop}, **(extra or {})}
 
-    monkeypatch.setattr(body, "resolve", resolve)
+    monkeypatch.setattr(body, "resolved_facts", resolved_facts)
 
 
 def floor_fact(value, evidence="measured"):
@@ -95,81 +101,58 @@ def g2_accepted(doc):
     return guard_core.params_from_json(json.dumps(doc))
 
 
-# ---------------------------------------------------------------- caps file: refusals
+# ---------------------------------------------------------------- the body's caps and kind: refusals
 
 
-CAPS_BREAKS = [
-    pytest.param(caps_without_robot("gripper_01"), "robot 'gripper_01' of fleet.laptop.yaml has no caps",
-                 id="robot_missing"),
-    pytest.param({**GOOD_CAPS, "robots": {**GOOD_CAPS["robots"], "tank_07": {"kind": "rover", **CAPS}}},
-                 "robot 'tank_07' is not in fleet.laptop.yaml", id="robot_extra"),
-    pytest.param(robot_caps("lidar_01", v_max_mps=0.0), "robots.lidar_01.v_max_mps must be a finite number > 0",
-                 id="v_zero"),
-    pytest.param(robot_caps("lidar_01", w_max_radps=-1.0), "robots.lidar_01.w_max_radps must be a finite number > 0",
-                 id="w_negative"),
-    pytest.param(robot_caps("lidar_01", v_max_mps=float("inf")), "v_max_mps must be a finite number > 0",
-                 id="v_infinite"),
-    pytest.param(robot_caps("lidar_01", w_max_radps=float("nan")), "w_max_radps must be a finite number > 0",
-                 id="w_nan"),
-    pytest.param(robot_caps("lidar_01", v_max_mps="0.3"), "got str '0.3'", id="v_string"),
-    pytest.param(robot_caps("lidar_01", v_max_mps=True), "got bool True", id="v_bool"),
-    pytest.param(robot_caps("lidar_01", w_max_radps=None), "got null", id="w_null"),
-    pytest.param(robot_caps_without("camera_01", "w_max_radps"), "robots.camera_01: missing key 'w_max_radps'",
-                 id="key_missing"),
-    pytest.param(robot_caps("camera_01", a_max_mps2=1.0), "robots.camera_01: unknown key 'a_max_mps2'",
-                 id="key_unknown"),
-    pytest.param(robot_caps("gripper_01", kind="tank"), "robots.gripper_01.kind must be one of", id="kind_unknown"),
-    pytest.param({**GOOD_CAPS, "schema": "hive.guard-caps.v2"}, "schema must be 'hive.guard-caps.v1'",
-                 id="schema_wrong"),
-    pytest.param({**GOOD_CAPS, "robtos": {}}, "unknown key 'robtos' at top level", id="top_key_unknown"),
-    pytest.param({"schema": "hive.guard-caps.v1"}, "missing key 'robots' at top level", id="top_key_missing"),
-    pytest.param({**GOOD_CAPS, "robots": [dict(GOOD_CAPS["robots"]["lidar_01"])]}, "robots must be a non-empty mapping",
-                 id="robots_not_mapping"),
-    pytest.param({**GOOD_CAPS, "robots": {}}, "robots must be a non-empty mapping", id="robots_empty"),
-    pytest.param({**GOOD_CAPS, "robots": {**GOOD_CAPS["robots"], "lidar_01": [0.3, 2.0]}},
-                 "robots.lidar_01 must be a mapping", id="entry_not_mapping"),
-    pytest.param(["not", "a", "mapping"], "top level must be a mapping", id="top_not_mapping"),
-    pytest.param(None, "top level must be a mapping, got null", id="empty_file"),
+BODY_BREAKS = [
+    pytest.param(set_safety(v_max_mps=0.0), "safety.v_max_mps must be a finite number > 0", id="v_zero"),
+    pytest.param(set_safety(w_max_radps=-1.0), "safety.w_max_radps must be a finite number > 0", id="w_negative"),
+    pytest.param(set_safety(v_max_mps=float("inf")), "v_max_mps must be a finite number > 0", id="v_infinite"),
+    pytest.param(set_safety(w_max_radps=float("nan")), "w_max_radps must be a finite number > 0", id="w_nan"),
+    pytest.param(set_safety(v_max_mps="0.3"), "got str '0.3'", id="v_string"),
+    pytest.param(set_safety(v_max_mps=True), "got bool True", id="v_bool"),
+    pytest.param(set_safety(w_max_radps=None), "got null", id="w_null"),
+    pytest.param(safety_without("w_max_radps"), "safety: missing key 'w_max_radps'", id="key_missing"),
+    pytest.param(set_safety(a_max_mps2=1.0), "safety: unknown key 'a_max_mps2'", id="key_unknown"),
+    pytest.param(set_kind("tank"), "agenticros.kind must be one of", id="kind_unknown"),
+    pytest.param(without_top("safety"), "missing key 'safety'", id="safety_missing"),
+    pytest.param(without_top("agenticros"), "missing key 'agenticros'", id="agenticros_missing"),
+    pytest.param(set_top("safety", [0.3, 2.0]), "safety must be a mapping", id="safety_not_mapping"),
 ]
 
 
-@pytest.mark.parametrize("caps, expect", CAPS_BREAKS)
-def test_caps_refused_by_lint_and_by_resolve(tmp_path, caps, expect):
-    root = copy_root(tmp_path, caps)
+@pytest.mark.parametrize("change, expect", BODY_BREAKS)
+def test_body_caps_and_kind_refused_by_lint_and_by_resolve(tmp_path, change, expect):
+    root = copy_root(tmp_path)
+    edit_yaml(body_path(root, "lidar_01"), change)
     lines, count = car_params.lint(root, "laptop")
     print("REJECTED: " + " | ".join(lines))
     assert count >= 1 and lines[-1].startswith("GUARD CAPS LINT: FAIL")
-    assert any(expect in line for line in lines), lines
+    assert any(line.startswith("FAIL  robots/lidar_01.yaml: ") and expect in line for line in lines), lines
     with pytest.raises(car_params.CarParamsError) as excinfo:
         car_params.resolve(root, "lidar_01", "laptop")
     assert expect in str(excinfo.value)
 
 
-DUPLICATES = [
-    pytest.param("  lidar_01: {kind: rover, v_max_mps: 0.5, w_max_radps: 2.0}\n", "duplicate key 'lidar_01'",
-                 id="duplicate_robot"),
-    pytest.param("  tank_07: {kind: rover, v_max_mps: 0.3, v_max_mps: 0.9, w_max_radps: 2.0}\n",
-                 "duplicate key 'v_max_mps'", id="duplicate_cap"),
-]
-
-
-@pytest.mark.parametrize("extra_line, expect", DUPLICATES)
-def test_duplicate_key_refused(tmp_path, extra_line, expect):
+def test_duplicate_key_in_the_body_refused(tmp_path):
     root = copy_root(tmp_path)
-    path = root / CAPS_REL
-    path.write_text(path.read_text(encoding="utf-8") + extra_line, encoding="utf-8")
+    path = body_path(root, "lidar_01")
+    text = path.read_text(encoding="utf-8")
+    assert text.count("\n  v_max_mps: 0.30\n") == 1
+    path.write_text(text.replace("\n  v_max_mps: 0.30\n", "\n  v_max_mps: 0.30\n  v_max_mps: 0.9\n"), encoding="utf-8")
     lines, count = car_params.lint(root, "laptop")
     print("REJECTED: " + " | ".join(lines))
-    assert count == 1 and expect in lines[0]
-    with pytest.raises(car_params.CarParamsError, match=expect):
+    assert count == 1 and "duplicate key 'v_max_mps'" in lines[0]
+    with pytest.raises(car_params.CarParamsError, match="duplicate key 'v_max_mps'"):
         car_params.resolve(root, "lidar_01", "laptop")
 
 
-def test_missing_caps_file_refused(tmp_path):
+def test_lint_refuses_a_fleet_robot_without_a_body(tmp_path):
     root = copy_root(tmp_path)
-    (root / CAPS_REL).unlink()
+    body_path(root, "gripper_01").unlink()
     lines, count = car_params.lint(root, "laptop")
-    assert count == 1 and "cannot read" in lines[0]
+    print("REJECTED: " + " | ".join(lines))
+    assert count == 1 and lines[0].startswith("FAIL  robots/gripper_01.yaml: ") and "cannot read" in lines[0]
 
 
 def test_lint_reports_a_fleet_that_does_not_validate(tmp_path):
@@ -181,10 +164,16 @@ def test_lint_reports_a_fleet_that_does_not_validate(tmp_path):
 
 
 def test_lint_lists_every_problem(tmp_path):
-    caps = {**GOOD_CAPS, "robots": {**caps_without_robot("gripper_01")["robots"],
-                                    "lidar_01": {"kind": "rover", "v_max_mps": 0, "w_max_radps": 2.0}}}
-    lines, count = car_params.lint(copy_root(tmp_path, caps), "laptop")
+    root = copy_root(tmp_path)
+    body_path(root, "gripper_01").unlink()
+    edit_yaml(body_path(root, "lidar_01"), set_safety(v_max_mps=0))
+    lines, count = car_params.lint(root, "laptop")
     assert count == 2 and lines[-1] == "GUARD CAPS LINT: FAIL (2 problems)"
+
+
+def test_the_caps_file_is_gone():
+    assert not (REPO / "hive_car_stack" / "config" / "guard_caps.yaml").exists()
+    assert not hasattr(car_params, "CAPS_FILE")
 
 
 # ---------------------------------------------------------------- resolve: refusals
@@ -196,9 +185,11 @@ def test_unknown_robot_refused(tmp_path):
 
 
 def test_unknown_wheel_base_refused(tmp_path):
+    """Without timed_move (whose binding needs the wheel base) the body loads; the guard still needs it."""
     root = copy_root(tmp_path)
-    edit_yaml(root / "robots" / "lidar_01.yaml", set_body_fact("drive.wheel_base_m", {"value": None,
-                                                                                    "evidence": "unknown"}))
+    edit_yaml(body_path(root, "lidar_01"), lambda d: set_drive_fact(
+        "wheel_base_m", {"value": None, "evidence": {"class": "unknown"}})({**d, "primitives": ["read", "check_fresh",
+                                                                                                "stop", "wait"]}))
     with pytest.raises(car_params.CarParamsError) as excinfo:
         car_params.resolve(root, "lidar_01", "laptop")
     print("REJECTED: " + str(excinfo.value))
@@ -206,9 +197,18 @@ def test_unknown_wheel_base_refused(tmp_path):
     assert "the cmd guard cannot run without it" in str(excinfo.value)
 
 
+def test_unknown_wheel_base_refused_by_the_timed_move_binding(tmp_path):
+    root = copy_root(tmp_path)
+    edit_yaml(body_path(root, "lidar_01"), set_drive_fact("wheel_base_m", {"value": None,
+                                                                          "evidence": {"class": "unknown"}}))
+    with pytest.raises(car_params.CarParamsError, match="primitive 'timed_move' has no binding: it needs "
+                                                        r"drive\.wheel_base_m known"):
+        car_params.resolve(root, "lidar_01", "laptop")
+
+
 def test_invalid_body_file_refused(tmp_path):
     root = copy_root(tmp_path)
-    edit_yaml(root / "robots" / "lidar_01.yaml", lambda d: {**d, "extra": 1})
+    edit_yaml(body_path(root, "lidar_01"), set_top("extra", 1))
     with pytest.raises(car_params.CarParamsError, match="unknown key 'extra'"):
         car_params.resolve(root, "lidar_01", "laptop")
 
@@ -283,10 +283,11 @@ def test_command_topic_that_is_not_a_twist_refused(tmp_path, monkeypatch):
 
 
 def test_cli_lint_refusal_exits_1(tmp_path, capsys):
-    root = copy_root(tmp_path, robot_caps("lidar_01", v_max_mps=-0.3))
+    root = copy_root(tmp_path)
+    edit_yaml(body_path(root, "lidar_01"), set_safety(v_max_mps=-0.3))
     assert car_params.main(["--root", str(root), "lint"], environ=LAPTOP) == 1
     out = capsys.readouterr().out
-    assert "FAIL  hive_car_stack/config/guard_caps.yaml: robots.lidar_01.v_max_mps" in out
+    assert "FAIL  robots/lidar_01.yaml: safety.v_max_mps" in out
     assert out.rstrip().endswith("GUARD CAPS LINT: FAIL (1 problems)")
 
 
@@ -355,6 +356,14 @@ KEY_ORDER = ["schema", "robot_id", "profile", "emulated", "kind", "domain_id", "
              "types", "caps", "wheel_base_m", "wheel_start_mps"]
 
 
+def test_kind_and_caps_come_from_the_body(tmp_path):
+    root = copy_root(tmp_path)
+    edit_yaml(body_path(root, "lidar_01"), lambda d: set_kind("amr")(set_safety(v_max_mps=0.25, w_max_radps=1.5)(d)))
+    params = car_params.resolve(root, "lidar_01", "laptop")
+    assert params["kind"] == "amr" and params["caps"] == {"v_max_mps": 0.25, "w_max_radps": 1.5}
+    assert car_params.resolve(root, "camera_01", "laptop")["caps"] == CAPS  # one body, one car
+
+
 def test_floor_from_the_body_fact_is_carried_and_switchable(tmp_path, monkeypatch):
     patch_facts(monkeypatch, floor_fact(0.12))
     params = car_params.resolve(copy_root(tmp_path), "lidar_01", "laptop")
@@ -366,14 +375,16 @@ def test_floor_from_the_body_fact_is_carried_and_switchable(tmp_path, monkeypatc
 
 def test_floor_exactly_at_both_caps_is_accepted(tmp_path, monkeypatch):
     patch_facts(monkeypatch, floor_fact(0.3))
-    root = copy_root(tmp_path, robot_caps("lidar_01", w_max_radps=2 * 0.3 / 0.2032))
+    root = copy_root(tmp_path)
+    edit_yaml(body_path(root, "lidar_01"), set_safety(w_max_radps=2 * 0.3 / 0.2032))
     doc = car_params.guard_params(car_params.resolve(root, "lidar_01", "laptop"))
     assert doc["wheel_start_mps"] == 0.3 == doc["v_max_mps"]
     assert g2_accepted(doc).wheel_start_mps == 0.3
 
 
 def test_integer_caps_are_carried_as_floats(tmp_path):
-    root = copy_root(tmp_path, robot_caps("lidar_01", w_max_radps=2))
+    root = copy_root(tmp_path)
+    edit_yaml(body_path(root, "lidar_01"), set_safety(w_max_radps=2))
     caps = car_params.resolve(root, "lidar_01", "laptop")["caps"]
     assert caps == {"v_max_mps": 0.3, "w_max_radps": 2.0} and isinstance(caps["w_max_radps"], float)
 
@@ -396,11 +407,12 @@ def test_desktop_profile_never_reads_the_emulated_overlay(tmp_path):
     assert params["emulated"] is False and params["profile"] == "desktop"
     assert params["rosbridge_url"] == "ws://127.0.0.1:9091"
     assert params["features"] == ["base", "camera"]
+    assert params["wheel_start_mps"] == {"value": None, "evidence": "unknown"}
     with pytest.raises(car_params.CarParamsError, match="camera_01.emulated.yaml"):
         car_params.resolve(root, "camera_01", "laptop")
 
 
-def test_real_caps_file_lints_on_both_profiles():
+def test_real_bodies_lint_on_both_profiles():
     for profile in ("laptop", "desktop"):
         lines, count = car_params.lint(REPO, profile)
         assert (count, lines) == (0, ["GUARD CAPS LINT: OK"])

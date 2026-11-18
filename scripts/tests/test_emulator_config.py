@@ -66,9 +66,9 @@ BREAKS = [
                  "start_poses names 'tank_07'", id="start_pose_extra"),
     pytest.param([("robots/lidar_01.emulated.yaml", drop_fact("drive.top_speed_mps"))],
                  "lidar_01: drive.top_speed_mps has no value", id="drive_value_unknown"),
-    pytest.param([("robots/camera_01.yaml", drop_fact("body.color_rgb")),
-                  ("robots/camera_01.emulated.yaml", drop_fact("body.color_rgb"))],
-                 "camera_01: body.color_rgb has no value", id="body_key_absent"),
+    # hive.body.v1 lists every fact of a group in the body file: body.color_rgb is unknown there, nothing fills it
+    pytest.param([("robots/camera_01.emulated.yaml", drop_fact("body.color_rgb"))],
+                 "camera_01: body.color_rgb has no value", id="body_value_unknown"),
     pytest.param([("robots/lidar_01.emulated.yaml", drop_fact("lidar.rate_hz"))],
                  "lidar_01: lidar.rate_hz has no value", id="lidar_group_incomplete"),
     pytest.param([("robots/camera_01.emulated.yaml", drop_fact("camera.hfov_deg"))],

@@ -19,13 +19,13 @@ import yaml
 
 import car_params
 import gen_agenticros_config as gen
+from hive_agent.body import AGENTICROS_CAPABILITIES
 from hive_car_stack import guard_core
 from test_agenticros_skill import run_core
 
 REPO = Path(__file__).resolve().parents[2]
 GEN_PY = REPO / "scripts" / "gen_agenticros_config.py"
 ROBOT_IDS = ("camera_01", "lidar_01", "gripper_01")
-CAPS_REL = Path("hive_car_stack") / "config" / "guard_caps.yaml"
 EXCLUDED = ("drive_base", "publish_topic", "navigate_to_place", "measure_depth", "save_place", "list_places")
 ALLOWLIST = ["gripper_set", "list_topics", "subscribe_once", "take_snapshot", "timed_move"]
 SAFETY = {"maxAngularVelocity": 2.0, "maxLinearVelocity": 0.3}
@@ -105,8 +105,6 @@ def copy_root(tmp_path):
     for name in ("fleet.laptop.yaml", "fleet.desktop.yaml"):
         shutil.copy(REPO / name, root / name)
     shutil.copytree(REPO / "robots", root / "robots")
-    (root / CAPS_REL).parent.mkdir(parents=True)
-    shutil.copy(REPO / CAPS_REL, root / CAPS_REL)
     return root
 
 
@@ -136,12 +134,12 @@ def generated(robot_id, root=REPO):
 
 
 def patch_facts(monkeypatch, extra):
-    real = car_params.body.resolve
+    real = car_params.body.resolved_facts
 
-    def resolve(robots_dir, robot_id, profile, for_emulator=False):
-        return {**real(robots_dir, robot_id, profile, for_emulator=for_emulator), **extra}
+    def resolved_facts(loaded, for_emulator=False):
+        return {**real(loaded, for_emulator=for_emulator), **extra}
 
-    monkeypatch.setattr(car_params.body, "resolve", resolve)
+    monkeypatch.setattr(car_params.body, "resolved_facts", resolved_facts)
 
 
 def strings(value):
@@ -293,16 +291,30 @@ def test_check_without_the_directory_reports_every_config_missing(tmp_path, caps
     assert code == 1 and out.count("FAIL  missing:") == 3
 
 
-def test_generator_refuses_a_robot_without_caps(tmp_path, capsys):
+def test_generator_refuses_a_robot_whose_body_has_no_caps(tmp_path, capsys):
     root = copy_root(tmp_path)
-    edit_yaml(root / CAPS_REL, lambda d: {**d, "robots": {k: v for k, v in d["robots"].items() if k != "gripper_01"}})
+    edit_yaml(root / "robots" / "gripper_01.yaml", lambda d: {k: v for k, v in d.items() if k != "safety"})
     code, out, err = run_main(capsys, "--root", str(root), "--profile", "laptop")
     show(capsys, out + err)
     assert code == 1
-    assert "gripper_01 not generated: " in err and "robot 'gripper_01' of fleet.laptop.yaml has no caps" in err
-    assert not config_dir(root).exists()
-    code, out, err = run_main(capsys, "--root", str(root), "--profile", "laptop", "--stdout", "lidar_01")
-    assert code == 1 and out == "" and "has no caps" in err
+    assert "gripper_01 not generated: " in err and "gripper_01.yaml: missing key 'safety'" in err
+    assert sorted(p.name for p in config_dir(root).iterdir()) == ["camera_01.json", "lidar_01.json"]
+    code, out, err = run_main(capsys, "--root", str(root), "--profile", "laptop", "--stdout", "gripper_01")
+    assert code == 1 and out == "" and "missing key 'safety'" in err
+
+
+def test_kind_and_safety_come_from_the_body(tmp_path):
+    root = copy_root(tmp_path)
+    edit_yaml(root / "robots" / "lidar_01.yaml", lambda d: {**d, "agenticros": {**d["agenticros"], "kind": "amr"},
+                                                            "safety": {**d["safety"], "v_max_mps": 0.25}})
+    robot = generated("lidar_01", root)["robots"][0]
+    assert robot["kind"] == "amr" and robot["safety"] == {"maxAngularVelocity": 2.0, "maxLinearVelocity": 0.25}
+    assert generated("camera_01", root)["robots"][0]["safety"] == SAFETY
+
+
+def test_the_body_schema_allows_exactly_the_allowlist():
+    """agenticros.capabilities of a body is a subset of what the generator puts in every config."""
+    assert AGENTICROS_CAPABILITIES == gen.ALLOWLIST == tuple(ALLOWLIST)
 
 
 def test_write_refuses_desktop_placeholders_and_check_skips_them(tmp_path, capsys):
