@@ -8,6 +8,10 @@
 #   check:  python3 scripts/fleet.py lint
 #   use:    source scripts/fleet_env.sh <robot_id>
 #
+# repos: the car's code, cloned read-only at `commit` into knowledge/cache/<robot_id>/<name>/ by
+# knowledge/fetch.py and indexed by `scripts/hive-agent index` (never built or run). role car = the car's own
+# repo, dependency = a repo it builds against. [] = no repo known. Both fleet files list the same repos.
+#
 # Reserved: ROS domain 77 = Hive, 99 = emulator control; ports 9091-9093 = one rosbridge per car.
 schema: hive.fleet.v1
 profile: laptop
@@ -23,13 +27,25 @@ robots:
     # real car's topic and type once Phase D0 has observed them.
     camera_topic: /camera/raw
     camera_type: sensor_msgs/msg/Image
+    repos: []
   - id: lidar_01
     ip: 127.0.0.1
     domain_id: 92
     rosbridge_port: 9092
     emulated: true
+    repos:
+      - name: lid-bot-ws
+        url: https://github.com/eshaqam23/lid-bot-ws
+        commit: 87ba556ebeef13a058d1f2f0b5998de6a105ece0
+        role: car
+      - name: sllidar_ros2
+        url: https://github.com/Slamtec/sllidar_ros2
+        commit: 34300099fadfc772965962dec837bf436706188f
+        role: dependency
+        note: upstream HEAD on 2026-11-14; the commit on the car is unknown
   - id: gripper_01
     ip: 127.0.0.1
     domain_id: 93
     rosbridge_port: 9093
     emulated: true
+    repos: []

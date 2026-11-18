@@ -306,11 +306,18 @@ def resolve(robots_dir, robot_id, profile, for_emulator=False):
 # ----------------------------------------------------------------------------- citations
 
 
-def default_source_roots(root, environ):
-    """Checkout path of each known source: the read-only clones in knowledge/cache, and Hive."""
-    cache = Path(root) / "knowledge" / "cache"
+def default_source_roots(root, environ, robot_id):
+    """Checkout path of each source one robot's body may cite: the read-only clones knowledge/fetch.py makes of the
+    robot's fleet repos (knowledge/cache/<robot_id>/<name>, names from fleet.laptop.yaml `repos`; both profiles list
+    the same repos), and Hive ($HIVE, else ~/hive_ws/src/hive). A fleet file that cannot be read or does not
+    validate gives no repo checkout (lint reports the fleet file itself)."""
+    try:
+        repos = fleet.robot_repos(fleet.load_fleet(Path(root) / "fleet.laptop.yaml"), "laptop", robot_id)
+    except fleet.FleetError:
+        repos = []
+    cache = Path(root) / "knowledge" / "cache" / robot_id
     hive = environ.get("HIVE") or "~/hive_ws/src/hive"
-    return {"lid-bot-ws": cache / "lid-bot-ws", "sllidar_ros2": cache / "sllidar_ros2", "hive": Path(hive).expanduser()}
+    return {**{repo["name"]: cache / repo["name"] for repo in repos}, "hive": Path(hive).expanduser()}
 
 
 def git_head(root):
@@ -474,7 +481,7 @@ def _fleet_set_problems(root, body_ids):
 
 def lint(root, source_roots):
     """(output lines, problem count) for every file in <root>/robots, its citations, its loading on both profiles
-    and the fleet's robot ids."""
+    and the fleet's robot ids. source_roots(robot_id) gives the checkout of each source that robot may cite."""
     robots_dir = Path(root) / "robots"
     found, problems = {}, []
     for path in sorted(robots_dir.glob("*.yaml")):
@@ -486,7 +493,7 @@ def lint(root, source_roots):
             robot_id, kind = classified
             found = {**found, robot_id: found.get(robot_id, ()) + (kind,)}
     for robot_id in sorted(found):
-        problems += _lint_robot(robots_dir, robot_id, found[robot_id], source_roots)
+        problems += _lint_robot(robots_dir, robot_id, found[robot_id], source_roots(robot_id))
     problems += _fleet_set_problems(root, {rid for rid, kinds in found.items() if "body" in kinds})
     out = [f"FAIL  {label}: {problem}" for label, problem in problems]
     out.append("BODY LINT: OK" if not problems else f"BODY LINT: FAIL ({len(problems)} problems)")
@@ -509,8 +516,8 @@ def _parser():
     sub = parser.add_subparsers(dest="command", required=True)
     lint_cmd = sub.add_parser("lint", parents=[common], help="validate robots/ and verify every citation")
     lint_cmd.add_argument("--source", action="append", type=_source_arg, default=[], metavar="NAME=PATH",
-                          help="checkout of a source (default: knowledge/cache/<name>, "
-                               "hive: $HIVE or ~/hive_ws/src/hive)")
+                          help="checkout of a source (default: knowledge/cache/<robot_id>/<name> for the robot's "
+                               "fleet repos, hive: $HIVE or ~/hive_ws/src/hive)")
     resolve_cmd = sub.add_parser("resolve", parents=[common], help="print the resolved facts of one robot as JSON")
     resolve_cmd.add_argument("robot_id")
     resolve_cmd.add_argument("--for-emulator", action="store_true",
@@ -524,7 +531,8 @@ def main(argv=None, environ=None):
     environ = os.environ if environ is None else environ
     root = Path(args.root)
     if args.command == "lint":
-        lines, count = lint(root, {**default_source_roots(root, environ), **dict(args.source)})
+        given = dict(args.source)
+        lines, count = lint(root, lambda robot_id: {**default_source_roots(root, environ, robot_id), **given})
         print("\n".join(lines))
         return 0 if count == 0 else 1
     try:

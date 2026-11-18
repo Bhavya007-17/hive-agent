@@ -12,6 +12,8 @@
 # placeholder: true is refused by scripts/fleet_env.sh; its values are never used.
 # To fill a robot: set ip to the car's IPv4 address, set domain_id to the car's ROS_DOMAIN_ID
 # (and the same domain_id in fleet.laptop.yaml), then set placeholder: false.
+#
+# repos: the car's code (see fleet.laptop.yaml); both fleet files must list the same repos.
 schema: hive.fleet.v1
 profile: desktop
 hive_domain_id: 77
@@ -23,15 +25,27 @@ robots:
     rosbridge_port: 9091
     emulated: false
     placeholder: true     # set false only when ip and domain_id are the real car's values
+    repos: []
   - id: lidar_01
     ip: null              # PLACEHOLDER: the real car's IP
     domain_id: 92         # PLACEHOLDER: must equal the real car's ROS_DOMAIN_ID; change fleet.laptop.yaml to match
     rosbridge_port: 9092
     emulated: false
     placeholder: true     # set false only when ip and domain_id are the real car's values
+    repos:
+      - name: lid-bot-ws
+        url: https://github.com/eshaqam23/lid-bot-ws
+        commit: 87ba556ebeef13a058d1f2f0b5998de6a105ece0
+        role: car
+      - name: sllidar_ros2
+        url: https://github.com/Slamtec/sllidar_ros2
+        commit: 34300099fadfc772965962dec837bf436706188f
+        role: dependency
+        note: upstream HEAD on 2026-11-14; the commit on the car is unknown
   - id: gripper_01
     ip: null              # PLACEHOLDER: the real car's IP
     domain_id: 93         # PLACEHOLDER: must equal the real car's ROS_DOMAIN_ID; change fleet.laptop.yaml to match
     rosbridge_port: 9093
     emulated: false
     placeholder: true     # set false only when ip and domain_id are the real car's values
+    repos: []

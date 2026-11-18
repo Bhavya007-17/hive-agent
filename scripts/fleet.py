@@ -12,6 +12,11 @@ repo's .env. It is never guessed from the machine.
 A robot may name its camera stream with camera_topic + camera_type (both or neither);
 emulated_cars() hands the laptop's emulated cars to scripts/emulator_config.py.
 
+A robot lists the code repos of its car in `repos` (Phase A3): [{name, url, commit, role, note?}], [] when none
+is known. url is https, commit is the full 40-hex pin, role is car | dependency; names are unique per robot and
+safe as a directory name (knowledge/fetch.py clones into knowledge/cache/<robot_id>/<name>). Both profiles must
+list the same repos (validate_pair). robot_repos() hands one robot's repos to knowledge/fetch.py and body.py.
+
     python3 scripts/fleet.py profile           print the active profile
     python3 scripts/fleet.py lint              validate both fleet files and the pair
     python3 scripts/fleet.py env <robot_id>    print eval-safe export lines for one robot
@@ -38,9 +43,20 @@ LAPTOP_IP = "127.0.0.1"
 
 TOP_KEYS = ("schema", "profile", "hive_domain_id", "emulator_control_domain_id", "robots")
 ROBOT_REQUIRED_KEYS = ("id", "ip", "domain_id", "rosbridge_port", "emulated")
-ROBOT_OPTIONAL_KEYS = ("placeholder", "camera_topic", "camera_type")
+ROBOT_OPTIONAL_KEYS = ("placeholder", "camera_topic", "camera_type", "repos")
 ROBOT_ID_PATTERN = r"[a-z][a-z0-9_]*"
 _ROBOT_ID_RE = re.compile(ROBOT_ID_PATTERN)
+REPO_REQUIRED_KEYS = ("name", "url", "commit", "role")
+REPO_OPTIONAL_KEYS = ("note",)
+REPO_ROLES = ("car", "dependency")
+REPO_NAME_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._-]*"
+_REPO_NAME_RE = re.compile(REPO_NAME_PATTERN)
+REPO_COMMIT_PATTERN = r"[0-9a-f]{40}"
+_REPO_COMMIT_RE = re.compile(REPO_COMMIT_PATTERN)
+# https://<host>/<path>: a DNS host (no user:password@, no port games, no leading '-'), a path of safe characters,
+# no query or fragment.
+REPO_URL_PATTERN = r"https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?:/[A-Za-z0-9._~-]+)+/?"
+_REPO_URL_RE = re.compile(REPO_URL_PATTERN)
 CAMERA_TOPIC_PATTERN = r"/[A-Za-z0-9_]+(/[A-Za-z0-9_]+)*"
 _CAMERA_TOPIC_RE = re.compile(CAMERA_TOPIC_PATTERN)
 CAMERA_TYPE = "sensor_msgs/msg/Image"
@@ -123,6 +139,45 @@ def _camera_problems(where, robot):
     return problems
 
 
+def _repo_problems(where, index, repo):
+    """Problems with one entry of a robot's `repos` list."""
+    at = f"{where}: repos[{index}]"
+    if not isinstance(repo, dict):
+        return [f"{at} must be a mapping, got {_type_name(repo)} {repo!r}"]
+    allowed = REPO_REQUIRED_KEYS + REPO_OPTIONAL_KEYS
+    problems = [f"{at}: unknown key {k!r}" for k in sorted(set(repo) - set(allowed), key=str)]
+    problems += [f"{at}: missing key {k!r}" for k in REPO_REQUIRED_KEYS if k not in repo]
+    name, url, commit, role = (repo.get(k) for k in REPO_REQUIRED_KEYS)
+    if "name" in repo and not (isinstance(name, str) and _REPO_NAME_RE.fullmatch(name)):
+        problems.append(f"{at}: name must be a string matching ^{REPO_NAME_PATTERN}$ (a directory name), got {name!r}")
+    if "url" in repo and not (isinstance(url, str) and _REPO_URL_RE.fullmatch(url)):
+        problems.append(f"{at}: url must be an https URL https://<host>/<path> without credentials, query or "
+                        f"fragment, got {url!r}")
+    if "commit" in repo and not (isinstance(commit, str) and _REPO_COMMIT_RE.fullmatch(commit)):
+        problems.append(f"{at}: commit must be the full 40-digit lowercase hex commit, got {commit!r}")
+    if "role" in repo and role not in REPO_ROLES:
+        problems.append(f"{at}: role must be one of {', '.join(REPO_ROLES)}, got {role!r}")
+    if "note" in repo and not (isinstance(repo["note"], str) and repo["note"].strip()):
+        problems.append(f"{at}: note must be a non-empty string, got {repo['note']!r}")
+    return problems
+
+
+def _repos_problems(where, repos):
+    """Problems with a robot's `repos` value: a list of repo mappings with unique names."""
+    if not isinstance(repos, list):
+        return [f"{where}: repos must be a list ([] when no repo is known), got {_type_name(repos)} {repos!r}"]
+    problems, seen = [], {}
+    for index, repo in enumerate(repos):
+        problems += _repo_problems(where, index, repo)
+        name = repo.get("name") if isinstance(repo, dict) else None
+        if isinstance(name, str):
+            if name in seen:
+                problems.append(f"{where}: repos[{index}]: duplicate repo name {name!r} (also repos[{seen[name]}])")
+            else:
+                seen[name] = index
+    return problems
+
+
 def _validate_robot(index, robot, profile):
     """Problems of one robot mapping that do not depend on the other robots."""
     where = _robot_label(index, robot)
@@ -164,6 +219,8 @@ def _validate_robot(index, robot, profile):
     if not placeholder_ok:
         problems.append(f"{where}: placeholder must be a boolean, got {_type_name(placeholder)} {placeholder!r}")
     problems += _camera_problems(where, robot)
+    if "repos" in robot:
+        problems += _repos_problems(where, robot["repos"])
 
     if profile == "laptop":
         if emulated is False:
@@ -261,6 +318,11 @@ def validate_pair(laptop, desktop):
             a, b = lap[rid].get(key), desk[rid].get(key)
             if (type(a), a) != (type(b), b):
                 problems.append(f"robot {rid!r}: {key} differs (laptop {a!r}, desktop {b!r})")
+        missing = "<no repos key>"
+        a, b = lap[rid].get("repos", missing), desk[rid].get("repos", missing)
+        if a != b:
+            problems.append(f"robot {rid!r}: repos differ (laptop {a!r}, desktop {b!r}); both profiles index the same "
+                            "car code")
     return problems
 
 
@@ -328,6 +390,18 @@ def robot_env(data, profile, robot_id):
     if profile == "desktop":
         return {**env, "ROS_STATIC_PEERS": str(ipaddress.IPv4Address(robot["ip"]))}
     return env
+
+
+def robot_repos(data, profile, robot_id):
+    """New dicts of one robot's `repos` in a validated fleet ([] when the robot lists none). Raises FleetError."""
+    problems = validate_fleet(data, profile)
+    if problems:
+        raise FleetError(f"fleet.{profile}.yaml does not validate ({len(problems)} problems): " + "; ".join(problems))
+    robot = next((r for r in data["robots"] if r["id"] == robot_id), None)
+    if robot is None:
+        known = ", ".join(r["id"] for r in data["robots"])
+        raise FleetError(f"unknown robot id {robot_id!r} in fleet.{profile}.yaml (known: {known})")
+    return [dict(repo) for repo in robot.get("repos", [])]
 
 
 def emulated_cars(data):

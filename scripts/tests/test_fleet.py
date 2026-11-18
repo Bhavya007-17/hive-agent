@@ -948,3 +948,158 @@ def test_real_laptop_fleet_camera_comment_names_the_preset_and_phase_d0():
 def test_real_desktop_fleet_has_no_camera_keys():
     robots = fleet.load_fleet(REAL_DESKTOP)["robots"]
     assert not [r["id"] for r in robots if "camera_topic" in r or "camera_type" in r]
+
+
+# ======================================================================================
+# Phase A3 additions: each robot's car code repos (`repos`) and robot_repos(). The tests above are unchanged.
+# ======================================================================================
+
+CAR_REPO = {"name": "lid-bot-ws", "url": "https://github.com/eshaqam23/lid-bot-ws",
+            "commit": "87ba556ebeef13a058d1f2f0b5998de6a105ece0", "role": "car"}
+DEP_REPO = {"name": "sllidar_ros2", "url": "https://github.com/Slamtec/sllidar_ros2",
+            "commit": "34300099fadfc772965962dec837bf436706188f", "role": "dependency",
+            "note": "upstream HEAD on 2026-11-14; the commit on the car is unknown"}
+
+
+def with_repos(data, index=1, repos=None):
+    return with_robot(data, index, repos=copy.deepcopy([CAR_REPO, DEP_REPO] if repos is None else repos))
+
+
+def with_repo_change(data, index=1, repo_index=0, drop=(), **changes):
+    """`data` with robot `index` given the two repos, repo `repo_index` changed (keys in `drop` removed)."""
+    repos = [CAR_REPO, DEP_REPO]
+    changed = {k: v for k, v in {**repos[repo_index], **changes}.items() if k not in drop}
+    return with_repos(data, index, [changed if i == repo_index else r for i, r in enumerate(repos)])
+
+
+REPO_URL_MSG = "url must be"
+REPO_COMMIT_MSG = "commit must be"
+REPO_NAME_MSG = "name must be"
+
+REPOS_REJECTED = [
+    pytest.param(lambda: with_robot(laptop_fleet(), 1, repos={"lid-bot-ws": CAR_REPO}), "repos must be a list",
+                 id="repos_mapping"),
+    pytest.param(lambda: with_robot(laptop_fleet(), 1, repos=None), "repos must be a list", id="repos_null"),
+    pytest.param(lambda: with_repos(laptop_fleet(), 1, ["lid-bot-ws"]), "must be a mapping", id="repo_not_mapping"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), drop=("url",)), "missing key 'url'", id="repo_no_url"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), drop=("commit",)), "missing key 'commit'",
+                 id="repo_no_commit"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), drop=("name",)), "missing key 'name'", id="repo_no_name"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), drop=("role",)), "missing key 'role'", id="repo_no_role"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), branch="main"), "unknown key 'branch'",
+                 id="repo_unknown_key"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), url="http://github.com/eshaqam23/lid-bot-ws"),
+                 REPO_URL_MSG, id="url_http"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), url="git@github.com:eshaqam23/lid-bot-ws.git"),
+                 REPO_URL_MSG, id="url_ssh"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), url="file:///tmp/lid-bot-ws"), REPO_URL_MSG,
+                 id="url_file"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), url="https://user:secret@github.com/eshaqam23/lid-bot-ws"),
+                 REPO_URL_MSG, id="url_credentials"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), url="https://github.com/eshaqam23/lid bot"), REPO_URL_MSG,
+                 id="url_space"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), url="https://github.com/x?ref=main"), REPO_URL_MSG,
+                 id="url_query"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), url="https://github.com"), REPO_URL_MSG, id="url_no_path"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), url="https://-oProxyCommand=x/y"), REPO_URL_MSG,
+                 id="url_option_host"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), url=None), REPO_URL_MSG, id="url_null"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), commit="87ba556"), REPO_COMMIT_MSG, id="commit_short"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), commit="87BA556EBEEF13A058D1F2F0B5998DE6A105ECE0"),
+                 REPO_COMMIT_MSG, id="commit_uppercase"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), commit="87ba556ebeef13a058d1f2f0b5998de6a105ece0a"),
+                 REPO_COMMIT_MSG, id="commit_41_hex"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), commit="87ba556ebeef13a058d1f2f0b5998de6a105ecez"),
+                 REPO_COMMIT_MSG, id="commit_not_hex"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), commit="main"), REPO_COMMIT_MSG, id="commit_branch_name"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), commit=870), REPO_COMMIT_MSG, id="commit_int"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), repo_index=1, name="lid-bot-ws"), "duplicate repo name",
+                 id="duplicate_name"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), name="../evil"), REPO_NAME_MSG, id="name_traversal"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), name=".."), REPO_NAME_MSG, id="name_dotdot"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), name="a/b"), REPO_NAME_MSG, id="name_slash"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), name="-rf"), REPO_NAME_MSG, id="name_option"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), name=""), REPO_NAME_MSG, id="name_empty"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), role="firmware"), "role must be", id="role_unknown"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), role=None), "role must be", id="role_null"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), repo_index=1, note=""), "note must be", id="note_empty"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), repo_index=1, note=["x"]), "note must be", id="note_list"),
+    pytest.param(lambda: with_repo_change(desktop_fleet(), url="ssh://github.com/x/y"), REPO_URL_MSG,
+                 id="desktop_url_ssh"),
+]
+
+
+@pytest.mark.parametrize("build, expect", REPOS_REJECTED)
+def test_repos_rejected(build, expect):
+    data = build()
+    profile = data["profile"]
+    assert_rejected_verbose(fleet.validate_fleet(data, profile), expect)
+
+
+def test_pair_rejects_repos_on_one_profile_only():
+    laptop = with_repos(laptop_fleet())
+    assert fleet.validate_fleet(laptop, "laptop") == []
+    problems = fleet.validate_pair(laptop, desktop_fleet())
+    assert_rejected_verbose(problems, "repos differ")
+    assert_rejected(problems, "lidar_01")
+
+
+def test_pair_rejects_repos_with_different_commit():
+    other = "0" * 40
+    desktop = with_repo_change(desktop_fleet(), commit=other)
+    assert fleet.validate_fleet(desktop, "desktop") == []
+    problems = fleet.validate_pair(with_repos(laptop_fleet()), desktop)
+    assert_rejected_verbose(problems, "repos differ")
+    assert_rejected(problems, other)
+
+
+def test_pair_rejects_repos_in_different_order():
+    desktop = with_repos(desktop_fleet(), repos=[DEP_REPO, CAR_REPO])
+    assert_rejected(fleet.validate_pair(with_repos(laptop_fleet()), desktop), "repos differ")
+
+
+def test_cli_lint_fails_on_bad_repo_commit(tmp_path):
+    root = make_root(tmp_path, copy_real=True)
+    path = root / "fleet.desktop.yaml"
+    text = path.read_text()
+    assert CAR_REPO["commit"] in text
+    path.write_text(text.replace(CAR_REPO["commit"], CAR_REPO["commit"][:7], 1))
+    result = run_cli("--root", str(root), "lint", env=base_env())
+    print(result.stdout)
+    assert result.returncode == 1
+    assert any("fleet.desktop.yaml" in line and REPO_COMMIT_MSG in line for line in result.stdout.splitlines())
+    assert any("repos differ" in line for line in result.stdout.splitlines())
+
+
+def test_robot_repos_refuses_unknown_robot_and_invalid_fleet():
+    with pytest.raises(fleet.FleetError, match="unknown robot"):
+        fleet.robot_repos(with_repos(laptop_fleet()), "laptop", "tank_07")
+    with pytest.raises(fleet.FleetError, match="does not validate"):
+        fleet.robot_repos(with_repo_change(laptop_fleet(), commit="main"), "laptop", "lidar_01")
+
+
+# ---------------------------------------------------------------- repos: acceptance
+
+
+def test_repos_accepted_on_both_profiles_and_empty_list_allowed():
+    assert fleet.validate_fleet(with_repos(laptop_fleet()), "laptop") == []
+    assert fleet.validate_fleet(with_repos(desktop_fleet()), "desktop") == []
+    assert fleet.validate_fleet(with_repos(laptop_fleet(), 0, []), "laptop") == []
+    assert fleet.validate_pair(with_repos(laptop_fleet()), with_repos(desktop_fleet())) == []
+
+
+def test_robot_repos_returns_new_dicts_and_empty_when_absent():
+    data = with_repos(laptop_fleet())
+    before = copy.deepcopy(data)
+    repos = fleet.robot_repos(data, "laptop", "lidar_01")
+    assert repos == [CAR_REPO, DEP_REPO]
+    repos[0]["commit"] = "changed"
+    assert data == before
+    assert fleet.robot_repos(data, "laptop", "camera_01") == []
+
+
+@pytest.mark.parametrize("path", [REAL_LAPTOP, REAL_DESKTOP], ids=["laptop", "desktop"])
+def test_real_files_list_the_car_repos(path):
+    data = fleet.load_fleet(path)
+    repos = {r["id"]: r["repos"] for r in data["robots"]}
+    assert repos == {"camera_01": [], "lidar_01": [CAR_REPO, DEP_REPO], "gripper_01": []}

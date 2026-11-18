@@ -865,16 +865,28 @@ def test_git_head_refuses_a_directory_that_is_not_a_checkout(tmp_path, make):
 
 
 def test_default_source_roots(tmp_path, monkeypatch):
+    # Phase A3: each robot's repos (fleet.laptop.yaml `repos`) are cloned into knowledge/cache/<robot_id>/<name>.
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    cache = tmp_path / "knowledge" / "cache"
-    assert body.default_source_roots(tmp_path, {"HIVE": "/opt/hive"}) == {
+    repos = [{"name": "lid-bot-ws", "url": "https://github.com/eshaqam23/lid-bot-ws", "commit": "a" * 40,
+              "role": "car"},
+             {"name": "sllidar_ros2", "url": "https://github.com/Slamtec/sllidar_ros2", "commit": "b" * 40,
+              "role": "dependency"}]
+    data = laptop_fleet(["lidar_01", "camera_01"])
+    data["robots"][0]["repos"] = repos
+    write_yaml(tmp_path / "fleet.laptop.yaml", data)
+    cache = tmp_path / "knowledge" / "cache" / "lidar_01"
+    assert body.default_source_roots(tmp_path, {"HIVE": "/opt/hive"}, "lidar_01") == {
         "lid-bot-ws": cache / "lid-bot-ws",
         "sllidar_ros2": cache / "sllidar_ros2",
         "hive": Path("/opt/hive"),
     }
+    assert body.default_source_roots(tmp_path, {"HIVE": "/opt/hive"}, "camera_01") == {"hive": Path("/opt/hive")}
     home_hive = tmp_path / "home" / "hive_ws" / "src" / "hive"
-    assert body.default_source_roots(tmp_path, {})["hive"] == home_hive
-    assert body.default_source_roots(tmp_path, {"HIVE": ""})["hive"] == home_hive
+    assert body.default_source_roots(tmp_path, {}, "lidar_01")["hive"] == home_hive
+    assert body.default_source_roots(tmp_path, {"HIVE": ""}, "lidar_01")["hive"] == home_hive
+    # A fleet file that cannot be read or does not validate names no repo checkout (lint reports the fleet itself).
+    (tmp_path / "fleet.laptop.yaml").write_text("robots: [\n", encoding="utf-8")
+    assert body.default_source_roots(tmp_path, {"HIVE": "/opt/hive"}, "lidar_01") == {"hive": Path("/opt/hive")}
 
 
 # ---------------------------------------------------------------- lint (temp roots)
@@ -972,6 +984,11 @@ def test_cli_lint_missing_checkout_is_a_fail_not_a_skip(tmp_path):
     data = edit_fact(data, WHEEL, source="lid-bot-ws:src/bridge.py:3")
     data = edit_fact(data, TOPIC, source="lid-bot-ws:src/bridge.py:3-4")
     root = make_root(tmp_path, {"lidar_01.yaml": data})
+    # Phase A3: the default checkout of a robot's repo is knowledge/cache/<robot_id>/<name>, named by its fleet repos.
+    fleet_data = laptop_fleet(["lidar_01"])
+    fleet_data["robots"][0]["repos"] = [{"name": "lid-bot-ws", "url": "https://example.invalid/repo",
+                                         "commit": COMMIT, "role": "car"}]
+    write_yaml(root / "fleet.laptop.yaml", fleet_data)
     result = subprocess.run([sys.executable, str(BODY_PY), "lint", "--root", str(root)],
                             capture_output=True, text=True, timeout=60)
     print(result.stdout)
@@ -1234,9 +1251,9 @@ COMMISSIONED = {"deadband.v_start_mps": 0.15, "deadband.w_start_radps": 1.2, "de
 SPEC_SOURCES = {"lidar_01": {"lid-bot-ws", "sllidar_ros2"}, "camera_01": {"hive"}, "gripper_01": {"hive"}}
 
 
-def require_checkouts():
-    missing = [f"{name} ({path})" for name, path in body.default_source_roots(REPO, os.environ).items()
-               if not Path(path).is_dir()]
+def require_checkouts(robot_ids=ROBOT_IDS):
+    missing = [f"{name} ({path})" for rid in robot_ids
+               for name, path in body.default_source_roots(REPO, os.environ, rid).items() if not Path(path).is_dir()]
     if missing:
         pytest.skip("source checkouts absent (they are not in git): " + ", ".join(missing))
 
@@ -1327,8 +1344,8 @@ def test_real_resolve_desktop_keeps_unknowns_and_laptop_fills_them():
 
 @pytest.mark.parametrize("robot_id", ROBOT_IDS)
 def test_real_citations_verify_against_the_checkouts(robot_id):
-    require_checkouts()
-    roots = body.default_source_roots(REPO, os.environ)
+    require_checkouts([robot_id])
+    roots = body.default_source_roots(REPO, os.environ, robot_id)
     assert body.verify_citations(body.load_body(REAL_ROBOTS, robot_id), roots) == []
 
 
