@@ -1,7 +1,7 @@
 # FABLE_PROMPTS — the phase plan
 
 This file holds the plan as it was pasted into the build sessions, verbatim. It is INCOMPLETE: only
-the preamble and the phases below (A0, A0E, A1, A2, A3) have been pasted so far. Later phases are appended here,
+the preamble and the phases below (A0, A0E, A1, A2, A3, A4) have been pasted so far. Later phases are appended here,
 unchanged, when they are pasted. Nothing in this file is written from memory, and no phase is invented.
 
 Phase ids: the pasted phase texts carry no id. The first is filed as "A0" because the preamble and
@@ -9,8 +9,8 @@ the phase refer to A0E (emulators), A1 (cmd guard) and D0 (desktop check); the s
 "A0E" because the preamble names the emulators "(A0E)"; the third is filed as "A1" because the preamble
 names the cmd guard "(A1)" and that phase builds it; the fourth is filed as "A2" because Phase A1 says the
 car params come "from the body file in A2" and that phase builds the body schema; the fifth is filed as "A3"
-because it says its search "becomes a read-only LLM context tool in A4" and it follows A2. Those labels are
-inferred, not pasted.
+because it says its search "becomes a read-only LLM context tool in A4" and it follows A2; the sixth is filed as
+"A4" because it builds that LLM context. Those labels are inferred, not pasted.
 
 Missing from this file: Phase A0E tells the reader to load "Facts already established" in
 docs/FABLE_PROMPTS.md. That section has never been pasted. The facts A0E needed were read from the
@@ -436,4 +436,92 @@ e. After D0: lint with HIVE_FLEET=desktop against knowledge/observed — every b
    real car.
 
 NEVER: execute or build car code; fill unresolved values with guesses; serve a stale index.
+```
+
+## Phase A4 — task interpreter and first skills (id inferred, see top)
+
+Missing from this file: the phase tells the reader to load "the arena reference at the end of
+docs/FABLE_PROMPTS.md". That reference has never been pasted; the arena facts were read from
+arena/arena.laptop.yaml and Hive's catalog.py instead.
+
+```text
+TASK: Give the core its task interpreter (task -> typed step plan -> execute -> verify -> report) and ship the
+first real skills: scan_route (LiDAR), capture_image and inspect_area (camera). gripper_set stays a primitive
+(A9 uses it). Add the provider-neutral LLM client with one bounded use: choosing a recovery.
+
+CONTEXT YOU MUST LOAD FIRST: fake_world.py execute() — the exact result keys and observation dicts for
+scan_route, capture_image and inspect_area; contracts.py ObjectId pattern + Observation kinds; catalog.py
+(locations, areas, route pickup_corridor, labels); the Executive HTTP routes in backend/hive_exec/api.py; the
+A1 client; the A2 body; the arena reference at the end of docs/FABLE_PROMPTS.md.
+
+METHOD:
+1. STEP PLAN hive.step-plan.v1 (pydantic): {attempt_id, robot_id, skill, body_digest, steps[{id, primitive,
+   args}], commit_point, planner: template|llm, rationale}.
+   Validator: every primitive is in the body; args within body limits; check_fresh precedes any step that
+   consumes a sensor; commit_point names a step.
+   Publish it on /<robot_id>/agent/plan (std_msgs/String JSON, domain 77). Log it to
+   runs/<run_id>/<attempt_id>.jsonl together with every MCP call.
+2. SKILL BASE hive_agent/skills/base.py:
+     requires (features); precheck(params, health) -> None | reject; plan(params) -> StepPlan
+     verify(outputs) -> pass | fail | unknown; commit_point; failure codes; attempt budget; elapsed bound
+   Skills are generic: regions and thresholds come from arena.<profile>.yaml and the body, never from code.
+3. TEACH CLI hive-agent teach. It writes to arena/arena.<profile>.yaml: the laptop teaches on the emulated scan
+   and camera, the desktop re-teaches on the real ones. Never copy teach data between profiles.
+     route <robot> <route_id>
+       Writes a polar PNG of the current scan. I give the bearing range + distance range; you capture a 5-scan
+       empty-corridor baseline. Saved to routes.<route>.<robot>.
+     area <robot> <area_or_location>
+       Saves a snapshot. I enter polygon vertices in image space for work_area, pickup_zone, dropoff_zone.
+       Saved to areas.<id>.<robot>.
+4. scan_route(route_id)
+     precheck: taught; lidar fresh
+     plan:     check_fresh -> read x5 -> classify -> report
+     blocked:  >= 3 of 5 scans with >= min_points returns inside the region that are closer than the baseline
+               by > 0.10 m
+     result:   {route_id, status: clear|blocked}
+     observation: {kind: route_clear|route_blocked, entity_id: route_id, route_id}
+     no data or stale data -> failed SENSOR_STALE, never "clear"
+5. capture_image(area_id): snapshot -> runs/<run>/images/<attempt>.png.
+     result: {image_ref}; observation: {kind: image, entity_id: "image:<area>", area_id, attrs{image_ref}}
+6. inspect_area(area_id, object_query{label})
+     pipeline: snapshot -> crop to the area polygon -> HSV per label (red = two hue ranges OR'd, with S/V
+       floors; blue; green) -> open/close -> contours -> min blob area from the taught polygon's scale
+     location: the taught location polygon that contains the blob centroid
+     ids:      label + index, left to right (red_block_1)
+     result:   {found: [ids]}
+     observations: object_seen {entity_id, area_id, label, location_id, attrs{profile: label, confidence,
+       centroid_px, area_px}}, or object_absent {entity_id: "<area>:<label>", area_id, label}
+   Unit tests FIRST on synthetic images: red square on noise; below-floor blob ignored; brown/grey rejected;
+   hue 178 still detected as red.
+7. LLM CLIENT hive_agent/llm/client.py (OpenAI-compatible; base URL/model/key from .env):
+     choose(options, context) -> {option_id, rationale}
+   JSON-schema output, pydantic validation, one repair attempt, then a deterministic fallback. Log model id,
+   prompt hash, latency, token counts. Context = the body self-model + live health + up to 3 knowledge search
+   hits.
+   First use: on SENSOR_STALE the skill generates the options [reread_after_1s, report_failed] and the LLM
+   picks one. Budget 1.
+8. FAILURE CODES: keep fake_world's lowercase codes where the meaning matches (not_observable, no_route, ...).
+   Add SENSOR_STALE, AREA_NOT_TAUGHT, ROUTE_NOT_TAUGHT, MANUAL_OVERRIDE, COMMAND_EXPIRED, SERVICE_UNAVAILABLE.
+   List them in CLAUDE.md.
+9. scripts/exec_e2e.py drives the Executive's HTTP API: post a mission with planner baseline, approve the
+   revision, poll /api/exec/state until terminal, save /api/exec/export. Every run is labelled with the profile
+   (EMULATED or REAL) + BASELINE. On the laptop it uses the emulator control channel to set up the scene.
+
+SELF-CHECK — LAPTOP (paste output):
+a. Unit tests: the four HSV cases; the step-plan validator rejecting an unknown primitive and an over-limit
+   arg; the scan classifier on recorded clear and blocked scans.
+b. "check the corridor": clear. Emulator adds an obstacle in the corridor: blocked (route_blocked in the
+   observed world). Paste the export excerpts.
+c. "take a picture of the work area": image saved; image observation accepted.
+d. "find the red block" with the emulator's red block in pickup_zone: object_seen red_block_1 at pickup_zone.
+   Block removed: object_absent.
+e. One step plan per skill, from /<id>/agent/plan.
+f. scan_stale fault: options shown, LLM choice logged, result failed SENSOR_STALE. Then remove the API key:
+   deterministic fallback, same honest result.
+SELF-CHECK — DESKTOP (Phase D):
+g. Re-teach the route and the areas on the real cars.
+h. b–d with a real box and a real red block (REAL).
+
+NEVER: report clear on missing data; hardcode ROIs or thresholds; accept an LLM option we didn't generate;
+deviate from any result/observation key in fake_world.py; reuse laptop teach data on the desktop.
 ```
