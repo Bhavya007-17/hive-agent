@@ -41,6 +41,7 @@ class HealthView:
 
     problems: tuple
     guard_mode: object = None
+    sensors_ok: frozenset = frozenset()  # sensor ids whose check passed in a snapshot that is not stale
 
     @property
     def ok(self):
@@ -53,14 +54,17 @@ def evaluate(snapshot, now, *, shutting_down=False, max_age_s=MAX_AGE_S):
     if snapshot is None:
         return HealthView(tuple(problems + ["no health snapshot yet"]), None)
     age = now - snapshot.taken_at
-    if age > max_age_s:
+    stale = age > max_age_s
+    if stale:
         problems.append(f"health snapshot is {age:.1f} s old (stale, limit {max_age_s:g} s)")
     if not snapshot.mcp_alive:
         problems.append("AgenticROS server not running")
     if snapshot.guard is not None and not snapshot.guard.ok:
         problems.append(f"guard_state: {snapshot.guard.error}")
     problems += [f"sensor {sid}: {c.error}" for sid, c in sorted(snapshot.sensors.items()) if not c.ok]
-    return HealthView(tuple(problems), snapshot.guard_mode)
+    fresh = frozenset() if stale or not snapshot.mcp_alive else \
+        frozenset(sid for sid, c in snapshot.sensors.items() if c.ok)
+    return HealthView(tuple(problems), snapshot.guard_mode, fresh)
 
 
 def guard_mode_of(message):

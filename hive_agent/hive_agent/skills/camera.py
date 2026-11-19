@@ -1,0 +1,169 @@
+"""The camera skills: capture_image(area_id) and inspect_area(area_id, object_query{label}). Read-only.
+
+capture_image  check_fresh -> snapshot -> store_image (runs/<run_id>/images/<attempt_id>.png) -> report
+               result {image_ref}; observation {kind: image, entity_id: "image:<area>", area_id, attrs{image_ref}}
+inspect_area   check_fresh -> snapshot -> store_image -> detect -> report
+               detect: crop to the taught area polygon -> HSV of the label's profile -> open/close -> contours ->
+               blobs >= min_blob_fraction x the polygon's pixel area; location = the smallest taught polygon of this
+               robot holding the blob's floor contact point (bottom-centre); ids = label + index, left to right
+               result {found: [ids]}; observations object_seen {entity_id, area_id, label, location_id,
+               attrs{profile, confidence, centroid_px, area_px}} or object_absent {entity_id "<area>:<label>",
+               area_id, label}
+Both refuse a frame without contrast (IMAGE_UNUSABLE, e.g. a blackout): an unusable frame is never reported as an
+image, nor as "nothing there". Keys as hive fake_world.py execute."""
+import hashlib
+import re
+
+import cv2
+import numpy as np
+
+from hive_agent.core.outcome import Outcome
+
+from . import vision
+from .base import AREA_NOT_TAUGHT, IMAGE_UNUSABLE, SENSOR_STALE, Skill, StepFailure, Verdict
+
+_ID = re.compile(r"[a-z][a-z0-9_]*")
+
+
+def _id_problem(params, key):
+    value = params.get(key)
+    return None if isinstance(value, str) and _ID.fullmatch(value) else f"{key} must be an id, got {value!r}"
+
+
+class _CameraSkill(Skill):
+    requires = ("camera",)
+
+    def taught_problem(self, env, view, params):
+        area = view.teach.area(params["area_id"], env.robot_id)
+        if area is None:
+            return AREA_NOT_TAUGHT, (f"area {params['area_id']} is not taught for {env.robot_id} on profile "
+                                     f"{env.profile}: hive-agent teach area {env.robot_id} {params['area_id']}")
+        sid, topic = env.sensor("camera")[:2]
+        if (area.sensor, area.topic) != (sid, topic):
+            return AREA_NOT_TAUGHT, f"area taught on {area.sensor} {area.topic}, the body's camera is {sid} {topic}"
+        return None
+
+    def _image_steps(self, run):
+        return self.sensor_steps(run, "camera", [("snapshot", "snapshot")]) + [
+            {"id": "store_image", "primitive": "store_image", "args": {}}]
+
+    async def local_step(self, run, step):
+        if step.primitive != "store_image":
+            return await super().local_step(run, step)
+        snap = run.outputs["snapshot"]
+        bgr = cv2.imdecode(np.frombuffer(snap.data, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if bgr is None:
+            raise StepFailure(SENSOR_STALE, "the snapshot is not a decodable image", step.id)
+        std = float(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).std())
+        floor = run.view.perception.capture_image.min_pixel_std
+        if std < floor:
+            raise StepFailure(IMAGE_UNUSABLE, f"frame grey-level std {std:.2f} < {floor:g}: no contrast (blackout?)",
+                              step.id)
+        path = run.env.runs_dir / run.run_id / "images" / f"{run.attempt_id}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(snap.data)
+        run.data.update(bgr=bgr, image_path=path, image_sha256=hashlib.sha256(snap.data).hexdigest())
+        run.log.write("image", path=str(path), sha256=run.data["image_sha256"], width=bgr.shape[1],
+                      height=bgr.shape[0], grey_std=round(std, 2))
+        return str(path)
+
+    def _image_ok(self, run):
+        path = run.data.get("image_path")
+        return path is not None and path.is_file() and \
+            hashlib.sha256(path.read_bytes()).hexdigest() == run.data.get("image_sha256")
+
+    def image_ref(self, run):
+        return run.data["image_path"].resolve().as_uri()
+
+
+class CaptureImage(_CameraSkill):
+    name = "capture_image"
+
+    def params_problem(self, params):
+        if set(params) != {"area_id"}:
+            return f"params must be exactly {{area_id}}, got {sorted(params)}"
+        return _id_problem(params, "area_id")
+
+    def plan(self, run, planner, rationale):
+        steps = self._image_steps(run) + [{"id": "report", "primitive": "report", "args": {}}]
+        return self.make_plan(run, steps, planner, rationale)
+
+    def verify(self, run):
+        if not self._image_ok(run) or not run.outputs.get("report"):
+            return Verdict("unknown", SENSOR_STALE, "no stored image")
+        return Verdict("pass")
+
+    def outcome(self, run, verdict):
+        area, ref = run.params["area_id"], self.image_ref(run)
+        return Outcome("succeeded", {"image_ref": ref},
+                       observations=[{"kind": "image", "entity_id": f"image:{area}", "area_id": area,
+                                      "attrs": {"image_ref": ref}}])
+
+
+class InspectArea(_CameraSkill):
+    name = "inspect_area"
+
+    def params_problem(self, params):
+        if set(params) != {"area_id", "object_query"}:
+            return f"params must be exactly {{area_id, object_query}}, got {sorted(params)}"
+        query = params["object_query"]
+        if not isinstance(query, dict) or set(query) != {"label"}:
+            return f"object_query must be exactly {{label}}, got {query!r}"
+        return _id_problem(params, "area_id") or _id_problem(query, "label")
+
+    def taught_problem(self, env, view, params):
+        problem = super().taught_problem(env, view, params)
+        if problem is not None:
+            return problem
+        label = params["object_query"]["label"]
+        if view.perception.inspect_area.profile_for(label) is None:
+            return "not_observable", f"no colour profile for {label} in perception.inspect_area.labels"
+        return None
+
+    def plan(self, run, planner, rationale):
+        label = run.params["object_query"]["label"]
+        steps = self._image_steps(run) + [
+            {"id": "detect", "primitive": "detect", "args": {"area_id": run.params["area_id"], "label": label}},
+            {"id": "report", "primitive": "report", "args": {}}]
+        return self.make_plan(run, steps, planner, rationale)
+
+    async def local_step(self, run, step):
+        if step.primitive != "detect":
+            return await super().local_step(run, step)
+        p = run.view.perception.inspect_area
+        area_id, label = run.params["area_id"], run.params["object_query"]["label"]
+        taught = run.view.teach.areas_of(run.env.robot_id)
+        if area_id not in taught:
+            raise StepFailure(AREA_NOT_TAUGHT, "the area is no longer taught", step.id)
+        polygon = taught[area_id].polygon_px
+        min_blob = p.min_blob_fraction * vision.polygon_area_px(polygon)
+        blobs = vision.find_blobs(run.data["bgr"], polygon, p.profile_for(label), kernel_px=p.morph_kernel_px,
+                                  min_blob_px=min_blob)
+        polygons = {aid: entry.polygon_px for aid, entry in taught.items()}
+        found = []
+        for k, blob in enumerate(blobs, 1):
+            location = vision.locate(blob.contact_px, polygons) or area_id
+            found.append({"id": f"{label}_{k}", "blob": blob, "location_id": location})
+        run.log.write("detect", area_id=area_id, label=label, min_blob_px=round(min_blob, 1),
+                      blobs=[{"id": f["id"], "centroid_px": list(f["blob"].centroid_px),
+                              "contact_px": list(f["blob"].contact_px), "area_px": f["blob"].area_px,
+                              "confidence": f["blob"].confidence, "location_id": f["location_id"]} for f in found])
+        return found
+
+    def verify(self, run):
+        if not self._image_ok(run) or not isinstance(run.outputs.get("detect"), list) or not run.outputs.get("report"):
+            return Verdict("unknown", SENSOR_STALE, "no detection on a stored image")
+        return Verdict("pass")
+
+    def outcome(self, run, verdict):
+        area, label = run.params["area_id"], run.params["object_query"]["label"]
+        found = run.outputs["detect"]
+        if not found:
+            obs = [{"kind": "object_absent", "entity_id": f"{area}:{label}", "area_id": area, "label": label}]
+        else:
+            obs = [{"kind": "object_seen", "entity_id": f["id"], "area_id": area, "label": label,
+                    "location_id": f["location_id"],
+                    "attrs": {"profile": label, "confidence": f["blob"].confidence,
+                              "centroid_px": list(f["blob"].centroid_px), "area_px": f["blob"].area_px}}
+                   for f in found]
+        return Outcome("succeeded", {"found": [f["id"] for f in found]}, observations=obs)

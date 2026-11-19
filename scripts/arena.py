@@ -20,10 +20,18 @@ from pathlib import Path
 import fleet
 from strict_yaml import StrictYamlError, load_yaml_strict
 
+_AGENT_PACKAGE = str(Path(__file__).resolve().parent.parent / "hive_agent")
+if _AGENT_PACKAGE not in sys.path:  # the agent package is used from the checkout, not installed
+    sys.path.insert(0, _AGENT_PACKAGE)
+from hive_agent.teach import model as agent_sections  # noqa: E402
+
 SCHEMA = "hive.arena.v1"
 EVIDENCE = ("declared", "observed", "measured", "inferred", "emulated")
 TOP_KEYS = ("schema", "profile", "evidence", "frame", "boundary", "surfaces", "colors", "walls", "obstacles",
             "blocks", "zones", "routes", "start_poses")
+# The two optional sections the agent reads (hive_agent/hive_agent/teach/model.py validates them): the skills'
+# thresholds and the taught regions. Everything else is the emulator's world (laptop) and never read by an agent.
+AGENT_KEYS = ("perception", "teach")
 FRAME = {"name": "arena", "origin": "south-west corner", "x": "east", "y": "north", "units": "m", "angles": "rad"}
 BOUNDARY_KEYS = ("x_min", "y_min", "x_max", "y_max", "wall_height_m")
 SURFACE_KEYS = ("floor_rgb", "background_rgb", "wall_rgb", "obstacle_rgb")
@@ -328,13 +336,45 @@ def _start_pose_problems(poses, boundary, solids):
     return problems
 
 
-def validate_arena(data, profile):
-    """List of human-readable problems with one arena file's data; empty when valid."""
+def _agent_section_problems(data, profile, ids, robot_ids):
+    """Problems of the optional perception / teach sections. ids: {"routes": route ids, "zones": zone ids};
+    robot_ids: the fleet's robot ids, or None when they cannot be checked (then entries are reported)."""
+    problems = []
+    if "perception" in data:
+        try:
+            agent_sections.parse_perception(data["perception"])
+        except agent_sections.ArenaDataError as exc:
+            problems.append(str(exc))
+    if "teach" not in data:
+        return problems
+    if "perception" not in data:
+        problems.append("teach needs a perception section (the thresholds its skills use)")
+    try:
+        teach = agent_sections.parse_teach(data["teach"], profile)
+    except agent_sections.ArenaDataError as exc:
+        return problems + [str(exc)]
+    for kind, section, known, what in (("routes", teach.routes, ids["routes"], "route id"),
+                                       ("areas", teach.areas, ids["zones"], "zone id")):
+        for sid, robots in section.items():
+            if sid not in known:
+                problems.append(f"teach.{kind}.{sid}: not a {what} of this arena ({', '.join(sorted(known)) or 'none'})")
+            for rid in robots:
+                if robot_ids is None:
+                    problems.append(f"teach.{kind}.{sid}.{rid}: cannot check the teach robot ids "
+                                    f"(no fleet.{profile}.yaml)")
+                elif rid not in robot_ids:
+                    problems.append(f"teach.{kind}.{sid}.{rid}: not a robot of fleet.{profile}.yaml")
+    return problems
+
+
+def validate_arena(data, profile, robot_ids=None):
+    """List of human-readable problems with one arena file's data; empty when valid. robot_ids: the fleet's robot
+    ids, needed only when the file has teach entries."""
     if profile not in fleet.PROFILES:
         raise ValueError(f"profile must be one of {fleet.PROFILES}, got {profile!r}")
     if not isinstance(data, dict):
         return [f"top level must be a mapping, got {_type_name(data)}"]
-    problems = [f"unknown key {k!r} at top level" for k in sorted(set(data) - set(TOP_KEYS), key=str)]
+    problems = [f"unknown key {k!r} at top level" for k in sorted(set(data) - set(TOP_KEYS + AGENT_KEYS), key=str)]
     problems += [f"missing key {k!r} at top level" for k in TOP_KEYS if k not in data]
     problems += _header_problems(data, profile)
     boundary_problems, boundary = _boundary(data["boundary"]) if "boundary" in data else ([], None)
@@ -356,7 +396,21 @@ def validate_arena(data, profile):
             solids += [(SOLID_KINDS[section], item)] if section in SOLID_KINDS and not item_problems else []
     if "start_poses" in data:
         problems += _start_pose_problems(data["start_poses"], boundary, solids)
-    return problems
+    ids = {"routes": {item["id"] for _, item in items["routes"]}, "zones": ctx["zones"]}
+    return problems + _agent_section_problems(data, profile, ids, robot_ids)
+
+
+def fleet_robot_ids(root, profile):
+    """The robot ids of fleet.<profile>.yaml, None when the file is missing or does not load."""
+    path = Path(root) / f"fleet.{profile}.yaml"
+    if not path.is_file():
+        return None
+    try:
+        data = fleet.load_fleet(path)
+    except fleet.FleetError:
+        return None
+    robots = data.get("robots") if isinstance(data, dict) else None
+    return {r.get("id") for r in robots if isinstance(r, dict)} if isinstance(robots, list) else None
 
 
 # ----------------------------------------------------------------------------------- CLI
@@ -382,7 +436,7 @@ def lint(root, environ):
         except ArenaError as exc:
             problems.append((label, str(exc)))
             continue
-        problems += [(label, p) for p in validate_arena(data, profile)]
+        problems += [(label, p) for p in validate_arena(data, profile, fleet_robot_ids(root, profile))]
     if active is not None and not (root / "arena" / f"arena.{active}.yaml").is_file():
         missing = f"missing; it is the active profile's arena (HIVE_FLEET={active})"
         problems.append((f"arena/arena.{active}.yaml", missing))

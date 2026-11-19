@@ -1,0 +1,273 @@
+"""The agent's LLM client: provider-neutral (an OpenAI-compatible /chat/completions endpoint), one bounded use.
+
+    choose(options, context, fallback_id) -> Choice{option_id, rationale, source: llm | fallback, ...}
+
+The options are generated and validated by our code; the model only picks one. Its answer is constrained by a JSON
+schema whose option_id is an enum of exactly those ids, then validated with pydantic (unknown keys refused). One
+repair attempt (the validation error is sent back), then the deterministic fallback the caller names. A transport
+error, a missing configuration or a second invalid answer all end in the fallback, labelled `fallback`, never as
+an LLM choice. Logged per call: model id (as the endpoint reports it), sha256 of the request messages, latency,
+token counts. The API key is sent only in the Authorization header and redacted from every logged text.
+
+Config (process environment first, then <repo>/.env): HIVE_AGENT_LLM_BASE_URL, HIVE_AGENT_LLM_MODEL (both needed,
+else the client is not configured and every choice is the fallback), HIVE_AGENT_LLM_API_KEY (optional),
+HIVE_AGENT_LLM_EXTRA_BODY (optional JSON object merged into each request; it may not set the fields we own)."""
+import hashlib
+import http.client
+import json
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError, create_model
+
+BASE_VAR, MODEL_VAR = "HIVE_AGENT_LLM_BASE_URL", "HIVE_AGENT_LLM_MODEL"
+KEY_VAR, EXTRA_VAR = "HIVE_AGENT_LLM_API_KEY", "HIVE_AGENT_LLM_EXTRA_BODY"
+OWNED_KEYS = ("model", "messages", "response_format", "stream")
+BEARER_TOKEN = re.compile(r"[A-Za-z0-9\-._~+/]+=*")
+DEFAULT_TIMEOUT_S = 30.0
+MAX_TOKENS = 300
+PROMPT_VERSION = "hive-agent-choose-v1"
+SYSTEM_PROMPT = (
+    "You are the recovery chooser of a robot agent. The agent's code generated a closed list of options after a "
+    "failure and validated each one. Pick exactly one option_id from that list and give a short rationale based on "
+    "the context. You do not invent options, commands, topics, limits or objects, and you do not declare success. "
+    "Reply with one JSON object and nothing else."
+)
+
+
+class LlmError(Exception):
+    """A configuration or transport problem (its text never holds the key)."""
+
+
+@dataclass(frozen=True)
+class LlmConfig:
+    base_url: str
+    model: str
+    api_key: str = ""
+    extra_body: dict = field(default_factory=dict)
+
+
+class Option(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    option_id: StrictStr = Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")
+    description: StrictStr = Field(min_length=1, max_length=300)
+
+
+@dataclass(frozen=True)
+class Choice:
+    option_id: str
+    rationale: str
+    source: str  # llm | fallback
+    attempts: int
+    model: object = None
+    prompt_sha256: object = None
+    latency_ms: object = None
+    usage: object = None
+    errors: tuple = ()
+
+    def as_dict(self):
+        return {"option_id": self.option_id, "rationale": self.rationale, "source": self.source,
+                "attempts": self.attempts, "model": self.model, "prompt_sha256": self.prompt_sha256,
+                "latency_ms": self.latency_ms, "usage": self.usage, "errors": list(self.errors)}
+
+
+def redact(text, secret):
+    return text.replace(secret, "***") if secret else text
+
+
+# ------------------------------------------------------------------ config
+
+
+def parse_env_file(path):
+    values = {}
+    for raw in Path(path).read_text(encoding="utf-8-sig").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, sep, value = line.partition("=")
+        if not sep or not name.strip():
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        values[name.strip()] = value
+    return values
+
+
+def load_config(environ, env_file):
+    """LlmConfig, or None when the base URL or the model is not set. LlmError for a malformed setting."""
+    file_values = parse_env_file(env_file) if env_file is not None and Path(env_file).is_file() else {}
+
+    def get(name):
+        return (environ[name] if name in environ else file_values.get(name, "")).strip()
+
+    base_url, model, key, extra_raw = get(BASE_VAR), get(MODEL_VAR), get(KEY_VAR), get(EXTRA_VAR)
+    if not base_url or not model:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(base_url)
+    except ValueError:
+        raise LlmError(f"{BASE_VAR} is not a valid URL") from None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise LlmError(f"{BASE_VAR} must be an http(s) URL with a host")
+    if "@" in parts.netloc:
+        raise LlmError(f"{BASE_VAR} must not embed credentials; use {KEY_VAR}")
+    if key and not BEARER_TOKEN.fullmatch(key):
+        raise LlmError(f"{KEY_VAR} contains characters not allowed in a bearer token")
+    extra = {}
+    if extra_raw:
+        try:
+            extra = json.loads(extra_raw)
+        except ValueError:
+            raise LlmError(f"{EXTRA_VAR} is not valid JSON") from None
+        if not isinstance(extra, dict):
+            raise LlmError(f"{EXTRA_VAR} must be a JSON object")
+        clash = sorted(set(extra) & set(OWNED_KEYS))
+        if clash:
+            raise LlmError(f"{EXTRA_VAR} must not set {', '.join(clash)}")
+    return LlmConfig(base_url, model, key, extra)
+
+
+# ------------------------------------------------------------------ transport
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401 - 3xx would forward the key
+        return None
+
+
+def http_json(cfg, path, payload, timeout):
+    """POST payload to base_url + path; the parsed JSON body. LlmError (key redacted) on any failure."""
+    headers = {"Accept": "application/json", "Content-Type": "application/json", "User-Agent": "hive-agent"}
+    if cfg.api_key:
+        headers["Authorization"] = f"Bearer {cfg.api_key}"
+    request = urllib.request.Request(cfg.base_url.rstrip("/") + path, data=json.dumps(payload).encode("utf-8"),
+                                     headers=headers, method="POST")
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout) as resp:
+            status, raw = resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        try:
+            raw = exc.read()
+        except (OSError, http.client.HTTPException):
+            raw = b""
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise LlmError(redact(f"POST {path}: {type(exc).__name__}: {reason}", cfg.api_key)) from None
+    text = raw.decode("utf-8", errors="replace")
+    if status != 200:
+        raise LlmError(redact(f"POST {path} returned HTTP {status}: {text[:200]}", cfg.api_key))
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise LlmError(redact(f"POST {path} returned a non-JSON body: {text[:200]}", cfg.api_key)) from None
+
+
+# ------------------------------------------------------------------ choose
+
+
+def _answer_model(ids):
+    return create_model("Answer", __config__=ConfigDict(extra="forbid"),
+                        option_id=(Literal[tuple(ids)], ...), rationale=(StrictStr, Field(min_length=1, max_length=400)))
+
+
+def _schema(ids):
+    return {"type": "object", "additionalProperties": False, "required": ["option_id", "rationale"],
+            "properties": {"option_id": {"type": "string", "enum": list(ids)},
+                           "rationale": {"type": "string", "maxLength": 400}}}
+
+
+def _content(reply):
+    choices = reply.get("choices") if isinstance(reply, dict) else None
+    message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) \
+        else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str):
+        raise ValueError("the reply has no choices[0].message.content string")
+    return content
+
+
+class LlmClient:
+    def __init__(self, config, *, transport=http_json, timeout_s=DEFAULT_TIMEOUT_S, log=None):
+        self.config = config
+        self._transport = transport
+        self._timeout = timeout_s
+        self._log = log or (lambda record: None)
+
+    @property
+    def configured(self):
+        return self.config is not None
+
+    def choose(self, options, context, *, fallback_id):
+        """The Choice among options (Option list, distinct ids). fallback_id: the option taken when the model gives
+        no valid answer."""
+        options = [o if isinstance(o, Option) else Option.model_validate(o) for o in options]
+        ids = [o.option_id for o in options]
+        if not ids or len(set(ids)) != len(ids):
+            raise ValueError(f"options must be distinct and non-empty, got {ids}")
+        if fallback_id not in ids:
+            raise ValueError(f"fallback {fallback_id!r} is not one of the options {ids}")
+        if self.config is None:
+            return self._fallback(fallback_id, 0, [f"LLM not configured ({BASE_VAR} / {MODEL_VAR} empty): "
+                                                   f"deterministic fallback"], None, None, None, None)
+        secret = self.config.api_key
+        answer_model = _answer_model(ids)
+        messages = [{"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": json.dumps({"context": context,
+                                                            "options": [o.model_dump() for o in options]},
+                                                           sort_keys=True, default=str)}]
+        prompt_sha = hashlib.sha256(json.dumps(messages, sort_keys=True).encode("utf-8")).hexdigest()
+        errors, model_id, usage, latency = [], None, None, None
+        for attempt in (1, 2):
+            body = {"model": self.config.model, "temperature": 0, "max_tokens": MAX_TOKENS, "stream": False,
+                    "messages": messages,
+                    "response_format": {"type": "json_schema",
+                                        "json_schema": {"name": "hive_agent_choice", "strict": True,
+                                                        "schema": _schema(ids)}},
+                    **self.config.extra_body}
+            started = time.perf_counter()
+            try:
+                reply = self._transport(self.config, "/chat/completions", body, self._timeout)
+            except LlmError as exc:
+                errors.append(redact(str(exc), secret))
+                self._record(attempt, prompt_sha, None, None, round((time.perf_counter() - started) * 1000, 1),
+                             None, errors[-1])
+                return self._fallback(fallback_id, attempt, errors, model_id, prompt_sha, latency, usage)
+            latency = round((time.perf_counter() - started) * 1000, 1)
+            model_id = reply.get("model") if isinstance(reply, dict) else None
+            usage = reply.get("usage") if isinstance(reply, dict) else None
+            content = None
+            try:
+                content = _content(reply)
+                parsed = answer_model.model_validate(json.loads(content))
+            except (ValueError, ValidationError) as exc:
+                text = redact(f"attempt {attempt}: invalid answer {str(content)[:200]!r}: "
+                              f"{' '.join(str(exc).split())[:300]}", secret)
+                errors.append(text)
+                self._record(attempt, prompt_sha, model_id, usage, latency, None, text)
+                messages = messages + [{"role": "assistant", "content": str(content)[:1000]},
+                                       {"role": "user", "content": f"Your reply was invalid: {text}. Reply again with "
+                                                                   f"one JSON object: option_id one of {ids}, and a "
+                                                                   f"rationale."}]
+                continue
+            self._record(attempt, prompt_sha, model_id, usage, latency, parsed.option_id, None)
+            return Choice(parsed.option_id, redact(parsed.rationale, secret), "llm", attempt, model_id, prompt_sha,
+                          latency, usage, tuple(errors))
+        return self._fallback(fallback_id, 2, errors, model_id, prompt_sha, latency, usage)
+
+    def _record(self, attempt, prompt_sha, model_id, usage, latency, option_id, error):
+        self._log({"kind": "llm_call", "prompt_version": PROMPT_VERSION, "attempt": attempt,
+                   "endpoint_model": self.config.model if self.config else None, "model": model_id,
+                   "prompt_sha256": prompt_sha, "latency_ms": latency, "usage": usage, "option_id": option_id,
+                   "error": error})
+
+    def _fallback(self, fallback_id, attempts, errors, model_id, prompt_sha, latency, usage):
+        return Choice(fallback_id, f"deterministic fallback ({errors[-1] if errors else 'no valid answer'})"[:400],
+                      "fallback", attempts, model_id, prompt_sha, latency, usage, tuple(errors))

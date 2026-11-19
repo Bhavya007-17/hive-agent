@@ -1,0 +1,263 @@
+"""The two sections of arena/arena.<profile>.yaml (hive.arena.v1) the agent may read: `perception` and `teach`.
+
+Everything else in an arena file (boundary, walls, obstacles, blocks, zone rectangles, start poses) is, on the
+laptop, the emulator's world truth: no agent code reads it. scripts/arena.py validates these two sections with
+this module, so the agent and the lint judge them the same way.
+
+perception  the thresholds of the skills on this profile, a policy of ours (scan_route votes and margin, the HSV
+            profiles of inspect_area, the freshness bound of check_fresh, the flat-frame floor of an image).
+teach       regions taught by `hive-agent teach` on this profile's sensors: routes.<route_id>.<robot_id> (a scan
+            region and its empty-corridor baseline) and areas.<area_id>.<robot_id> (an image polygon). An entry
+            names the profile it was taught on; another profile's entry is refused (teach data is never copied
+            between profiles). Laptop entries are `emulated` (taught on the emulator), desktop entries `observed`.
+"""
+import math
+import re
+from typing import Annotated, Literal, Optional, Union
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr, \
+    ValidationError, field_validator, model_validator
+
+from hive_agent.skills.vision import HsvProfile
+
+ID_RE = re.compile(r"[a-z][a-z0-9_]*")
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+TEACH_EVIDENCE = {"laptop": "emulated", "desktop": "observed"}
+
+
+class ArenaDataError(ValueError):
+    """A perception or teach section that does not validate."""
+
+
+def _finite(value):
+    value = float(value)
+    if not math.isfinite(value):
+        raise ValueError("must be a finite number")
+    return value
+
+
+Number = Annotated[Union[StrictInt, StrictFloat], AfterValidator(_finite)]
+PositiveNumber = Annotated[Number, Field(gt=0)]
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+def _id(value, what="id"):
+    if not isinstance(value, str) or not ID_RE.fullmatch(value):
+        raise ValueError(f"{what} {value!r} must match ^{ID_RE.pattern}$")
+    return value
+
+
+# ------------------------------------------------------------------ perception
+
+
+class Freshness(_Strict):
+    """check_fresh waits at most periods / the sensor's rate_hz (body) for one new message."""
+
+    periods: PositiveNumber
+
+
+class ScanRouteParams(_Strict):
+    scans: StrictInt = Field(ge=1)
+    blocked_votes: StrictInt = Field(ge=1)
+    min_points: StrictInt = Field(ge=1)
+    margin_m: PositiveNumber
+
+    @model_validator(mode="after")
+    def _votes(self):
+        if self.blocked_votes > self.scans:
+            raise ValueError(f"blocked_votes {self.blocked_votes} > scans {self.scans}")
+        return self
+
+
+class HsvProfileModel(_Strict):
+    hue: list[list[StrictInt]] = Field(min_length=1)
+    s_min: StrictInt
+    v_min: StrictInt
+
+    @model_validator(mode="after")
+    def _valid(self):
+        self.to_profile()
+        return self
+
+    def to_profile(self):
+        return HsvProfile(hue=tuple(tuple(b) for b in self.hue), s_min=self.s_min, v_min=self.v_min)
+
+
+class InspectAreaParams(_Strict):
+    hsv_profiles: dict[StrictStr, HsvProfileModel] = Field(min_length=1)
+    labels: dict[StrictStr, StrictStr] = Field(min_length=1)  # object label -> hsv profile name
+    morph_kernel_px: StrictInt = Field(ge=1)
+    min_blob_fraction: Annotated[Number, Field(gt=0, lt=1)]  # of the taught area polygon's pixel area
+
+    @model_validator(mode="after")
+    def _labels(self):
+        for name in self.hsv_profiles:
+            _id(name, "hsv profile")
+        for label, name in self.labels.items():
+            _id(label, "label")
+            if name not in self.hsv_profiles:
+                raise ValueError(f"label {label!r} names hsv profile {name!r}, which is not defined")
+        return self
+
+    def profile_for(self, label):
+        """The HsvProfile of an object label, None when this profile has no colour for it."""
+        name = self.labels.get(label)
+        return None if name is None else self.hsv_profiles[name].to_profile()
+
+
+class CaptureImageParams(_Strict):
+    min_pixel_std: Annotated[Number, Field(ge=0)]  # a frame whose grey levels vary less is unusable (blackout)
+
+
+class Perception(_Strict):
+    freshness: Freshness
+    scan_route: ScanRouteParams
+    inspect_area: InspectAreaParams
+    capture_image: CaptureImageParams
+
+
+# ------------------------------------------------------------------ teach
+
+
+class ScanGeometry(_Strict):
+    angle_min_rad: Number
+    angle_increment_rad: PositiveNumber
+    beams: StrictInt = Field(ge=1)
+
+
+class _Entry(_Strict):
+    profile: Literal["laptop", "desktop"]
+    evidence: Literal["emulated", "observed"]
+    taught_at: StrictStr = Field(min_length=1)
+    sensor: StrictStr
+    topic: StrictStr = Field(pattern=r"^/[A-Za-z0-9_/]+$")
+
+
+class RouteTeach(_Entry):
+    """A scan region (bearing range in the scan's own frame, counter-clockwise from the first to the second
+    bearing, wrapping through +-180 when the first is larger; distance range) and its baseline: per region beam
+    the median range of baseline_scans empty-route scans, None where the beam had no return."""
+
+    bearing_deg: tuple[Number, Number]
+    distance_m: tuple[Number, Number]
+    scan: ScanGeometry
+    beams: tuple[StrictInt, ...] = Field(min_length=1)
+    baseline_m: tuple[Optional[Number], ...]
+    baseline_scans: StrictInt = Field(ge=1)
+    record: StrictStr = Field(min_length=1)
+    record_sha256: StrictStr
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        if not all(-180 <= b <= 180 for b in self.bearing_deg):
+            raise ValueError(f"bearing_deg {self.bearing_deg} must lie in [-180, 180]")
+        lo, hi = self.distance_m
+        if not 0 <= lo < hi:
+            raise ValueError(f"distance_m {self.distance_m} must be [min, max] with 0 <= min < max")
+        if len(self.beams) != len(self.baseline_m):
+            raise ValueError(f"{len(self.beams)} beams but {len(self.baseline_m)} baseline values")
+        if len(set(self.beams)) != len(self.beams) or not all(0 <= b < self.scan.beams for b in self.beams):
+            raise ValueError(f"beams must be distinct indices in [0, {self.scan.beams})")
+        if any(v is not None and v <= 0 for v in self.baseline_m):
+            raise ValueError("a baseline range must be > 0 (None for no return)")
+        if not SHA256_RE.fullmatch(self.record_sha256):
+            raise ValueError("record_sha256 must be 64 lower-case hex digits")
+        return self
+
+
+class ImageRef(_Strict):
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
+    path: StrictStr = Field(min_length=1)
+    sha256: StrictStr
+
+    @field_validator("sha256")
+    @classmethod
+    def _sha(cls, value):
+        if not SHA256_RE.fullmatch(value):
+            raise ValueError("sha256 must be 64 lower-case hex digits")
+        return value
+
+
+class AreaTeach(_Entry):
+    """A polygon in image space (pixels, x right, y down) on the snapshot it was drawn on."""
+
+    image: ImageRef
+    polygon_px: tuple[tuple[Number, Number], ...] = Field(min_length=3)
+
+    @model_validator(mode="after")
+    def _inside(self):
+        for x, y in self.polygon_px:
+            if not (0 <= x <= self.image.width - 1 and 0 <= y <= self.image.height - 1):
+                raise ValueError(f"vertex ({x:g}, {y:g}) is outside the {self.image.width}x{self.image.height} image")
+        from hive_agent.skills.vision import polygon_area_px
+        if polygon_area_px(self.polygon_px) <= 0:
+            raise ValueError("the polygon has no area")
+        return self
+
+
+class Teach(_Strict):
+    routes: dict[StrictStr, dict[StrictStr, RouteTeach]] = Field(default_factory=dict)
+    areas: dict[StrictStr, dict[StrictStr, AreaTeach]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _ids(self):
+        for section in (self.routes, self.areas):
+            for sid, robots in section.items():
+                _id(sid)
+                for rid in robots:
+                    _id(rid, "robot id")
+        return self
+
+    def route(self, route_id, robot_id):
+        return self.routes.get(route_id, {}).get(robot_id)
+
+    def area(self, area_id, robot_id):
+        return self.areas.get(area_id, {}).get(robot_id)
+
+    def areas_of(self, robot_id):
+        """area id -> AreaTeach of every area taught for robot_id."""
+        return {aid: robots[robot_id] for aid, robots in self.areas.items() if robot_id in robots}
+
+
+# ------------------------------------------------------------------ parsing
+
+
+def _errors(exc):
+    return "; ".join(f"{'.'.join(str(p) for p in e['loc']) or '(root)'}: {e['msg']}" for e in exc.errors())
+
+
+def parse_perception(data):
+    """The Perception of a `perception` section. ArenaDataError when it does not validate."""
+    try:
+        return Perception.model_validate(data)
+    except ValidationError as exc:
+        raise ArenaDataError(f"perception: {_errors(exc)}") from None
+
+
+def parse_teach(data, profile):
+    """The Teach of a `teach` section (None = nothing taught) for profile. ArenaDataError when it does not validate
+    or holds an entry of another profile or with the wrong evidence class."""
+    if profile not in TEACH_EVIDENCE:
+        raise ValueError(f"profile must be laptop or desktop, got {profile!r}")
+    try:
+        teach = Teach.model_validate(data if data is not None else {})
+    except ValidationError as exc:
+        raise ArenaDataError(f"teach: {_errors(exc)}") from None
+    problems = []
+    for kind, section in (("routes", teach.routes), ("areas", teach.areas)):
+        for sid, robots in section.items():
+            for rid, entry in robots.items():
+                where = f"teach.{kind}.{sid}.{rid}"
+                if entry.profile != profile:
+                    problems.append(f"{where}: taught on profile {entry.profile}, this is the {profile} arena "
+                                    f"(teach data is never copied between profiles: re-teach)")
+                if entry.evidence != TEACH_EVIDENCE[profile]:
+                    problems.append(f"{where}: evidence {entry.evidence}, a {profile} entry must be "
+                                    f"{TEACH_EVIDENCE[profile]}")
+    if problems:
+        raise ArenaDataError("; ".join(problems))
+    return teach

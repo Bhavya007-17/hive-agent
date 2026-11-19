@@ -189,6 +189,76 @@ def test_load_arena_refuses_missing_file_and_duplicate_key(tmp_path):
         arena.load_arena(path)
 
 
+# ---------------------------------------------------------------- perception and teach (the agent's sections)
+
+PERCEPTION = {
+    "freshness": {"periods": 3},
+    "scan_route": {"scans": 5, "blocked_votes": 3, "min_points": 3, "margin_m": 0.10},
+    "inspect_area": {"hsv_profiles": {"red": {"hue": [[0, 6], [170, 179]], "s_min": 100, "v_min": 60}},
+                     "labels": {"red_block": "red"}, "morph_kernel_px": 3, "min_blob_fraction": 0.002},
+    "capture_image": {"min_pixel_std": 4.0},
+}
+
+
+def route_entry(profile="laptop", evidence="emulated"):
+    return {"profile": profile, "evidence": evidence, "taught_at": "2026-11-18T12:00:00+00:00", "sensor": "lidar",
+            "topic": "/scan", "bearing_deg": [-170.0, -100.0], "distance_m": [0.5, 2.0],
+            "scan": {"angle_min_rad": -3.14159, "angle_increment_rad": 0.0175, "beams": 360},
+            "beams": [10, 11], "baseline_m": [1.5, None], "baseline_scans": 5,
+            "record": "runs/teach/x.json", "record_sha256": "a" * 64}
+
+
+def area_entry(profile="laptop", evidence="emulated"):
+    return {"profile": profile, "evidence": evidence, "taught_at": "2026-11-18T12:00:00+00:00", "sensor": "camera",
+            "topic": "/camera/raw", "image": {"width": 640, "height": 480, "path": "runs/teach/x.png", "sha256": "b" * 64},
+            "polygon_px": [[10, 10], [300, 10], [300, 200]]}
+
+
+def with_teach(data, routes=None, areas=None, perception=PERCEPTION):
+    return {**copy.deepcopy(data), "perception": copy.deepcopy(perception),
+            "teach": {"routes": routes or {}, "areas": areas or {}}}
+
+
+ROBOTS = {"lidar_01", "camera_01", "gripper_01"}
+AGENT_REJECTED = [
+    pytest.param(with_teach(laptop_arena(), perception={**PERCEPTION, "scan_route": {"scans": 5}}), "laptop",
+                 "perception:", id="perception_incomplete"),
+    pytest.param(with_teach(laptop_arena(), routes={"pickup_corridor": {"lidar_01": route_entry("desktop", "observed")}}),
+                 "laptop", "never copied between profiles", id="teach_from_other_profile"),
+    pytest.param(with_teach(desktop_arena(), routes={"pickup_corridor": {"lidar_01": route_entry()}}), "desktop",
+                 "never copied between profiles", id="laptop_teach_in_desktop_file"),
+    pytest.param(with_teach(laptop_arena(), routes={"back_corridor": {"lidar_01": route_entry()}}), "laptop",
+                 "teach.routes.back_corridor: not a route id", id="teach_unknown_route"),
+    pytest.param(with_teach(laptop_arena(), areas={"kitchen": {"camera_01": area_entry()}}), "laptop",
+                 "teach.areas.kitchen: not a zone id", id="teach_unknown_area"),
+    pytest.param(with_teach(laptop_arena(), areas={"work_area": {"camera_09": area_entry()}}), "laptop",
+                 "teach.areas.work_area.camera_09: not a robot of fleet.laptop.yaml", id="teach_unknown_robot"),
+    pytest.param({**laptop_arena(), "teach": {"routes": {}, "areas": {}}}, "laptop",
+                 "teach needs a perception section", id="teach_without_perception"),
+]
+
+
+@pytest.mark.parametrize("data, profile, expect", AGENT_REJECTED)
+def test_agent_sections_rejected(data, profile, expect):
+    assert_rejected(arena.validate_arena(data, profile, robot_ids=ROBOTS), expect)
+
+
+def test_agent_sections_accepted():
+    good = with_teach(laptop_arena(), routes={"pickup_corridor": {"lidar_01": route_entry()}},
+                      areas={"work_area": {"camera_01": area_entry()}, "pickup_zone": {"camera_01": area_entry()}})
+    assert arena.validate_arena(good, "laptop", robot_ids=ROBOTS) == []
+    desktop = with_teach(desktop_arena(), areas={"work_area": {"camera_01": area_entry("desktop", "observed")}})
+    assert arena.validate_arena(desktop, "desktop", robot_ids=ROBOTS) == []
+
+
+def test_teach_robot_ids_need_the_fleet_file(tmp_path, capsys):
+    data = with_teach(laptop_arena(), areas={"work_area": {"camera_01": area_entry()}})
+    root = make_root(tmp_path, {"arena.laptop.yaml": data})
+    assert arena.main(["lint", "--root", str(root)], environ={"HIVE_FLEET": "laptop"}) == 1
+    out = capsys.readouterr().out
+    assert "cannot check the teach robot ids" in out, out
+
+
 # ---------------------------------------------------------------- CLI lint (temp roots)
 
 
@@ -250,8 +320,17 @@ def test_builders_are_valid_controls():
 
 def test_real_laptop_arena_is_contract_3_and_validates():
     data = arena.load_arena(REAL_LAPTOP_ARENA)
-    assert data == laptop_arena()
+    assert {k: v for k, v in data.items() if k not in arena.AGENT_KEYS} == laptop_arena()
     assert arena.validate_arena(data, "laptop") == []
+
+
+def test_real_laptop_arena_has_perception_and_only_laptop_teach():
+    data = arena.load_arena(REAL_LAPTOP_ARENA)
+    assert "perception" in data
+    for section in (data.get("teach") or {}).values():
+        for robots in section.values():
+            for entry in robots.values():
+                assert entry["profile"] == "laptop" and entry["evidence"] == "emulated"
 
 
 def test_real_laptop_arena_header_says_emulated_units_frame_and_hive_ids():

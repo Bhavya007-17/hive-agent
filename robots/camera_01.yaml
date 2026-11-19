@@ -78,8 +78,8 @@ actuators:
       wheel_start_mps: {value: null, evidence: {class: unknown}}
 primitives: [read, check_fresh, snapshot, timed_move, stop, wait]
 skills:
-  capture_image: {requires: [snapshot, camera.topic, camera.type]}
-  inspect_area: {requires: [snapshot, camera.topic, camera.type]}
+  capture_image: {requires: [check_fresh, snapshot, camera.topic, camera.type]}
+  inspect_area: {requires: [check_fresh, snapshot, camera.topic, camera.type]}
 localization: {method: none}
 frames:
   base: {value: null, evidence: {class: unknown}}

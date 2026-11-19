@@ -154,8 +154,22 @@ class _Usage(Exception):
 COMMANDS = {"index": _cmd_index, "facts": _cmd_facts, "ask": _cmd_ask}
 
 
+def _teach_argv(argv):
+    """The argv for `hive-agent teach` (hive_agent/teach/cli.py) when argv is a teach command, else None."""
+    if argv[:1] == ["teach"]:
+        return argv[1:]
+    if argv[:1] == ["--root"] and argv[2:3] == ["teach"]:
+        return argv[:2] + argv[3:]
+    return None
+
+
 def main(argv=None, environ=None):
     environ = os.environ if environ is None else environ
+    argv = sys.argv[1:] if argv is None else list(argv)
+    teach_argv = _teach_argv(argv)
+    if teach_argv is not None:
+        from hive_agent.teach import cli as teach_cli
+        return teach_cli.main(teach_argv, environ=environ)
     parser = _parser()
     try:
         args = parser.parse_args(argv)

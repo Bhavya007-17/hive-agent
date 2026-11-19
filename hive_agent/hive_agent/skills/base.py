@@ -1,0 +1,397 @@
+"""Skill base and the step-plan runner: task -> typed step plan -> execute -> verify -> report.
+
+A Skill is generic: its regions and thresholds come from arena/arena.<profile>.yaml (perception, teach) and the
+body, never from code. It declares what it needs and knows how to plan, run its local steps, verify and report:
+
+    requires         the sensor kind the skill reads (the body must have one with a known topic, type, rate)
+    params_problem   the envelope params are exactly the skill's (else the goal is rejected bad_params)
+    precheck         at acceptance, from the cached health only (no MCP): taught? sensor fresh? -> (code, message)
+    plan             the StepPlan (hive.step-plan.v1) of this attempt; the runner validates it against the body
+    local_step       the skill's local steps (classify, detect, store_image, report)
+    verify           pass | fail | unknown over the step outputs; success is only ever a passed verifier
+    outcome          the result / observations of a verified run (fake_world.py's exact keys)
+    commit_point     the step at which the report counts as made; failure codes; attempt budget (recoveries);
+                     elapsed bound (computed from the plan's own timeouts)
+
+run_skill drives one attempt: plan -> validate -> publish on /<robot>/agent/plan -> run every step (MCP calls
+recorded) -> verify -> outcome. Everything goes to runs/<run_id>/<attempt_id>.jsonl. A step that fails with
+SENSOR_STALE generates the options [reread_after_1s, report_failed]; the LLM client picks one (budget 1, the
+deterministic fallback is reread_after_1s); the runner carries the option out. Unknown never becomes success."""
+import asyncio
+import json
+import math
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from hive_agent.act.agenticros import COMMAND_EXPIRED, SERVICE_UNAVAILABLE, AgenticRosError
+from hive_agent.core.outcome import Outcome
+from hive_agent.llm import client as llm
+from hive_agent.teach import model as teach_model, store
+
+from . import step_plan as sp
+
+# Failure codes of the skills (CLAUDE.md lists them). fake_world's lowercase codes are kept where the meaning
+# matches (not_observable, bad_params, not_ready); these are added:
+SENSOR_STALE = "SENSOR_STALE"            # no new message within the freshness bound, or stale / unusable data
+AREA_NOT_TAUGHT = "AREA_NOT_TAUGHT"      # no teach.areas.<area>.<robot> on this profile
+ROUTE_NOT_TAUGHT = "ROUTE_NOT_TAUGHT"    # no teach.routes.<route>.<robot> on this profile
+MANUAL_OVERRIDE = "MANUAL_OVERRIDE"      # the cmd guard reports a foreign /cmd_vel publisher
+IMAGE_UNUSABLE = "IMAGE_UNUSABLE"        # a frame without contrast (blackout): never inspected as "nothing there"
+FAILURE_CODES = (SENSOR_STALE, AREA_NOT_TAUGHT, ROUTE_NOT_TAUGHT, MANUAL_OVERRIDE, COMMAND_EXPIRED,
+                 SERVICE_UNAVAILABLE, IMAGE_UNUSABLE, "not_observable")
+
+REREAD, REPORT_FAILED = "reread_after_1s", "report_failed"
+REREAD_WAIT_S = 1.0
+LOCAL_STEP_S = 2.0       # allowance for the local steps of one plan in the elapsed bound
+_SERVER_TIMEOUT = ("timeout waiting", "timed out waiting")
+
+
+class StepFailure(Exception):
+    def __init__(self, code, message, step=None):
+        super().__init__(f"{code}: {message}")
+        self.code, self.message, self.step = code, message, step
+
+
+@dataclass(frozen=True)
+class Verdict:
+    status: str  # pass | fail | unknown
+    code: object = None
+    message: str = ""
+
+
+# ------------------------------------------------------------------ environment
+
+
+@dataclass
+class SkillEnv:
+    """What every skill of one instance shares: the body, the profile, the repo root, the LLM configuration."""
+
+    robot_id: str
+    body: object
+    profile: str
+    root: Path
+    llm_config: object = None
+    llm_transport: object = None
+    runs_dir: object = None
+
+    def __post_init__(self):
+        self.root = Path(self.root)
+        self.runs_dir = Path(self.runs_dir) if self.runs_dir is not None else self.root / "runs"
+
+    def sensor(self, kind):
+        """(sensor id, topic, type, rate_hz or None) of the body's first `kind` sensor with known topic and type."""
+        for sensor in self.body.summary()["sensors"]:
+            if sensor["kind"] != kind:
+                continue
+            sid = sensor["id"]
+            facts = self.body.facts
+            topic, mtype, rate = facts.get(f"{sid}.topic"), facts.get(f"{sid}.type"), facts.get(f"{sid}.rate_hz")
+            if topic is not None and mtype is not None and topic.known and mtype.known:
+                return sid, topic.value, mtype.value, rate.value if rate is not None and rate.known else None
+        return None
+
+    def view(self):
+        return store.load_view(self.root, self.profile)
+
+    def knowledge_hits(self, query, k=3):
+        """Up to k read-only search hits of the robot's car-code index (A3), or a note why there are none."""
+        try:
+            from hive_agent.knowledge import search
+            hits = search.search(self.root, self.robot_id, query, k, self.profile)
+        except Exception as exc:  # noqa: BLE001 - no index (no repo) or a stale one: context without hits
+            return [{"note": f"no knowledge hits: {type(exc).__name__}: {str(exc)[:160]}"}]
+        return [{"path": h.get("path"), "lines": h.get("lines"), "score": round(float(h.get("score", 0)), 3),
+                 "text": str(h.get("text", ""))[:400]} for h in hits[:k]]
+
+
+class AttemptLog:
+    """runs/<run_id>/<attempt_id>.jsonl: one JSON object per line (plan, steps, MCP calls, LLM calls, outcome)."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def write(self, kind, **fields):
+        line = {"ts": round(time.time(), 3), "kind": kind, **fields}
+        with open(self.path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line, default=str) + "\n")
+
+    def llm(self, record):
+        self.write(record.pop("kind", "llm_call"), **record)
+
+
+class RecordingClient:
+    """The car client of one attempt: every MCP call is written to the attempt log (tool, args, ms, ok, error)."""
+
+    def __init__(self, client, log):
+        self._client, self._log = client, log
+
+    async def _call(self, tool, args, coro):
+        started = time.monotonic()
+        try:
+            value = await coro
+        except BaseException as exc:
+            self._log.write("mcp", tool=tool, args=args, ms=round((time.monotonic() - started) * 1000, 1), ok=False,
+                            error=f"{getattr(exc, 'code', type(exc).__name__)}: {str(exc)[:200]}")
+            raise
+        self._log.write("mcp", tool=tool, args=args, ms=round((time.monotonic() - started) * 1000, 1), ok=True,
+                        error=None)
+        return value
+
+    async def read(self, topic, mtype, timeout_ms):
+        if self._client is None:
+            raise AgenticRosError(SERVICE_UNAVAILABLE, "ros2_subscribe_once", "no AgenticROS server")
+        return await self._call("ros2_subscribe_once", {"topic": topic, "type": mtype, "timeout_ms": timeout_ms},
+                                self._client.read(topic, mtype, timeout_ms))
+
+    async def snapshot(self, timeout_ms):
+        if self._client is None:
+            raise AgenticRosError(SERVICE_UNAVAILABLE, "ros2_camera_snapshot", "no AgenticROS server")
+        return await self._call("ros2_camera_snapshot", {"timeout_ms": timeout_ms},
+                                self._client.snapshot(timeout_ms=timeout_ms))
+
+
+@dataclass
+class Run:
+    """One attempt in flight."""
+
+    env: SkillEnv
+    params: dict
+    attempt_id: str
+    run_id: str
+    view: object
+    log: AttemptLog
+    client: RecordingClient
+    outputs: dict = field(default_factory=dict)
+    data: dict = field(default_factory=dict)
+
+
+# ------------------------------------------------------------------ the skill base
+
+
+def fresh_timeout_ms(env, view, sensor):
+    """The freshness bound of a sensor: perception.freshness.periods / rate_hz, in ms. None when rate is unknown."""
+    rate = sensor[3]
+    if rate is None or not rate > 0:
+        return None
+    return int(math.ceil(view.perception.freshness.periods / rate * 1000))
+
+
+class Skill:
+    name = ""
+    requires = ()          # sensor kinds
+    attempt_budget = 1     # recoveries per attempt
+    commit_point = "report"
+    failure_codes = FAILURE_CODES
+
+    def params_problem(self, params):
+        raise NotImplementedError
+
+    def taught_problem(self, env, view, params):
+        """(code, message) when what the params name is not taught for this robot on this profile, else None."""
+        return None
+
+    def precheck(self, env, params, health):
+        """(code, message) to reject at acceptance, else None. Cached health only, never MCP."""
+        for kind in self.requires:
+            sensor = env.sensor(kind)
+            if sensor is None:
+                return "not_ready", f"{self.name} needs a {kind} sensor with a known topic and type"
+            if sensor[3] is None:
+                return "not_ready", f"{self.name} needs {sensor[0]}.rate_hz (unknown): no freshness bound"
+        try:
+            view = env.view()
+        except teach_model.ArenaDataError as exc:
+            return "not_ready", f"arena: {exc}"
+        problem = self.taught_problem(env, view, params)
+        if problem is not None:
+            return problem
+        for kind in self.requires:
+            sid = env.sensor(kind)[0]
+            if sid not in health.sensors_ok:
+                return SENSOR_STALE, f"{sid}: no fresh message in the cached health snapshot"
+        return None
+
+    def plan(self, run, planner, rationale):
+        raise NotImplementedError
+
+    async def local_step(self, run, step):
+        if step.primitive == "report":
+            return True
+        raise StepFailure("skill_error", f"{self.name} has no local step {step.primitive}", step.id)
+
+    def verify(self, run):
+        raise NotImplementedError
+
+    def outcome(self, run, verdict):
+        raise NotImplementedError
+
+    def recovery_options(self, failure):
+        """(options, fallback id) for a failure, None when it has no recovery."""
+        if failure.code != SENSOR_STALE:
+            return None
+        return ([llm.Option(option_id=REREAD, description="wait 1 s, then run the same step plan again from its "
+                                                          "check_fresh (read-only; nothing moves)"),
+                 llm.Option(option_id=REPORT_FAILED, description=f"stop now and report failed {SENSOR_STALE}")],
+                REREAD)
+
+    # helpers for subclasses
+    def sensor_steps(self, run, kind, consume):
+        """[check_fresh, *consume steps] of the `kind` sensor with the freshness bound as timeout."""
+        sensor = run.env.sensor(kind)
+        timeout = fresh_timeout_ms(run.env, run.view, sensor)
+        steps = [{"id": "fresh", "primitive": "check_fresh", "args": {"sensor": sensor[0], "timeout_ms": timeout}}]
+        for sid, primitive in consume:
+            steps.append({"id": sid, "primitive": primitive, "args": {"sensor": sensor[0], "timeout_ms": timeout}})
+        return steps
+
+    def make_plan(self, run, steps, planner, rationale):
+        return sp.StepPlan.model_validate({
+            "schema": sp.SCHEMA, "attempt_id": run.attempt_id, "robot_id": run.env.robot_id, "skill": self.name,
+            "body_digest": run.env.body.digest, "steps": steps, "commit_point": self.commit_point,
+            "planner": planner, "rationale": rationale})
+
+
+# ------------------------------------------------------------------ primitives
+
+
+def _sensor_of(env, sid):
+    facts = env.body.facts
+    return facts[f"{sid}.topic"].value, facts[f"{sid}.type"].value
+
+
+def _failure_of(exc, step):
+    if isinstance(exc, AgenticRosError):
+        text = (exc.message or "").lower()
+        if exc.code == COMMAND_EXPIRED and any(t in text for t in _SERVER_TIMEOUT):
+            return StepFailure(SENSOR_STALE, f"no message: {exc.message}", step.id)
+        return StepFailure(exc.code, exc.message, step.id)
+    return StepFailure("skill_error", f"{type(exc).__name__}: {exc}"[:300], step.id)
+
+
+async def run_primitive(run, step):
+    p, args = step.primitive, step.args
+    try:
+        if p in ("check_fresh", "read"):
+            topic, mtype = _sensor_of(run.env, args["sensor"])
+            result = await run.client.read(topic, mtype, args["timeout_ms"])
+            if p == "check_fresh":
+                return True  # a truncated answer still proves a fresh message
+            if result.truncated or result.message is None:
+                raise StepFailure(SENSOR_STALE, f"{topic}: the read came back truncated (no data)", step.id)
+            return result.message
+        if p == "snapshot":
+            snap = await run.client.snapshot(args["timeout_ms"])
+            if not snap.data:
+                raise StepFailure(SENSOR_STALE, "the snapshot holds no image data", step.id)
+            return snap
+        if p == "wait":
+            await asyncio.sleep(float(args["seconds"]))
+            return True
+    except StepFailure:
+        raise
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - mapped to a failure code
+        raise _failure_of(exc, step) from None
+    raise StepFailure("skill_error", f"primitive {p} is not run by this core's skills", step.id)
+
+
+# ------------------------------------------------------------------ the runner
+
+
+def _plan_seconds(plan):
+    return sum(s.args.get("timeout_ms", 0) for s in plan.steps) / 1000 + LOCAL_STEP_S
+
+
+def _failed(failure, extra=None):
+    return Outcome("failed", result=dict(extra or {}), error={"code": failure.code, "message": failure.message[:300]})
+
+
+async def run_skill(skill, env, ctx, params):
+    """One attempt of skill: the coroutine the instance runs (ctx: core.skills.SkillContext)."""
+    log = AttemptLog(env.runs_dir / (ctx.run_id or "no_run") / f"{ctx.attempt_id}.jsonl")
+    log.write("attempt", robot_id=env.robot_id, skill=skill.name, params=params, profile=env.profile,
+              body_digest=env.body.digest)
+    try:
+        view = env.view()
+    except teach_model.ArenaDataError as exc:
+        out = _failed(StepFailure("not_ready", f"arena: {exc}"))
+        log.write("outcome", status=out.status, error=out.error)
+        return out
+    run = Run(env, dict(params), ctx.attempt_id, ctx.run_id, view, log, RecordingClient(ctx.client, log))
+    budget = skill.attempt_budget
+    plan = skill.plan(run, "template", f"template plan of {skill.name}")
+    bound = (budget + 1) * _plan_seconds(plan) + budget * (REREAD_WAIT_S + llm.DEFAULT_TIMEOUT_S)
+    deadline = time.monotonic() + bound
+    log.write("bound", elapsed_bound_s=round(bound, 3))
+    recovery = None
+    while True:
+        problems = sp.plan_problems(plan, env.body)
+        log.write("plan", plan=plan.as_json(), problems=problems)
+        if problems:
+            out = _failed(StepFailure("bad_plan", "; ".join(problems)))
+            log.write("outcome", status=out.status, error=out.error)
+            return out
+        ctx.publish_plan(plan.as_json())
+        try:
+            await _run_steps(skill, run, plan, ctx, deadline)
+            break
+        except StepFailure as failure:
+            log.write("step_failed", step=failure.step, code=failure.code, message=failure.message)
+            options = skill.recovery_options(failure) if budget > 0 else None
+            if options is None:
+                out = _failed(failure, {"recovery": recovery} if recovery else None)
+                log.write("outcome", status=out.status, result=out.result, error=out.error)
+                return out
+            budget -= 1
+            choice = await _choose(env, ctx, log, skill, failure, *options)
+            recovery = {"failure": failure.code, "options": [o.option_id for o in options[0]],
+                        "chosen": choice.option_id, "source": choice.source}
+            if choice.option_id == REPORT_FAILED:
+                out = _failed(failure, {"recovery": recovery})
+                log.write("outcome", status=out.status, result=out.result, error=out.error)
+                return out
+            await asyncio.sleep(REREAD_WAIT_S)
+            planner = "llm" if choice.source == "llm" else "template"
+            why = (f"recovery after {failure.code}: {choice.option_id} chosen by "
+                   f"{'the LLM: ' + choice.rationale if planner == 'llm' else choice.rationale}")
+            plan = skill.plan(run, planner, why[:600])
+    verdict = skill.verify(run)
+    log.write("verify", status=verdict.status, code=verdict.code, message=verdict.message)
+    if verdict.status != "pass":
+        out = _failed(StepFailure(verdict.code or SENSOR_STALE, verdict.message or "verifier did not pass"),
+                      {"recovery": recovery} if recovery else None)
+    else:
+        out = skill.outcome(run, verdict)
+    log.write("outcome", status=out.status, result=out.result, error=out.error, observations=out.observations)
+    return out
+
+
+async def _run_steps(skill, run, plan, ctx, deadline):
+    run.outputs = {}
+    for k, step in enumerate(plan.steps, 1):
+        if time.monotonic() > deadline:
+            raise StepFailure(COMMAND_EXPIRED, f"the skill's elapsed bound ran out before step {step.id}", step.id)
+        if step.primitive in sp.LOCAL_STEPS:
+            value = await skill.local_step(run, step)
+        else:
+            value = await run_primitive(run, step)
+        run.outputs[step.id] = value
+        run.log.write("step", step=step.id, primitive=step.primitive, ok=True)
+        ctx.progress(k / (len(plan.steps) + 1))
+
+
+async def _choose(env, ctx, log, skill, failure, options, fallback):
+    context = {"self_model": env.body.summary(), "health": ctx.health(),
+               "failure": {"skill": skill.name, "step": failure.step, "code": failure.code, "message": failure.message},
+               "knowledge": env.knowledge_hits(f"{failure.code} {failure.message} {skill.name}")}
+    log.write("options", failure=failure.code, options=[o.model_dump() for o in options], fallback=fallback)
+    chooser = llm.LlmClient(env.llm_config, log=log.llm,
+                            **({"transport": env.llm_transport} if env.llm_transport else {}))
+    choice = await asyncio.to_thread(chooser.choose, options, context, fallback_id=fallback)
+    if choice.option_id not in {o.option_id for o in options}:  # the client already guarantees it; never trust it
+        choice = llm.Choice(fallback, "an option we did not generate was refused", "fallback", choice.attempts)
+    log.write("choice", **choice.as_dict())
+    return choice

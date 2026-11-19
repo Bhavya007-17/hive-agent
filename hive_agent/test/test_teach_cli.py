@@ -1,0 +1,170 @@
+"""`hive-agent teach route|area` with a fake car client, in a temp copy of robots/, the fleet files and the laptop
+arena. Refusals first: a robot without the sensor, an unknown id, a region too small, a moving baseline, a polygon
+outside the image, a missing answer; then the entries that are written."""
+import contextlib
+import io
+import json
+import math
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+
+from hive_agent.knowledge import cli as kcli
+from hive_agent.teach import cli, store
+
+REPO = Path(__file__).resolve().parents[2]
+LIDAR, CAMERA, GRIPPER = "lidar_01", "camera_01", "gripper_01"
+N = 360
+
+
+def scan_msg(k, closer=None, fill=1.5):
+    ranges = [fill] * N
+    for i, v in (closer or {}).items():
+        ranges[i] = v
+    return {"header": {"stamp": {"sec": 1000 + k, "nanosec": 0}, "frame_id": "laser"}, "angle_min": -math.pi,
+            "angle_max": math.pi, "angle_increment": 2 * math.pi / N, "range_min": 0.15, "range_max": 12.0,
+            "ranges": ranges, "intensities": [47.0] * N}
+
+
+def png(w=320, h=240, red_at=None):
+    img = np.full((h, w, 3), 120, dtype=np.uint8)
+    if red_at:
+        x, y = red_at
+        img[y:y + 12, x:x + 12] = (35, 30, 215)
+    ok, buf = cv2.imencode(".png", img)
+    return buf.tobytes()
+
+
+class FakeCar:
+    def __init__(self, scans=None, image=None):
+        self.scans = list(scans or [scan_msg(k) for k in range(20)])
+        self.image = image or png()
+        self.reads = []
+
+    def factory(self, *_args):
+        car = self
+
+        @contextlib.asynccontextmanager
+        async def session():
+            yield car
+        return session
+
+    async def read(self, topic, mtype, timeout_ms):
+        self.reads.append((topic, mtype, timeout_ms))
+        return SimpleNamespace(message=self.scans.pop(0), truncated=False)
+
+    async def snapshot(self, *, timeout_ms=10000):
+        return SimpleNamespace(data=self.image, width=320, height=240, mime_type="image/png", topic="/camera/raw")
+
+
+@pytest.fixture
+def root(tmp_path):
+    r = tmp_path / "repo"
+    shutil.copytree(REPO / "robots", r / "robots")
+    (r / "arena").mkdir()
+    text = (REPO / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8")
+    (r / "arena" / "arena.laptop.yaml").write_text(text.split("\n# ---- teach:")[0].rstrip("\n") + "\n",
+                                                    encoding="utf-8")
+    for name in ("fleet.laptop.yaml", "fleet.desktop.yaml"):
+        shutil.copy(REPO / name, r / name)
+    return r
+
+
+def run(root, argv, car):
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(["--root", str(root)] + argv, environ={"HIVE_FLEET": "laptop"}, car_factory=car.factory,
+                    out=out, err=err, interactive=False)
+    return code, out.getvalue(), err.getvalue()
+
+
+# ------------------------------------------------------------------ refusals
+
+
+@pytest.mark.parametrize("argv, expect", [
+    (["route", GRIPPER, "pickup_corridor", "--plot-only"], "no lidar sensor"),
+    (["route", LIDAR, "back_corridor", "--plot-only"], "not a route id"),
+    (["route", LIDAR, "pickup_corridor"], "give --bearing"),
+    (["route", LIDAR, "pickup_corridor", "--bearing", "10.2", "10.7", "--distance", "0.5", "2"], "beams"),
+    (["area", GRIPPER, "work_area", "--snapshot-only"], "no camera sensor"),
+    (["area", CAMERA, "kitchen", "--snapshot-only"], "not a zone id"),
+    (["area", CAMERA, "work_area"], "give --polygon"),
+    (["area", CAMERA, "work_area", "--polygon", "1,1 400,1 1,100"], "outside"),
+    (["area", CAMERA, "work_area", "--polygon", "1,1 2,x"], "polygon"),
+])
+def test_refused(root, argv, expect):
+    before = (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8")
+    code, out, err = run(root, argv, FakeCar())
+    assert code != 0, out
+    assert expect in err, err
+    assert (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8") == before
+
+
+def test_a_moving_baseline_is_refused(root):
+    scans = [scan_msg(0)] + [scan_msg(k, {200: 1.0, 201: 1.0, 202: 1.0, 203: 1.0} if k % 2 else None)
+                             for k in range(1, 8)]
+    code, _, err = run(root, ["route", LIDAR, "pickup_corridor", "--bearing", "15", "30", "--distance", "0.5", "2"],
+                       FakeCar(scans))
+    assert code == 1 and "baseline" in err, err
+
+
+def test_stale_baseline_scans_are_refused(root):
+    scans = [scan_msg(0)] + [scan_msg(3)] * 6
+    code, _, err = run(root, ["route", LIDAR, "pickup_corridor", "--bearing", "15", "30", "--distance", "0.5", "2"],
+                       FakeCar(scans))
+    assert code == 1 and "stale" in err, err
+
+
+# ------------------------------------------------------------------ writes
+
+
+def test_route_plot_only_writes_the_polar_png_and_nothing_else(root):
+    before = (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8")
+    code, out, _ = run(root, ["route", LIDAR, "pickup_corridor", "--plot-only"], FakeCar())
+    assert code == 0
+    pngs = list((root / "runs" / "teach" / "laptop" / LIDAR).glob("pickup_corridor_*.png"))
+    assert len(pngs) == 1 and cv2.imread(str(pngs[0])) is not None
+    assert "--bearing" in out
+    assert (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8") == before
+
+
+def test_route_is_taught_with_a_five_scan_baseline(root):
+    car = FakeCar()
+    code, out, err = run(root, ["route", LIDAR, "pickup_corridor", "--bearing", "15", "30", "--distance", "0.5",
+                                "2"], car)
+    assert code == 0, err
+    entry = store.load_view(root, "laptop").teach.route("pickup_corridor", LIDAR)
+    assert entry.profile == "laptop" and entry.evidence == "emulated" and entry.baseline_scans == 5
+    assert entry.beams == tuple(range(195, 211)) and all(b == pytest.approx(1.5) for b in entry.baseline_m)
+    assert len(car.reads) == 6 and car.reads[0][0] == "/scan"
+    record = json.loads((root / entry.record).read_text(encoding="utf-8"))
+    assert len(record["scans"]) == 5
+    assert "baseline self-check: clear" in out
+
+
+def test_area_snapshot_then_polygon_from_the_saved_snapshot(root):
+    code, out, _ = run(root, ["area", CAMERA, "work_area", "--snapshot-only"], FakeCar(image=png(red_at=(100, 100))))
+    assert code == 0
+    snap = [p for p in (root / "runs" / "teach" / "laptop" / CAMERA).glob("work_area_*.png")
+            if not p.name.endswith((".grid.png", ".polygon.png"))]
+    assert len(snap) == 1 and "--polygon" in out
+    grid = list((root / "runs" / "teach" / "laptop" / CAMERA).glob("work_area_*.grid.png"))
+    assert len(grid) == 1
+    car = FakeCar(image=b"not used")
+    code, out, err = run(root, ["area", CAMERA, "work_area", "--snapshot", str(snap[0]),
+                                "--polygon", "10,10 300,10 300,200 10,200"], car)
+    assert code == 0, err
+    entry = store.load_view(root, "laptop").teach.area("work_area", CAMERA)
+    assert entry.polygon_px[2] == (300.0, 200.0) and entry.image.width == 320
+    assert entry.image.path.startswith("runs/teach/laptop/")
+    assert "min blob" in out
+
+
+def test_knowledge_cli_hands_teach_over(root, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(cli, "main", lambda argv, environ=None: seen.setdefault("argv", argv) and 0)
+    assert kcli.main(["--root", str(root), "teach", "area", CAMERA, "work_area"], environ={}) == 0
+    assert seen["argv"] == ["--root", str(root), "area", CAMERA, "work_area"]

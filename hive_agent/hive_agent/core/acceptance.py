@@ -14,6 +14,8 @@ Rules, in this order (the first that applies decides):
     bad_params          the skill's params are refused
     manual_override     the cmd guard reports mode override
     not_ready           a required evidence is unknown
+    <skill precheck>    the skill's own: ROUTE_NOT_TAUGHT, AREA_NOT_TAUGHT, not_observable, SENSOR_STALE (its sensor
+                        failed in the cached snapshot), not_ready (no arena perception / sensor rate)
     not_ready           a cached health check fails (or the snapshot is stale)
 """
 from dataclasses import dataclass
@@ -87,6 +89,9 @@ def _skill_rejection(env, catalog, health):
     unknown = catalog.unknown_evidence(skill)
     if unknown:
         return Rejection("not_ready", f"{skill} needs evidence that is unknown: {', '.join(unknown)}")
+    pre = catalog.precheck(skill, env.params, health)
+    if pre is not None:
+        return Rejection(*pre)
     if health.problems:
         return Rejection("not_ready", "health: " + "; ".join(health.problems))
     return None

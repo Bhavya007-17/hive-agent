@@ -1,6 +1,7 @@
-"""Skills the core can run, the catalog acceptance judges, and the conformance skill.
+"""The skill context, the catalog acceptance judges, and the conformance skill.
 
-No real skill is implemented in this phase: a skill the body declares is reported as not implemented. The
+The real skills live in hive_agent/skills (registry.table: params check, coroutine, precheck); the instance serves
+those its body declares. A declared skill without an implementation is rejected unsupported_skill. The
 conformance skill conformance_hold exists only when the instance runs with --conformance; it is never part of
 a body, a catalog or the self-model's skill list, and it never sends anything to the car (nothing moves)."""
 import asyncio
@@ -27,9 +28,12 @@ class SkillContext:
     A skill calls mark_effect() BEFORE the first command that could change the world; an interruption or an error
     after that is reported as uncertain, never as a clean failure."""
 
-    def __init__(self, progress, client=None):
+    def __init__(self, progress, client=None, *, attempt_id="", run_id="", publish_plan=None, health=None):
         self._progress = progress
         self.client = client
+        self.attempt_id, self.run_id = attempt_id, run_id
+        self.publish_plan = publish_plan or (lambda plan: None)  # plan JSON -> /<robot_id>/agent/plan
+        self.health = health or (lambda: {})  # the cached health as JSON (never an MCP call)
         self.cancel_event = threading.Event()
         self._effect = False
 
@@ -47,10 +51,21 @@ class SkillContext:
 class Catalog:
     """The skills of one instance: the body's declared skills, plus conformance_hold when enabled."""
 
-    def __init__(self, body, *, conformance, implemented=None):
+    def __init__(self, body, *, conformance, implemented=None, prechecks=None):
         self._body = body
         self._conformance = bool(conformance)
         self._implemented = IMPLEMENTED if implemented is None else MappingProxyType(dict(implemented))
+        self._prechecks = MappingProxyType(dict(prechecks or {}))
+
+    def precheck(self, skill, params, health):
+        """(code, message) of the skill's own precheck (taught? sensor fresh?), else None. Cached health only."""
+        check = None if self._is_conformance(skill) else self._prechecks.get(skill)
+        if check is None:
+            return None
+        try:
+            return check(params, health)
+        except Exception as exc:  # noqa: BLE001 - a precheck that cannot judge is not a pass
+            return "not_ready", f"{skill} precheck failed: {type(exc).__name__}: {str(exc)[:200]}"
 
     def has(self, skill):
         return skill in self._body.skills or (self._conformance and skill == CONFORMANCE_SKILL)

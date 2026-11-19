@@ -93,9 +93,12 @@ class Instance:
         self.body = body
         self.profile = profile
         self.conformance = bool(conformance)
-        self._skills = dict(REGISTRY if skills is None else skills)  # name -> (params check, coroutine function)
+        # name -> (params check, coroutine function[, precheck (params, health) -> (code, message) | None])
+        self._skills = dict(REGISTRY if skills is None else skills)
         self.catalog = Catalog(body, conformance=self.conformance,
-                               implemented={name: check for name, (check, _) in self._skills.items()})
+                               implemented={name: entry[0] for name, entry in self._skills.items()},
+                               prechecks={name: entry[2] for name, entry in self._skills.items() if len(entry) > 2})
+        self._plan_pub = None
         self.state = RunState(location_id=body.parked_at)
         self._car_factory = car_factory
         self._context = context
@@ -137,6 +140,12 @@ class Instance:
         self._action = ActionServer(node, ExecuteSkill, f"/{self.robot_id}/execute_skill",
                                     execute_callback=self._execute, goal_callback=self._on_goal,
                                     cancel_callback=lambda _h: CancelResponse.ACCEPT, callback_group=group)
+        from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+        from std_msgs.msg import String
+        self._String = String
+        self._plan_pub = node.create_publisher(
+            String, f"/{self.robot_id}/agent/plan",
+            QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         node.create_service(Trigger, f"/{self.robot_id}/agent/describe", self._on_describe, callback_group=group)
         node.create_service(FleetControl, f"/{self.robot_id}/agent/control", self._on_control, callback_group=group)
         self._executor = MultiThreadedExecutor(num_threads=6, context=self._context)
@@ -215,6 +224,19 @@ class Instance:
     def health_view(self):
         return hl.evaluate(self._snapshot, time.monotonic(), shutting_down=self._exiting.is_set())
 
+    def _health_json(self):
+        view, snap = self.health_view(), self._snapshot
+        return {"problems": list(view.problems), "guard_mode": view.guard_mode,
+                "snapshot": None if snap is None else snap.as_dict(time.monotonic())}
+
+    def _publish_plan(self, plan):
+        """A step plan (JSON mapping) on /<robot_id>/agent/plan (std_msgs/String, transient local)."""
+        if self._plan_pub is None:
+            return
+        msg = self._String()
+        msg.data = json.dumps(plan, sort_keys=True)
+        self._plan_pub.publish(msg)
+
     async def _safety_stop(self):
         client = self._client
         if not self._guarded:
@@ -282,7 +304,8 @@ class Instance:
         deadline = started + env.timeout_s
         self._feedback(handle, "accepted", 0.0)
         progress = queue.SimpleQueue()
-        ctx = SkillContext(progress=progress.put, client=self._client)
+        ctx = SkillContext(progress=progress.put, client=self._client, attempt_id=env.attempt_id, run_id=env.run_id,
+                           publish_plan=self._publish_plan, health=self._health_json)
         future = asyncio.run_coroutine_threadsafe(self._skill_fn(env.skill)(ctx, dict(env.params)), self._loop)
         reason, outcome = None, None
         while outcome is None and reason is None:
@@ -484,6 +507,24 @@ def main(argv=None, environ=None):
     return _serve(args, root, profile, body, log_dir, environ)
 
 
+def skill_table(root, robot_id, profile, body, environ):
+    """The skills this instance serves (hive_agent.skills.registry), with the LLM configuration from the environment
+    or <root>/.env (a malformed one is reported and left out: every choice is then the deterministic fallback)."""
+    from hive_agent.llm import client as llm
+    from hive_agent.skills import base, registry
+
+    try:
+        config = llm.load_config(environ, Path(root) / ".env")
+    except llm.LlmError as exc:
+        print(f"instance {robot_id}: LLM configuration refused ({exc}); recoveries use the deterministic fallback",
+              file=sys.stderr)
+        config = None
+    print(f"instance {robot_id}: LLM {'configured: model ' + config.model if config else 'not configured'}",
+          flush=True)
+    env = base.SkillEnv(robot_id=robot_id, body=body, profile=profile, root=Path(root), llm_config=config)
+    return registry.table(env)
+
+
 def _serve(args, root, profile, body, log_dir, environ):
     import rclpy
     from rclpy.signals import SignalHandlerOptions
@@ -494,7 +535,7 @@ def _serve(args, root, profile, body, log_dir, environ):
     rclpy.init(args=None, signal_handler_options=SignalHandlerOptions.NO)
     factory = default_car_factory(root, args.robot, profile, body, log_dir, environ)
     inst = Instance(robot_id=args.robot, body=body, profile=profile, car_factory=factory,
-                    conformance=args.conformance, root=root)
+                    conformance=args.conformance, root=root, skills=skill_table(root, args.robot, profile, body, environ))
     try:
         inst.start()
         while not stop.wait(0.2) and inst.spinning():

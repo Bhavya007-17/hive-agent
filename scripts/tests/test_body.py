@@ -1201,11 +1201,13 @@ SPEC_BODY = {
     },
 }
 
-# The phase text (A2): what each body offers and its skills' requirements.
+# The phase text (A2): what each body offers and its skills' requirements. A4: the camera skills run check_fresh
+# first. rate_hz (the freshness bound) is not a requirement: on the desktop only the emulated overlay knows it, and
+# a desktop body needing an emulated value does not load; the skill precheck rejects not_ready while it is unknown.
 SPEC_GROUPS = {
     "camera_01": (["camera"], ["drive"], ["read", "check_fresh", "snapshot", "timed_move", "stop", "wait"],
-                  {"capture_image": ["snapshot", "camera.topic", "camera.type"],
-                   "inspect_area": ["snapshot", "camera.topic", "camera.type"]}),
+                  {"capture_image": ["check_fresh", "snapshot", "camera.topic", "camera.type"],
+                   "inspect_area": ["check_fresh", "snapshot", "camera.topic", "camera.type"]}),
     "lidar_01": (["lidar"], ["drive"], ["read", "check_fresh", "timed_move", "stop", "wait"],
                  {"scan_route": ["read", "check_fresh", "lidar.topic", "lidar.type"]}),
     "gripper_01": ([], ["drive", "gripper"], ["read", "check_fresh", "timed_move", "stop", "gripper_set", "wait"],
