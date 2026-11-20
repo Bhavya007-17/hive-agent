@@ -3,7 +3,8 @@
 
     exec_e2e.py --command "check the corridor" [--planner baseline] [--exec URL] [--out FILE]
                 [scene, laptop only: --emu-reset --add-obstacle JSON --remove-obstacle ID --place-block JSON
-                 --remove-block ID] [--fault NAME --fault-car ID] [--clear-faults-after] [--timeout S]
+                 --remove-block ID] [--fault NAME --fault-car ID --fault-duration S] [--clear-faults-after]
+                [--timeout S]
 
 Steps: GET /api/exec/health; POST /api/exec/reset (one mission per run; the agents adopt the new run id); the
 scene through the emulator control channel (laptop only: emulator truth is set up here, never shown to an agent);
@@ -138,7 +139,8 @@ def run(args, root, out):
         say(f"proposal rev {rev['revision']} {rev['proposal_hash']}: {rev['proposal']['summary']} "
             f"tasks {[(t['task_id'], t['robot_id'], t['skill']) for t in rev['tasks']]}")
         if args.fault:
-            emu(["fault", args.fault] + (["--car", args.fault_car] if args.fault_car else []), root)
+            emu(["fault", args.fault] + (["--car", args.fault_car] if args.fault_car else [])
+                + ["--duration", f"{args.fault_duration:g}"], root)
             timing["fault_active"] = time.time()
             say(f"fault: {args.fault} on {args.fault_car or 'every car'} (emulator control channel)")
         http("POST", f"{base}/revisions/{rev['revision']}/approve", {"proposal_hash": rev["proposal_hash"]})
@@ -187,6 +189,8 @@ def _parser():
     p.add_argument("--remove-block", action="append", default=[], metavar="ID")
     p.add_argument("--fault", help="laptop: an emulator fault started right before the approval")
     p.add_argument("--fault-car", help="the car the fault covers")
+    p.add_argument("--fault-duration", type=float, default=60.0, metavar="S",
+                   help="simulated seconds the fault lasts (the emulator needs one; --clear-faults-after ends it)")
     p.add_argument("--clear-faults-after", action="store_true")
     return p
 

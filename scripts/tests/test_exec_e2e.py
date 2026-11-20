@@ -89,7 +89,7 @@ def test_the_fault_starts_right_before_the_approval(fake):
     ex, ops, tmp = fake
     exec_e2e.main(["--command", "check the corridor", "--out", str(tmp / "e.json"), "--root", str(tmp),
                    "--fault", "scan_stale", "--fault-car", ROBOT, "--clear-faults-after"], out=io.StringIO())
-    assert ops == [["fault", "scan_stale", "--car", ROBOT], ["clear-faults"]]
+    assert ops == [["fault", "scan_stale", "--car", ROBOT, "--duration", "60"], ["clear-faults"]]
     doc = json.loads((tmp / "e.json").read_text(encoding="utf-8"))
     assert 0 <= doc["timing"]["approved"] - doc["timing"]["fault_active"] < 5
 
