@@ -49,8 +49,11 @@ and, on desktop only, `ROS_STATIC_PEERS`. It refuses a robot that is still a pla
 | `hive_agent/hive_agent/body/` | `schema.py` (strict pydantic `hive.body.v1`, closed primitives and their AgenticROS bindings), `loader.py` (`load_body` -> `LoadedBody`: profile overlay, desktop refusal of emulated needs, `.digest` = the body_digest every result reports). |
 | `hive_agent/hive_agent/core/` | The instance (`instance.py`, `ros2 run hive_agent instance --robot <id> [--root <repo>] [--conformance]`, from the repo or with `--root`): acceptance (pure), run state, outcomes, cached health, skills (only `conformance_hold`). |
 | `hive_agent/hive_agent/hive_side/fleet_supervisor.py` | `/hive/fleet_control` over the instances' `/<id>/agent/control`. |
+| `hive_agent/hive_agent/skills/` | The task interpreter (A4). `step_plan.py` (`hive.step-plan.v1` + validator), `base.py` (Skill base, `run_skill`: plan -> validate -> publish `/<id>/agent/plan` -> steps -> verify -> report, `runs/<run_id>/<attempt_id>.jsonl`, SENSOR_STALE recovery), `scan_route.py`, `camera.py` (capture_image, inspect_area), `scan_classify.py`, `vision.py` (HSV blobs), `reading.py` (`read_newer`: an AgenticROS read returns the topic's latest message, so a read step waits for a newer header stamp), `registry.py` (the skills a body serves). |
+| `hive_agent/hive_agent/teach/` | `model.py` (the arena's `perception` and `teach` sections, the only arena parts an agent reads), `store.py` (read them; rewrite only the `teach:` block), `cli.py` (`hive-agent teach route|area`), `plot.py`. |
+| `hive_agent/hive_agent/llm/client.py` | `choose(options, context)`: OpenAI-compatible, JSON schema, one repair, deterministic fallback. Config `HIVE_AGENT_LLM_*` from the environment or `.env`. |
 | `robots/` | One `hive.body.v1` YAML per robot (identity, morphology, body, sensors, actuators, primitives, skills, localization, frames, safety, places, agenticros); every physical value `{value, evidence: {class, source, ...}}`. `<id>.measured.yaml` and `<id>.emulated.yaml` overlays keyed by flat fact keys. |
-| `arena/` | `arena.<profile>.yaml`. The laptop arena exists only inside the emulator. |
+| `arena/` | `arena.<profile>.yaml`. The laptop arena exists only inside the emulator. Agents read only its `perception` (skill thresholds) and `teach` (regions taught by `hive-agent teach` on that profile; never copied between profiles) sections; the rest is emulator world truth. |
 | `knowledge/` | `cache/<robot_id>/<repo>/` holds read-only clones of the car repos at the fleet pins (`fetch.py`; gitignored, never built: `COLCON_IGNORE`). `index/<robot_id>.json` is the knowledge index (gitignored, `scripts/hive-agent index`). `expected/lid-bot-ws.yaml` is the extractor's test. `emulated/<id>.json` and `observed/<id>.json` are interface manifests; an emulated one is never filed under `observed/`. |
 | `hive_agent/hive_agent/knowledge/` | Car-code knowledge: `extract*.py` (parse only: ast / expat / regex) -> facts with provenance (`facts.py`), `chunks.py`, `index.py` (build / load, refuses a stale index), `search.py` (BM25), `cli.py` (`hive-agent index / facts / ask`). |
 | `fleet.<profile>.yaml` | Robot ids, IPs, domain ids, rosbridge ports, and each robot's `repos` pins (same on both files). Both files must agree on ids/domains/ports/repos. Read them only through `scripts/fleet.py` (`robot_env`) or `fleet_env.sh`: a placeholder's numbers look real. |
@@ -95,6 +98,21 @@ Scripts:
 | `hive-agent` | `index <id>\|--all`, `facts <id> [--grep RE]`, `ask <id> "<question>"`: the knowledge CLI from any directory (`.venv` python). |
 | `body_lint.py` | Every body value against its evidence (extracted code facts, observed / measured / emulated files), every body topic against facts or the manifest, then the gap report (`--gaps-only`). |
 | `a3_checks.py`, `a3_selfcheck.sh` | The A3 laptop gate (items a-d): judges (expected facts, ask answers), the self-check. No ROS needed. |
+| `exec_e2e.py` | One Executive mission end to end over HTTP (reset, mission with planner baseline, approve, poll, export), labelled EMULATED/REAL + BASELINE; laptop scene and faults through the emulator control channel. |
+| `a4_checks.py`, `a4_mutants.sh`, `a4_selfcheck.sh` | The A4 laptop gate: judges of the exports (route, image, inspect, stale recovery), the step plans from `/<id>/agent/plan`, the scan recorder; the mutation falsification of the unit tests; the self-check. |
+
+Failure codes of the skills (`hive_agent/hive_agent/skills/base.py`). fake_world's lowercase codes are kept where
+the meaning matches (`not_observable`: a label without a colour profile; `bad_params`, `not_ready`, the acceptance
+codes). Added:
+
+| Code | Meaning |
+|---|---|
+| `SENSOR_STALE` | no new message within the freshness bound (`perception.freshness.periods / rate_hz`), a truncated or repeated (same stamp) message, or a scan without returns in the taught region. Never reported as clear or absent. |
+| `AREA_NOT_TAUGHT` / `ROUTE_NOT_TAUGHT` | no `teach.areas.<area>.<robot>` / `teach.routes.<route>.<robot>` on this profile (or taught on another sensor topic) |
+| `MANUAL_OVERRIDE` | the cmd guard reports a foreign `/cmd_vel` publisher (acceptance rejects such goals `manual_override`, A2's code) |
+| `COMMAND_EXPIRED` | timeout_s or the skill's elapsed bound ran out before any effect; a server that did not answer |
+| `SERVICE_UNAVAILABLE` | the car's AgenticROS server is down or refused the call; the instance is exiting |
+| `IMAGE_UNUSABLE` | a frame without contrast (grey-level std below `perception.capture_image.min_pixel_std`, e.g. a blackout): never reported as an image or as "nothing there" |
 
 Tests: `.venv/bin/python -m pytest` from the repo root (source ROS first if a test needs rclpy).
 
