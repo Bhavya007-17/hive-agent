@@ -321,7 +321,7 @@ def test_builders_are_valid_controls():
 def test_real_laptop_arena_is_contract_3_and_validates():
     data = arena.load_arena(REAL_LAPTOP_ARENA)
     assert {k: v for k, v in data.items() if k not in arena.AGENT_KEYS} == laptop_arena()
-    assert arena.validate_arena(data, "laptop") == []
+    assert arena.validate_arena(data, "laptop", arena.fleet_robot_ids(REPO, "laptop")) == []
 
 
 def test_real_laptop_arena_has_perception_and_only_laptop_teach():

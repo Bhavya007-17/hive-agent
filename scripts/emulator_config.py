@@ -47,7 +47,7 @@ def _arena(root):
         data = arena.load_arena(root / "arena" / "arena.laptop.yaml")
     except arena.ArenaError as exc:
         return None, [f"arena/arena.laptop.yaml: {exc}"]
-    problems = arena.validate_arena(data, PROFILE)
+    problems = arena.validate_arena(data, PROFILE, arena.fleet_robot_ids(root, PROFILE))
     return (None if problems else data), [f"arena/arena.laptop.yaml: {p}" for p in problems]
 
 
