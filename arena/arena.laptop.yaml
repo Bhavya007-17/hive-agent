@@ -53,3 +53,57 @@ perception:
     morph_kernel_px: 3
     min_blob_fraction: 0.002
   capture_image: {min_pixel_std: 4.0}
+# ---- teach: written by `hive-agent teach` (hive_agent/hive_agent/teach/cli.py); do not edit by hand.
+teach:
+  areas:
+    pickup_zone:
+      camera_01:
+        evidence: emulated
+        image: {height: 480, path: runs/teach/laptop/camera_01/pickup_zone_20261119T174243Z.png, sha256: 7d48335ce8ab5beb88ce5816e2dae56e6a2ed0dce8e780bd4e95f84b77831d38,
+          width: 640}
+        polygon_px:
+        - [531.0, 192.0]
+        - [443.0, 171.0]
+        - [245.0, 171.0]
+        - [193.0, 192.0]
+        profile: laptop
+        sensor: camera
+        taught_at: '2026-11-19T17:47:13+00:00'
+        topic: /camera/raw
+    work_area:
+      camera_01:
+        evidence: emulated
+        image: {height: 480, path: runs/teach/laptop/camera_01/work_area_20261119T174241Z.png, sha256: 05f26272e7767316709963f1f4e2fcfc3529a14511d81a624209f1f42b8f037a,
+          width: 640}
+        polygon_px:
+        - [0.0, 252.0]
+        - [639.0, 252.0]
+        - [639.0, 176.0]
+        - [578.0, 169.0]
+        - [225.0, 169.0]
+        - [0.0, 239.0]
+        profile: laptop
+        sensor: camera
+        taught_at: '2026-11-19T17:47:12+00:00'
+        topic: /camera/raw
+  routes:
+    pickup_corridor:
+      lidar_01:
+        baseline_m: [1.5505, 1.5612, 1.5885, 1.5774, 1.5799, 1.5887, 1.6204, 1.6221, 1.6205, 1.655, 1.6336, 1.6892, 1.6692,
+          1.7065, 1.7195, 1.7381, 1.7692, 1.7705, 1.8078, 1.7894, 1.8466, 1.854, 1.8883, null, 1.9432, 1.9691, 1.9989, 2.0452,
+          2.0807, 2.0964, 2.1348, 2.1731, 2.2181, 2.2612, 2.3131, 2.3787, 2.4191, 2.4711, 2.5159, 2.5833, 2.6679, 2.7272,
+          2.7657, 2.8504, 2.9768, 3.0561, 3.1106, 3.227, 3.3627, 3.5065, 3.6499, 3.735, 3.7413, 3.7093, null]
+        baseline_scans: 5
+        beams: [285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306,
+          307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329,
+          330, 331, 332, 333, 334, 335, 336, 337, 338, 339]
+        bearing_deg: [105.0, 160.0]
+        distance_m: [0.5, 3.0]
+        evidence: emulated
+        profile: laptop
+        record: runs/teach/laptop/lidar_01/pickup_corridor_20261119T211014Z.record.json
+        record_sha256: 5de6b3737ec08173ed703008c322e6bdaada91f4189a353bd038ee875679c8a2
+        scan: {angle_increment_rad: 0.017501909285783768, angle_min_rad: -3.1415927410125732, beams: 360}
+        sensor: lidar
+        taught_at: '2026-11-19T21:10:16+00:00'
+        topic: /scan
