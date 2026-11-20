@@ -64,7 +64,10 @@ class FakeCar:
         if self.fail_reads:
             self.fail_reads -= 1
             raise self.error
-        msg = self.reads.pop(0) if topic == "/scan" else {"data": "x"}
+        if topic != "/scan":
+            msg = {"data": "x"}
+        else:  # the last message stays the latest, like a topic that stopped publishing
+            msg = self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]
         return SimpleNamespace(message=msg, truncated=topic != "/scan")
 
     async def snapshot(self, *, timeout_ms=10000):
@@ -183,10 +186,29 @@ def test_scan_route_blocked(root):
     assert out.observations[0]["kind"] == "route_blocked"
 
 
+def test_scan_route_reads_past_a_repeated_latest_message(root):
+    # AgenticROS returns the topic's latest message: reads within one period repeat it. Each read step must wait
+    # for a newer stamp, so a healthy lidar is never called stale.
+    reads = [scan_msg(k // 3) for k in range(60)]
+    out, plans, log = run(env_of(root, LIDAR), "scan_route", {"route_id": "pickup_corridor"}, FakeCar(reads))
+    assert out.status == "succeeded" and out.result["status"] == "clear" and len(plans) == 1
+    classify = next(line for line in log if line["kind"] == "classify")
+    assert [line["kind"] for line in log].count("mcp") > 6, classify
+
+
+def test_scan_route_blind_in_the_region_is_stale_never_clear(root):
+    # new messages, but no return in the taught region (a covered or failing lidar): the classifier says unknown
+    reads = [scan_msg(k, {i: None for i in BEAMS}) for k in range(40)]
+    out, plans, log = run(env_of(root, LIDAR), "scan_route", {"route_id": "pickup_corridor"}, FakeCar(reads))
+    assert out.status == "failed" and out.error["code"] == "SENSOR_STALE"
+    assert "no data" in out.error["message"] and out.observations == []
+
+
 def test_scan_route_repeated_stamps_are_stale_never_clear(root):
     out, plans, log = run(env_of(root, LIDAR), "scan_route", {"route_id": "pickup_corridor"},
                           FakeCar([scan_msg(0)] * 40))
     assert out.status == "failed" and out.error["code"] == "SENSOR_STALE"
+    assert "no message newer than stamp" in out.error["message"]
     assert out.observations == [] and len(plans) == 2  # template, then the fallback reread
 
 

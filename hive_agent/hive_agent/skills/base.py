@@ -29,7 +29,7 @@ from hive_agent.core.outcome import Outcome
 from hive_agent.llm import client as llm
 from hive_agent.teach import model as teach_model, store
 
-from . import step_plan as sp
+from . import reading, step_plan as sp
 
 # Failure codes of the skills (CLAUDE.md lists them). fake_world's lowercase codes are kept where the meaning
 # matches (not_observable, bad_params, not_ready); these are added:
@@ -275,7 +275,16 @@ async def run_primitive(run, step):
     try:
         if p in ("check_fresh", "read"):
             topic, mtype = _sensor_of(run.env, args["sensor"])
-            result = await run.client.read(topic, mtype, args["timeout_ms"])
+            # a read is a NEW message (AgenticROS returns the latest one): newer than any this attempt has seen
+            seen = run.data.setdefault("last_stamp", {})
+            try:
+                result = await reading.read_newer(run.client, topic, mtype, args["timeout_ms"],
+                                                  after=seen.get(topic) if p == "read" else None)
+            except reading.NoNewMessage as exc:
+                raise StepFailure(SENSOR_STALE, str(exc), step.id) from None
+            stamp = None if result.truncated else reading.stamp_of(result.message)
+            if stamp is not None and (topic not in seen or stamp > seen[topic]):
+                seen[topic] = stamp
             if p == "check_fresh":
                 return True  # a truncated answer still proves a fresh message
             if result.truncated or result.message is None:

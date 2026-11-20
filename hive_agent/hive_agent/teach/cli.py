@@ -30,7 +30,7 @@ import numpy as np
 
 from hive_agent.body import BodyLoadError, load_body
 from hive_agent.body.strict_yaml import StrictYamlError, load_yaml_strict
-from hive_agent.skills import scan_classify as sc
+from hive_agent.skills import reading, scan_classify as sc
 from hive_agent.skills.vision import polygon_area_px
 
 from . import model, plot, store
@@ -193,7 +193,13 @@ async def _route(ctx):
         beams = sc.region_beams(geometry, bearing)
         if len(beams) < params.min_points:
             raise TeachError(f"the region holds {len(beams)} beams, fewer than min_points {params.min_points}")
-        scans = [(await client.read(topic, mtype, a.timeout_ms)).message for _ in range(params.scans)]
+        scans = []
+        for _ in range(params.scans):  # each a NEW message: AgenticROS returns the latest one
+            after = reading.stamp_of(scans[-1] if scans else first)
+            try:
+                scans.append((await reading.read_newer(client, topic, mtype, a.timeout_ms, after=after)).message)
+            except reading.NoNewMessage as exc:
+                raise TeachError(f"baseline scans are stale ({exc}): is the scan publishing?") from None
     entry, record = _baseline_entry(ctx, sid, topic, geometry, beams, bearing, distance, scans, params)
     record_path = ctx.dir / f"{a.route_id}_{ctx.stamp}.record.json"
     record_path.write_text(json.dumps(record), encoding="utf-8")

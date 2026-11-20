@@ -223,11 +223,19 @@ def record_scans(robot_id, route_id, name, out, n):
     log_dir = ROOT / "runs" / "scratch" / "a4"
     log_dir.mkdir(parents=True, exist_ok=True)
 
-    async def grab():
+    from hive_agent.skills import reading
+
+    async def grab():  # n NEW messages: AgenticROS returns the latest one
         async with default_car_factory(ROOT, robot_id, profile, body, log_dir, os.environ)() as client:
-            return [(await client.read(entry.topic, "sensor_msgs/msg/LaserScan", 2000)).message for _ in range(n)]
+            got = []
+            for _ in range(n):
+                after = reading.stamp_of(got[-1]) if got else None
+                got.append((await reading.read_newer(client, entry.topic, "sensor_msgs/msg/LaserScan", 2000,
+                                                     after=after)).message)
+            return got
     scans = asyncio.run(grab())
     path = Path(out)
+    path.parent.mkdir(parents=True, exist_ok=True)
     doc = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     doc.update({"note": f"EMULATED scans recorded from the {profile} emulator by scripts/a4_checks.py record-scans; "
                         f"not hardware", "profile": profile,

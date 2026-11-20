@@ -55,7 +55,8 @@ class FakeCar:
 
     async def read(self, topic, mtype, timeout_ms):
         self.reads.append((topic, mtype, timeout_ms))
-        return SimpleNamespace(message=self.scans.pop(0), truncated=False)
+        # the last scan stays the latest message, like a topic that stopped publishing
+        return SimpleNamespace(message=self.scans.pop(0) if len(self.scans) > 1 else self.scans[0], truncated=False)
 
     async def snapshot(self, *, timeout_ms=10000):
         return SimpleNamespace(data=self.image, width=320, height=240, mime_type="image/png", topic="/camera/raw")
@@ -113,9 +114,21 @@ def test_a_moving_baseline_is_refused(root):
 
 def test_stale_baseline_scans_are_refused(root):
     scans = [scan_msg(0)] + [scan_msg(3)] * 6
+    code, _, err = run(root, ["route", LIDAR, "pickup_corridor", "--bearing", "15", "30", "--distance", "0.5", "2",
+                              "--timeout-ms", "300"], FakeCar(scans))
+    assert code == 1 and "stale" in err and "no message newer than stamp (1003, 0)" in err, err
+
+
+def test_the_baseline_reads_past_a_repeated_latest_message(root):
+    # AgenticROS returns the latest message: reads within one period repeat it (seen on the emulated lidar)
+    scans = [scan_msg(k // 2) for k in range(20)]
+    car = FakeCar(scans)
     code, _, err = run(root, ["route", LIDAR, "pickup_corridor", "--bearing", "15", "30", "--distance", "0.5", "2"],
-                       FakeCar(scans))
-    assert code == 1 and "stale" in err, err
+                       car)
+    assert code == 0, err
+    record = json.loads((root / store.load_view(root, "laptop").teach.route("pickup_corridor", LIDAR).record)
+                        .read_text(encoding="utf-8"))
+    assert [m["header"]["stamp"]["sec"] for m in record["scans"]] == [1001, 1002, 1003, 1004, 1005]
 
 
 # ------------------------------------------------------------------ writes
