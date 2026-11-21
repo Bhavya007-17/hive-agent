@@ -2,7 +2,7 @@
 
     {"key": str, "value": str | int | float | bool | list[str] | None, "class": "declared" | "inferred" | "unresolved",
      "source": {"repo", "commit" (40 hex), "path" (repo-relative posix), "line_start", "line_end",
-                "method": "ast" | "xml" | "regex"},
+                "method": "ast" | "xml" | "regex" | "yaml"},
      "note": str}            # required for inferred and unresolved, optional for declared
 
 value is null exactly when the class is unresolved: a value the extractor cannot resolve statically is never guessed.
@@ -13,7 +13,7 @@ import math
 import re
 
 CLASSES = ("declared", "inferred", "unresolved")
-METHODS = ("ast", "xml", "regex")
+METHODS = ("ast", "xml", "regex", "yaml")
 FACT_KEYS = ("key", "value", "class", "source", "note")
 SOURCE_KEYS = ("repo", "commit", "path", "line_start", "line_end", "method")
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}")

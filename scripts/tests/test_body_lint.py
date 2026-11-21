@@ -536,6 +536,18 @@ def test_malformed_index_fact_is_refused(tree, capsys):
     assert_one_fail(code, out, ROVER, "malformed")
 
 
+def test_index_fact_method_yaml_is_accepted_and_an_unknown_method_refused(tree, capsys):
+    def with_method(method):
+        return [{**f, "source": {**f["source"], "method": method}} if f["key"] == "serial.motor_commands.port" else f
+                for f in rover_facts()]
+    tree.write_index(ROVER, with_method("toml"))
+    code, out = run(tree, capsys=capsys)
+    assert_one_fail(code, out, ROVER, "malformed", "method")
+    tree.write_index(ROVER, with_method("yaml"))
+    code, out = run(tree, capsys=capsys)
+    assert code == 0 and not [line for line in out if "malformed" in line], out
+
+
 def test_index_value_null_on_a_declared_fact_is_refused(tree, capsys):
     facts = [{**f, "value": None} if f["key"] == "serial.motor_commands.port" else f for f in rover_facts()]
     tree.write_index(ROVER, facts)

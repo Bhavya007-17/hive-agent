@@ -1,12 +1,13 @@
 """The knowledge index of one robot: knowledge/index/<robot_id>.json (gitignored), built from the read-only cache.
 
     {"schema": "hive.knowledge-index.v1", "robot_id", "built_at": ISO-8601 Z,
-     "repos": [{"name", "url", "commit", "role": car|dependency, "note"?}],   # the fleet file's pins, copied
+     "repos": [{"name", "url", "commit", "role": car|dependency, "path"?, "note"?}],  # the fleet file's pins, copied
      "facts": [fact, ...], "chunks": [chunk, ...], "gaps": [str, ...]}
 
 build_index refuses a checkout that is missing (run knowledge/fetch.py), dirty, or whose HEAD is not the fleet pin.
-load_index refuses a missing, malformed or STALE index: a stale index is one whose repos (names and commits) differ
-from the robot's `repos` in fleet.<profile>.yaml. Nothing here runs code from a car repo; git is only asked for
+load_index refuses a missing, malformed or STALE index: a stale index is one whose repos (names, commits and paths)
+differ from the robot's `repos` in fleet.<profile>.yaml. A repo's optional `path` (a repo-relative directory) limits
+the robot's code to that subtree of the checkout: only it is extracted and chunked, paths stay repo-relative. Nothing here runs code from a car repo; git is only asked for
 rev-parse HEAD and status.
 """
 import copy
@@ -27,7 +28,7 @@ from .facts import fact_problems
 SCHEMA = "hive.knowledge-index.v1"
 PROFILES = ("laptop", "desktop")
 ROLES = ("car", "dependency")
-REPO_KEYS = ("name", "url", "commit", "role", "note")
+REPO_KEYS = ("name", "url", "commit", "role", "path", "note")
 CHUNK_KEYS = frozenset(("repo", "path", "line_start", "line_end", "kind", "symbol", "text"))
 DOC_KEYS = ("schema", "robot_id", "built_at", "repos", "facts", "chunks", "gaps")
 _ROBOT_ID_RE = re.compile(r"[a-z][a-z0-9_]*")
@@ -88,7 +89,15 @@ def repo_problems(entry, where):
         problems.append(f"{where}: role must be car or dependency, got {entry.get('role')!r}")
     if "note" in entry and not (isinstance(entry["note"], str) and entry["note"].strip()):
         problems.append(f"{where}: note must be a non-empty string")
+    if "path" in entry and not _is_subdir(entry["path"]):
+        problems.append(f"{where}: path must be a repo-relative posix directory without empty, '.' or '..' parts, "
+                        f"got {entry['path']!r}")
     return problems
+
+
+def _is_subdir(path):
+    return (isinstance(path, str) and "\\" not in path and not path.startswith("/")
+            and all(part not in ("", ".", "..") for part in path.split("/")))
 
 
 def _repos_problems(repos, where):
@@ -161,6 +170,8 @@ def checkout_problem(root, robot_id, repo):
                 "run knowledge/fetch.py --refresh")
     if dirty:
         return f"repo {repo['name']}: checkout {path} has local changes: run knowledge/fetch.py --refresh"
+    if "path" in repo and not (path / repo["path"]).is_dir():
+        return f"repo {repo['name']}: path {repo['path']} is not a directory of the checkout at {repo['commit']}"
     return None
 
 
@@ -181,9 +192,9 @@ def build_index(root, robot_id, profile):
     facts, chunks, gaps = [], [], []
     for repo in repos:
         path = cache_path(root, robot_id, repo["name"])
-        found, repo_gaps = extract_repo(path, repo["name"], repo["commit"])
+        found, repo_gaps = extract_repo(path, repo["name"], repo["commit"], repo.get("path"))
         facts += found
-        chunks += chunk_repo(path, repo["name"])
+        chunks += chunk_repo(path, repo["name"], repo.get("path"))
         gaps += [f"{repo['name']}: {g}" for g in repo_gaps]
     return {**doc, "facts": facts, "chunks": chunks, "gaps": gaps}
 
@@ -260,6 +271,8 @@ def stale_problems(doc, pinned, profile):
     """Differences between the indexed repos and the fleet file's pins (empty: fresh)."""
     indexed = {r["name"]: r["commit"] for r in doc["repos"]}
     wanted = {r["name"]: r["commit"] for r in pinned}
+    paths = {r["name"]: r.get("path") for r in doc["repos"]}
+    wanted_paths = {r["name"]: r.get("path") for r in pinned}
     out = []
     for name in sorted(set(indexed) | set(wanted)):
         if name not in wanted:
@@ -268,6 +281,9 @@ def stale_problems(doc, pinned, profile):
             out.append(f"repo {name} pinned at {wanted[name]} in fleet.{profile}.yaml is not in the index")
         elif indexed[name] != wanted[name]:
             out.append(f"repo {name} indexed at {indexed[name]}, fleet.{profile}.yaml pins {wanted[name]}")
+        elif paths[name] != wanted_paths[name]:
+            out.append(f"repo {name} indexed with path {paths[name]!r}, fleet.{profile}.yaml has path "
+                       f"{wanted_paths[name]!r}")
     return out
 
 

@@ -47,7 +47,7 @@ ROBOT_OPTIONAL_KEYS = ("placeholder", "camera_topic", "camera_type", "repos")
 ROBOT_ID_PATTERN = r"[a-z][a-z0-9_]*"
 _ROBOT_ID_RE = re.compile(ROBOT_ID_PATTERN)
 REPO_REQUIRED_KEYS = ("name", "url", "commit", "role")
-REPO_OPTIONAL_KEYS = ("note",)
+REPO_OPTIONAL_KEYS = ("path", "note")
 REPO_ROLES = ("car", "dependency")
 REPO_NAME_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._-]*"
 _REPO_NAME_RE = re.compile(REPO_NAME_PATTERN)
@@ -159,7 +159,15 @@ def _repo_problems(where, index, repo):
         problems.append(f"{at}: role must be one of {', '.join(REPO_ROLES)}, got {role!r}")
     if "note" in repo and not (isinstance(repo["note"], str) and repo["note"].strip()):
         problems.append(f"{at}: note must be a non-empty string, got {repo['note']!r}")
+    if "path" in repo and not _is_repo_subdir(repo["path"]):
+        problems.append(f"{at}: path must be a repo-relative posix directory (the robot's code is that subtree) "
+                        f"without empty, '.' or '..' parts, got {repo['path']!r}")
     return problems
+
+
+def _is_repo_subdir(path):
+    return (isinstance(path, str) and "\\" not in path and not path.startswith("/")
+            and all(part not in ("", ".", "..") for part in path.split("/")))
 
 
 def _repos_problems(where, repos):

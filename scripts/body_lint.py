@@ -64,7 +64,7 @@ from hive_agent.body import BodyLoadError, load_body as load_agent_body, loader 
 INDEX_SCHEMA = "hive.knowledge-index.v1"
 MANIFEST_SCHEMA = "hive.interface.v1"
 FACT_CLASSES = ("declared", "inferred", "unresolved")
-FACT_METHODS = ("ast", "xml", "regex")
+FACT_METHODS = ("ast", "xml", "regex", "yaml")
 
 TOPIC_KEYS = ("drive.cmd_topic", "drive.debug_topics", "lidar.topic", "camera.topic", "gripper.topic")
 SERVICE_KEYS = ("lidar.services",)

@@ -10,9 +10,10 @@ import textwrap
 import pytest
 
 from hive_agent.knowledge import (
-    extract, extract_cmake, extract_cppnode, extract_ino, extract_launch, extract_package, extract_pynode,
-    extract_setup,
+    extract, extract_cmake, extract_cppnode, extract_gzbridge, extract_ino, extract_launch, extract_package,
+    extract_pynode, extract_setup, extract_xmldesc,
 )
+from hive_agent.knowledge.errors import ExtractError
 from hive_agent.knowledge.facts import fact_problems
 
 
@@ -563,3 +564,174 @@ def test_extract_repo_binds_sources_dedupes_keys_and_reports_unparsed_files(tmp_
     assert all(f["source"]["repo"] == "demo" and f["source"]["commit"] == "b" * 40 for f in facts)
     assert [g for g in gaps if "pkg/broken.launch.py" in g and "not parsed" in g]
     assert [(f["key"], p) for f in facts for p in fact_problems(f)] == []
+
+
+# ================================================================ SDF / URDF / xacro (xml, line-tracking)
+
+SDF = src("""
+    <?xml version="1.0"?>
+    <!-- header: lidar scan -> /not_a_fact at update_rate 99 -->
+    <sdf version="1.9">
+      <model name="bot">
+        <link name="base_link">
+          <pose>0 0 0.10 0 0 0</pose>
+          <sensor name="lidar" type="gpu_lidar">
+            <!-- <update_rate>50</update_rate> -->
+            <update_rate>12</update_rate>
+            <topic>/scan</topic>
+            <always_on>true</always_on>
+            <lidar><scan><horizontal>
+              <samples>360</samples>
+              <min_angle>-3.14159</min_angle>
+            </horizontal></scan></lidar>
+          </sensor>
+        </link>
+        <plugin filename="gz-sim-diff-drive-system" name="gz::sim::systems::DiffDrive">
+          <wheel_separation>0.36</wheel_separation>
+          <child_frame_id>base_footprint</child_frame_id>
+        </plugin>
+      </model>
+    </sdf>
+""")
+
+XACRO = src("""
+    <?xml version="1.0"?>
+    <robot name="bot" xmlns:xacro="http://www.ros.org/wiki/xacro">
+      <xacro:property name="wheel_y" value="0.18"/>
+      <link name="base_footprint"/>
+      <!-- <joint name="old_joint" type="fixed"/> -->
+      <joint name="lidar_joint" type="fixed">
+        <parent link="base_link"/>
+        <child link="lidar_link"/>
+        <origin xyz="0 0 0.10" rpy="0 0 ${pi}"/>
+      </joint>
+    </robot>
+""")
+
+
+@pytest.fixture
+def sdf_facts():
+    facts = extract_xmldesc.extract_robot_description(SDF, "models/bot/model.sdf")
+    assert_contract(facts)
+    return by_key(facts)
+
+
+def test_sdf_comments_are_not_facts(sdf_facts):
+    values = [f["value"] for f in sdf_facts.values()]
+    assert 50 not in values and 99 not in values and "/not_a_fact" not in values
+    assert not [k for k in sdf_facts if "not_a_fact" in k]
+
+
+def test_sdf_malformed_or_unknown_root_raises_for_a_gap():
+    with pytest.raises(ExtractError, match="XML does not parse"):
+        extract_xmldesc.extract_robot_description(SDF.replace("</model>", ""), "m.sdf")
+    with pytest.raises(ExtractError, match="root element <package>"):
+        extract_xmldesc.extract_robot_description(PACKAGE_XML, "m.sdf")
+
+
+def test_sdf_leaves_and_attributes_are_typed_declared_facts_with_their_lines(sdf_facts):
+    base = "sdf.model.bot.link.base_link"
+    expect = {
+        f"{base}.sensor.lidar.update_rate": (12, [9, 9]),
+        f"{base}.sensor.lidar@type": ("gpu_lidar", [7, 7]),
+        f"{base}.sensor.lidar.topic": ("/scan", [10, 10]),
+        f"{base}.sensor.lidar.always_on": (True, [11, 11]),
+        f"{base}.sensor.lidar.lidar.scan.horizontal.samples": (360, [13, 13]),
+        f"{base}.sensor.lidar.lidar.scan.horizontal.min_angle": (-3.14159, [14, 14]),
+        f"{base}.pose": ("0 0 0.10 0 0 0", [6, 6]),
+        "sdf.model.bot.plugin.gz::sim::systems::DiffDrive.wheel_separation": (0.36, [19, 19]),
+        "sdf.model.bot.plugin.gz::sim::systems::DiffDrive.child_frame_id": ("base_footprint", [20, 20]),
+        "sdf.model.bot.plugin.gz::sim::systems::DiffDrive@filename": ("gz-sim-diff-drive-system", [18, 18]),
+    }
+    for key, (value, where) in expect.items():
+        fact = sdf_facts[key]
+        assert (fact["value"], lines(fact), fact["class"], fact["source"]["method"]) == (value, where, "declared",
+                                                                                         "xml"), key
+    assert isinstance(sdf_facts[f"{base}.sensor.lidar.update_rate"]["value"], int)
+
+
+def test_xacro_expression_is_unresolved_and_comments_are_not_facts():
+    facts = extract_xmldesc.extract_robot_description(XACRO, "urdf/bot.urdf.xacro")
+    assert_contract(facts)
+    keys = by_key(facts)
+    assert not [k for k in keys if "old_joint" in k]
+    assert_unresolved(keys["urdf.robot.bot.joint.lidar_joint.origin@rpy"], "${pi}")
+    assert keys["urdf.robot.bot.joint.lidar_joint.origin@xyz"]["value"] == "0 0 0.10"
+    assert keys["urdf.robot.bot.joint.lidar_joint@type"]["value"] == "fixed"
+    assert keys["urdf.robot.bot.joint.lidar_joint.parent@link"]["value"] == "base_link"
+    assert lines(keys["urdf.robot.bot.joint.lidar_joint.child@link"]) == [8, 8]
+    assert keys["urdf.robot.bot.xacro:property.wheel_y@value"]["value"] == 0.18
+    assert not [k for k in keys if "xmlns" in k]
+
+
+# ================================================================ ros_gz_bridge config (yaml, line-tracking)
+
+BRIDGE = src("""
+    # - ros_topic_name: "/commented"
+    - ros_topic_name: "/cmd_vel"
+      gz_topic_name: "/model/bot/cmd_vel"
+      ros_type_name: "geometry_msgs/msg/Twist"
+      gz_type_name: "gz.msgs.Twist"
+      direction: ROS_TO_GZ
+
+    - topic_name: "/clock"
+      ros_type_name: "rosgraph_msgs/msg/Clock"
+      gz_type_name: "gz.msgs.Clock"
+      direction: GZ_TO_ROS
+      lazy: true
+""")
+
+
+def test_bridge_commented_entry_is_not_a_fact_and_lines_are_tracked():
+    facts = extract_gzbridge.extract_bridge_yaml(BRIDGE, "config/amr_bridge.yaml")
+    assert_contract(facts)
+    keys = by_key(facts)
+    assert not [k for k in keys if "commented" in k]
+    cmd = "gzbridge.amr_bridge./cmd_vel"
+    assert (keys[f"{cmd}.topic"]["value"], lines(keys[f"{cmd}.topic"])) == ("/cmd_vel", [2, 2])
+    assert (keys[f"{cmd}.ros_type_name"]["value"], lines(keys[f"{cmd}.ros_type_name"])) == (
+        "geometry_msgs/msg/Twist", [4, 4])
+    assert keys[f"{cmd}.direction"]["value"] == "ROS_TO_GZ"
+    assert {f["source"]["method"] for f in facts} == {"yaml"} and {f["class"] for f in facts} == {"declared"}
+    clock = "gzbridge.amr_bridge./clock"
+    assert keys[f"{clock}.topic"]["value"] == "/clock" and keys[f"{clock}.lazy"]["value"] is True
+    assert lines(keys[f"{clock}.lazy"]) == [12, 12]
+
+
+def test_bridge_yaml_that_is_not_a_bridge_gives_nothing_and_a_broken_one_raises():
+    assert extract_gzbridge.extract_bridge_yaml("controller_server:\n  ros__parameters: {rate: 20}\n", "p.yaml") == []
+    with pytest.raises(ExtractError, match="YAML does not parse"):
+        extract_gzbridge.extract_bridge_yaml('- ros_topic_name: "/a\n  gz_topic_name: [\n', "b.yaml")
+    with pytest.raises(ExtractError, match="list of mappings"):
+        extract_gzbridge.extract_bridge_yaml("ros_topic_name: /a\n", "b.yaml")
+    with pytest.raises(ExtractError, match="line 2.*no ros_topic_name or topic_name"):
+        extract_gzbridge.extract_bridge_yaml("- ros_topic_name: /a\n- gz_topic_name: /b\n", "b.yaml")
+
+
+def test_extract_repo_dispatches_sdf_xacro_and_bridge_files_and_indexes_them_as_text(tmp_path):
+    for rel, text in {"pkg/models/bot/model.sdf": SDF, "pkg/urdf/bot.urdf.xacro": XACRO,
+                      "pkg/config/amr_bridge.yaml": BRIDGE,
+                      "pkg/config/nav2.yaml": "controller_server:\n  ros__parameters: {rate: 20}\n",
+                      "other/package.xml": PACKAGE_XML}.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    assert extract.is_text_file("pkg/models/bot/model.sdf") and extract.is_text_file("pkg/urdf/bot.urdf.xacro")
+    assert extract.is_text_file("a/b.urdf")
+    facts, gaps = extract.extract_repo(tmp_path, "demo", "b" * 40)
+    paths = {f["source"]["path"] for f in facts}
+    assert paths == {"pkg/models/bot/model.sdf", "pkg/urdf/bot.urdf.xacro", "pkg/config/amr_bridge.yaml",
+                     "other/package.xml"}
+    assert gaps == []
+    assert [(f["key"], p) for f in facts for p in fact_problems(f)] == []
+
+
+def test_extract_repo_subdir_walks_only_that_subtree_with_repo_relative_paths(tmp_path):
+    for rel in ("ros2_ws/src/sim/package.xml", "other/package.xml"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(PACKAGE_XML)
+    assert extract.repo_files(tmp_path, "ros2_ws/src/sim") == ["ros2_ws/src/sim/package.xml"]
+    facts, gaps = extract.extract_repo(tmp_path, "demo", "b" * 40, subdir="ros2_ws/src/sim")
+    assert {f["source"]["path"] for f in facts} == {"ros2_ws/src/sim/package.xml"} and gaps == []
+    for bad in ("../x", "/abs", "a//b", "a/./b", "missing/dir", ""):
+        with pytest.raises(ExtractError, match="subdir"):
+            extract.repo_files(tmp_path, bad)

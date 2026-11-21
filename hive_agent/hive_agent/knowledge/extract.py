@@ -8,13 +8,18 @@ Dispatch (parsing only, nothing in the repo is imported, built or run):
     other *.py                          extract_pynode.extract_python_nodes    (ast; files without a Node give nothing)
     a folder holding a .ino             extract_ino.extract_sketch over its .ino/.cpp/.c/.h/.hpp files (regex)
     other C/C++ sources                 extract_cppnode.extract_cpp_nodes       (regex; only files including rclcpp/)
+    *.sdf, *.world, *.urdf, *.xacro     extract_xmldesc.extract_robot_description (xml; <sdf> / <robot> roots)
+    *.yaml / *.yml naming ros_topic_name or gz_topic_name
+                                        extract_gzbridge.extract_bridge_yaml   (yaml; ros_gz_bridge configs)
 A file an extractor cannot parse gives no facts and one gap line "<path>: not parsed (<reason>)". Facts come back
 bound to (repo, commit) with keys unique within the repo (later duplicates get "@<line_start>").
+`subdir` (a fleet repo's `path`) limits the walk to that subtree; paths stay relative to the checkout root.
 """
 from pathlib import Path, PurePosixPath
 
 from . import (
-    extract_cmake, extract_cppnode, extract_ino, extract_launch, extract_package, extract_pynode, extract_setup,
+    extract_cmake, extract_cppnode, extract_gzbridge, extract_ino, extract_launch, extract_package, extract_pynode,
+    extract_setup, extract_xmldesc,
 )
 from .errors import ExtractError
 from .facts import bind, unique_keys
@@ -24,16 +29,31 @@ __all__ = ["ExtractError", "extract_repo", "repo_files", "read_text"]
 
 SKIP_DIRS = {".git", "build", "install", "log", "__pycache__", "node_modules"}
 CPP_SUFFIXES = (".cpp", ".cc", ".cxx", ".c", ".hpp", ".hh", ".hxx", ".h")
-TEXT_SUFFIXES = (".py", ".xml", ".txt", ".cmake", ".md", ".rst", ".yaml", ".yml", ".json", ".cfg", ".ini", ".toml",
-                 ".launch", ".sh", ".rules", ".rviz", ".srv", ".msg", ".action", ".ino") + CPP_SUFFIXES
+DESCRIPTION_SUFFIXES = (".sdf", ".world", ".urdf", ".xacro")
+YAML_SUFFIXES = (".yaml", ".yml")
+TEXT_SUFFIXES = (".py", ".xml", ".txt", ".cmake", ".md", ".rst", ".json", ".cfg", ".ini", ".toml",
+                 ".launch", ".sh", ".rules", ".rviz", ".srv", ".msg", ".action", ".ino") + YAML_SUFFIXES     + DESCRIPTION_SUFFIXES + CPP_SUFFIXES
 TEXT_NAMES = ("CMakeLists.txt", "Makefile", "LICENSE", ".gitignore", "COLCON_IGNORE")
 
 
-def repo_files(root):
-    """Repo-relative posix paths of the files under root, sorted, without VCS / build directories."""
+def subdir_path(root, subdir):
+    """root / subdir for a repo-relative posix directory; ExtractError when it is malformed or not a directory."""
+    parts = subdir.split("/") if isinstance(subdir, str) else None
+    if not parts or any(p in ("", ".", "..") for p in parts) or "\\" in subdir:
+        raise ExtractError(f"subdir must be a repo-relative posix path without empty, '.' or '..' parts, "
+                           f"got {subdir!r}")
+    path = Path(root).joinpath(*parts)
+    if not path.is_dir() or path.is_symlink():
+        raise ExtractError(f"subdir {subdir!r} is not a directory of the checkout")
+    return path
+
+
+def repo_files(root, subdir=None):
+    """Repo-relative posix paths of the files under root (or only under root/subdir), sorted, without VCS / build
+    directories."""
     root = Path(root)
     out = []
-    for path in sorted(root.rglob("*")):
+    for path in sorted((root if subdir is None else subdir_path(root, subdir)).rglob("*")):
         rel = path.relative_to(root)
         if any(part in SKIP_DIRS for part in rel.parts[:-1]) or rel.parts[0] in SKIP_DIRS:
             continue
@@ -79,6 +99,10 @@ def _file_facts(text, rel):
         return _python_facts(text, rel)
     if name.endswith(CPP_SUFFIXES):
         return extract_cppnode.extract_cpp_nodes(text, rel)
+    if name.endswith(DESCRIPTION_SUFFIXES):
+        return extract_xmldesc.extract_robot_description(text, rel)
+    if name.endswith(YAML_SUFFIXES):
+        return extract_gzbridge.extract_bridge_yaml(text, rel)
     return []
 
 
@@ -86,9 +110,9 @@ def _sketch_folders(files):
     return sorted({PurePosixPath(rel).parent.as_posix() for rel in files if rel.endswith(".ino")})
 
 
-def extract_repo(root, repo, commit):
-    """(facts, gaps) of the checkout at `root`, facts bound to repo / commit."""
-    files = repo_files(root)
+def extract_repo(root, repo, commit, subdir=None):
+    """(facts, gaps) of the checkout at `root` (only its `subdir` subtree when given), facts bound to repo / commit."""
+    files = repo_files(root, subdir)
     sketches = _sketch_folders(files)
     in_sketch = {rel for rel in files if PurePosixPath(rel).parent.as_posix() in sketches
                  and rel.endswith(extract_ino.SKETCH_SUFFIXES)}

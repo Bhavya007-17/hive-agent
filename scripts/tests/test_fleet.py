@@ -988,6 +988,12 @@ REPOS_REJECTED = [
     pytest.param(lambda: with_repo_change(laptop_fleet(), drop=("role",)), "missing key 'role'", id="repo_no_role"),
     pytest.param(lambda: with_repo_change(laptop_fleet(), branch="main"), "unknown key 'branch'",
                  id="repo_unknown_key"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), path="../outside"), "path must be", id="repo_path_dotdot"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), path="/abs/dir"), "path must be", id="repo_path_absolute"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), path="a//b"), "path must be", id="repo_path_empty_part"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), path=r"a\b"), "path must be", id="repo_path_backslash"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), path=""), "path must be", id="repo_path_empty"),
+    pytest.param(lambda: with_repo_change(laptop_fleet(), path=5), "path must be", id="repo_path_not_text"),
     pytest.param(lambda: with_repo_change(laptop_fleet(), url="http://github.com/eshaqam23/lid-bot-ws"),
                  REPO_URL_MSG, id="url_http"),
     pytest.param(lambda: with_repo_change(laptop_fleet(), url="git@github.com:eshaqam23/lid-bot-ws.git"),
@@ -1083,6 +1089,7 @@ def test_robot_repos_refuses_unknown_robot_and_invalid_fleet():
 
 def test_repos_accepted_on_both_profiles_and_empty_list_allowed():
     assert fleet.validate_fleet(with_repos(laptop_fleet()), "laptop") == []
+    assert fleet.validate_fleet(with_repo_change(laptop_fleet(), path="ros2_ws/src/synapse_sim"), "laptop") == []
     assert fleet.validate_fleet(with_repos(desktop_fleet()), "desktop") == []
     assert fleet.validate_fleet(with_repos(laptop_fleet(), 0, []), "laptop") == []
     assert fleet.validate_pair(with_repos(laptop_fleet()), with_repos(desktop_fleet())) == []

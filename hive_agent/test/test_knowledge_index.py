@@ -191,6 +191,32 @@ def rewrite(root, change):
     path.write_text(json.dumps(change(read_json(path))), encoding="utf-8")
 
 
+def test_fleet_repos_refuses_a_bad_path_and_build_refuses_a_missing_one(tmp_path):
+    root, _source, commits = make_root(tmp_path)
+    for bad in ("../x", "/abs", "a//b", "a/./b", "a/", "", 5, "a\\b"):
+        write_fleet(root, [("rover_a", [{**repo_entry("rover-code", commits[0]), "path": bad}])])
+        with pytest.raises(KnowledgeError, match="path"):
+            kindex.fleet_repos(root, "laptop", "rover_a")
+    write_fleet(root, [("rover_a", [{**repo_entry("rover-code", commits[0]), "path": "src/absent"}])])
+    with pytest.raises(KnowledgeError, match="src/absent"):
+        kindex.build_index(root, "rover_a", "laptop")
+
+
+def test_build_with_a_repo_path_indexes_only_that_subtree_and_a_moved_path_is_stale(tmp_path):
+    root, _source, commits = make_root(tmp_path)
+    entry = {**repo_entry("rover-code", commits[0]), "path": "src/bridge_pkg"}
+    write_fleet(root, [("rover_a", [entry]), ("cam_b", [])])
+    doc = kindex.build_index(root, "rover_a", "laptop")
+    assert doc["repos"] == [entry]
+    assert doc["facts"] and all(f["source"]["path"].startswith("src/bridge_pkg/") for f in doc["facts"])
+    assert doc["chunks"] and all(c["path"].startswith("src/bridge_pkg/") for c in doc["chunks"])
+    kindex.write_index(root, doc)
+    assert kindex.load_index(root, "rover_a", "laptop") == doc
+    write_fleet(root, [("rover_a", [{**entry, "path": "src/fw"}]), ("cam_b", [])])
+    with pytest.raises(KnowledgeError, match="stale.*path"):
+        kindex.load_index(root, "rover_a", "laptop")
+
+
 def test_load_refuses_a_missing_index(tmp_path):
     root, _source, _commits = make_root(tmp_path)
     with pytest.raises(KnowledgeError, match="no index"):

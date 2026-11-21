@@ -100,10 +100,11 @@ def chunk_file(path, text):
              "text": "\n".join(all_lines[a - 1:b])} for kind, symbol, a, b in every]
 
 
-def chunk_repo(root, repo):
-    """The chunks of every UTF-8 text file of a checkout, tagged with the repo name."""
+def chunk_repo(root, repo, subdir=None):
+    """The chunks of every UTF-8 text file of a checkout (only its `subdir` subtree when given), tagged with the repo
+    name."""
     out = []
-    for rel in repo_files(root):
+    for rel in repo_files(root, subdir):
         if not is_text_file(rel) or PurePosixPath(rel).name.startswith("."):
             continue
         text = read_text(root, rel)
