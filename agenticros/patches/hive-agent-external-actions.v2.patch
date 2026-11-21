@@ -1,0 +1,93 @@
+HIVE agent patch v2 for Corebrum Synapse 6f7b7840e2b3345f66412a0fb800f294cb94667c, applied after HIVE core patch v1
+(it needs v1's goalId and status). Owned by the HIVE instance agent repo, not by HIVE.
+Fixes, so that mission_cancel aborts an in-flight external action (A6: a Nav2 NavigateToPose goal):
+(1) packages/core external-capability.ts: an external_ros_node action goal is sent under its own rosbridge id and
+    the abort cancels that id (without it the cancel goes out under a fresh id that rosbridge matches to no goal,
+    rosbridge_library send_action_goal.py:168, and the goal runs on); the step outputs carry goal_status.
+(2) packages/synapse-claude-code tools.ts: run_mission accepts a caller-supplied mission_id (8-80 of [A-Za-z0-9_-],
+    refused when in use), so mission_cancel can name a running mission; the generated id is known only at the end.
+
+diff -ruN a/packages/core/src/external-capability.ts b/packages/core/src/external-capability.ts
+--- a/packages/core/src/external-capability.ts	2026-11-21 12:29:42.036681049 -0500
++++ b/packages/core/src/external-capability.ts	2026-11-21 12:30:03.372590500 -0500
+@@ -7,6 +7,7 @@
+  * never shells out to `ros2 launch` in v1.
+  */
+ 
++import { randomUUID } from "node:crypto";
+ import type { Capability, CapabilityImplementation } from "./capabilities.js";
+ import type { RosTransport } from "./transport/transport.js";
+ import { toNamespacedTopic } from "./topic-utils.js";
+@@ -197,16 +198,20 @@
+           };
+         }
+       }
++      // HIVE agent patch v2: the goal carries its own rosbridge id and the abort cancels that id. Without it the
++      // cancel goes out under a fresh id, which rosbridge matches to no goal, and the action runs on.
++      const goalId = `hive_goal_${randomUUID()}`;
+       const goalPromise = transport.sendActionGoal({
+         action,
+         actionType,
+         args,
++        goalId,
+       });
+       let onAbort: (() => void) | undefined;
+       const abortPromise = signal
+         ? new Promise<never>((_, reject) => {
+             const fail = () => {
+-              void transport.cancelActionGoal(action).catch(() => {});
++              void transport.cancelActionGoal(action, goalId).catch(() => {});
+               reject(new Error("Action cancelled"));
+             };
+             if (signal.aborted) {
+@@ -224,6 +229,8 @@
+         const outputs = {
+           success: result.result,
+           ...(result.values ?? {}),
++          // HIVE agent patch v2: the terminal action_msgs/GoalStatus (patch v1 passes it up), null when unknown.
++          goal_status: result.status ?? null,
+           launch_hint: impl.launch ?? null,
+           package_hint: impl.package ?? null,
+         };
+diff -ruN a/packages/synapse-claude-code/src/tools.ts b/packages/synapse-claude-code/src/tools.ts
+--- a/packages/synapse-claude-code/src/tools.ts	2026-11-21 12:29:42.040681049 -0500
++++ b/packages/synapse-claude-code/src/tools.ts	2026-11-21 12:30:36.524921400 -0500
+@@ -619,6 +619,11 @@
+           type: "string",
+           description: "Optional robot id (from ros2_list_robots) — used when 'goal' is provided to scope every compiled step to one robot.",
+         },
++        mission_id: {
++          type: "string",
++          description:
++            "Optional caller-chosen mission id (HIVE agent patch v2): 8-80 characters of A-Z a-z 0-9 _ -, not the id of a mission running in this server. With it, mission_cancel can name the mission while it runs.",
++        },
+       },
+     },
+   },
+@@ -1008,8 +1013,25 @@
+     return { text, isError: res.isError };
+   };
+ 
+-  const missionId = generateMissionId();
++  // HIVE agent patch v2: a caller-supplied mission_id, so mission_cancel can name the mission while it runs (the
++  // generated id is known only from the final result). Refused, before any step runs, when malformed or in use.
+   const registry = getMissionRegistry();
++  const requestedId = args["mission_id"];
++  if (requestedId !== undefined) {
++    if (typeof requestedId !== "string" || !/^[A-Za-z0-9_-]{8,80}$/.test(requestedId)) {
++      return {
++        content: [{ type: "text", text: "mission_id must be 8-80 characters of A-Z a-z 0-9 _ -." }],
++        isError: true,
++      };
++    }
++    if (registry.has(requestedId)) {
++      return {
++        content: [{ type: "text", text: `mission_id ${requestedId} is already running in this server.` }],
++        isError: true,
++      };
++    }
++  }
++  const missionId = typeof requestedId === "string" ? requestedId : generateMissionId();
+   const { entry: regEntry, dispose: disposeRegistry } = registry.register(missionId, {
+     name: mission.name,
+   });

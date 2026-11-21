@@ -1,0 +1,8 @@
+{"ts": 1795283602.611, "event": "ready", "action": "/navigate_to_pose"}
+{"ts": 1795283604.21, "event": "goal_received", "frame": "map", "x": 0.0, "y": 0.0}
+{"ts": 1795283604.211, "event": "goal_executing", "goal_id": "b6a22c8b84cb47139dc27de41930a8b5"}
+{"ts": 1795283605.713, "event": "cancel_requested", "goal_id": "b6a22c8b84cb47139dc27de41930a8b5"}
+{"ts": 1795283605.724, "event": "goal_end", "goal_id": "b6a22c8b84cb47139dc27de41930a8b5", "state": "CANCELED", "after_s": 1.513}
+{"ts": 1795283607.318, "event": "goal_received", "frame": "map", "x": 1.0, "y": 0.5}
+{"ts": 1795283607.32, "event": "goal_executing", "goal_id": "3ae0411969cd445182186c625355f023"}
+{"ts": 1795283622.352, "event": "goal_end", "goal_id": "3ae0411969cd445182186c625355f023", "state": "SUCCEEDED", "after_s": 15.033}

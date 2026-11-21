@@ -1,0 +1,6 @@
+{"ts":1795283638.462,"t_s":0.453,"event":"capability","id":"nav_goal","found":true,"interruptible":true,"implementation":{"kind":"external_ros_node","action":"navigate_to_pose","msg_type":"nav2_msgs/action/NavigateToPose"}}
+{"ts":1795283638.462,"t_s":0.453,"event":"run_mission_sent","mission_id":"a6probe_mwqpiwuq"}
+{"ts":1795283638.765,"t_s":0.756,"event":"goal_seen","goal_id":"430cc0ff0abd4f3b9807ae2103dd92f2"}
+{"ts":1795283639.767,"t_s":1.758,"event":"mission_cancel_sent","mission_id":"a6probe_mwqpiwuq"}
+{"ts":1795283639.773,"t_s":1.764,"event":"mission_cancel_answer","answer":{"success":true,"mission_id":"a6probe_mwqpiwuq","found":true,"already_cancelled":false,"reason":"a6 cancel probe"}}
+{"ts":1795283639.775,"t_s":1.766,"event":"run_mission_result","status":"cancelled","mission_id":"a6probe_mwqpiwuq","cancellation_reason":"a6 cancel probe","steps":[{"id":"nav","status":"cancelled","error":null,"duration_ms":1307}]}

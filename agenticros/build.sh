@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Patched AgenticROS (Corebrum Synapse) MCP server, built outside the pinned checkout, with a verify gate.
 #
-#   agenticros/build.sh                full build: fresh copy of the pin, HIVE core patch v1, pnpm install,
-#                                      builds, stamp, verify
+#   agenticros/build.sh                full build: fresh copy of the pin, HIVE core patch v1, then this repo's
+#                                      agent patch v2 (agenticros/patches/), pnpm install, builds, stamp, verify
 #   agenticros/build.sh --verify-only  verify an existing build (no network, no build)
 #
 # Output: $AGENTICROS_HOME (default ~/.hive-agenticros) = synapse/ (the built copy), build.json (the stamp),
 # build.log. Nothing is ever written inside $SYNAPSE or $HIVE.
-# AGENTICROS_UNPATCHED=1 builds WITHOUT the patch, loudly, to show that the verify step rejects such a build. It
+# Patch v2 (A6) makes mission_cancel reach an in-flight external action goal: the goal is sent and canceled under its
+# own rosbridge id, and run_mission takes a caller-supplied mission_id. See the patch header.
+# AGENTICROS_UNPATCHED=1 builds WITHOUT the patches, loudly, to show that the verify step rejects such a build. It
 # is refused, before anything is removed, unless AGENTICROS_HOME is given explicitly and lies outside the default
 # home (neither equal to it, inside it, nor around it): the unpatched fixture can never replace the real build.
 # Ends with "AGENTICROS BUILD: OK" (exit 0) or "AGENTICROS BUILD: FAIL" (exit 1); a usage error exits 2.
@@ -22,6 +24,11 @@ source "$ROOT/scripts/pins.sh"
 
 PATCH_NAME="corebrum-core-rosbridge-actions.v1.patch"
 PATCH_FILE="$HIVE/bridge/patches/$PATCH_NAME"
+AGENT_PATCH_NAME="hive-agent-external-actions.v2.patch"
+AGENT_PATCH_FILE="$ROOT/agenticros/patches/$AGENT_PATCH_NAME"
+# What patch v2 leaves in the built output (verify): the goal id of an external action, the caller's mission_id.
+AGENT_PATCH_MARKS=("packages/core/dist/external-capability.js:hive_goal_"
+                   "packages/synapse-claude-code/dist/tools.js:requestedId")
 COPY="$AGENTICROS_HOME/synapse"
 STAMP="$AGENTICROS_HOME/build.json"
 LOG="$AGENTICROS_HOME/build.log"
@@ -39,6 +46,8 @@ INSTALL_ENV=(ROS_DISTRO=jazzy ONNXRUNTIME_NODE_INSTALL=skip ONNXRUNTIME_NODE_INS
 PIN_FULL=""
 PATCH_STAMP_FILE=""
 PATCH_STAMP_SHA=""
+AGENT_PATCH_STAMP_FILE=""
+AGENT_PATCH_STAMP_SHA=""
 VERIFY_FAILED=0
 
 say() { echo "[agenticros] $*"; }
@@ -108,6 +117,7 @@ step_pin() {
   head="$(git --no-optional-locks -C "$SYNAPSE" rev-parse HEAD)" || die "$SYNAPSE is not a git checkout"
   [ "$head" = "$PIN_FULL" ] || die "$SYNAPSE is at $head, the pin is $PIN_FULL: put the checkout back on the pin"
   [ -f "$PATCH_FILE" ] || die "patch not found: $PATCH_FILE (is $HIVE at $HIVE_COMMIT?)"
+  [ -f "$AGENT_PATCH_FILE" ] || die "patch not found: $AGENT_PATCH_FILE"
   command -v pnpm >/dev/null 2>&1 || die "pnpm not found on PATH (it comes with the nvm node)"
 }
 
@@ -137,10 +147,30 @@ step_patch() {
     || die "the patch applied but the source does not carry it"
   PATCH_STAMP_FILE="$PATCH_NAME"
   PATCH_STAMP_SHA="$(sha256sum "$PATCH_FILE" | cut -d' ' -f1)"
+  say "3/7 patch $AGENT_PATCH_NAME at the root of the copy (after v1, whose goalId it uses)"
+  (cd "$COPY" && logged patch -p1 --forward --batch -r - <"$AGENT_PATCH_FILE") \
+    || die "the agent patch v2 does not apply cleanly after v1; the build is never done without it"
+  grep -q 'hive_goal_' "$COPY/packages/core/src/external-capability.ts" \
+    && grep -q requestedId "$COPY/packages/synapse-claude-code/src/tools.ts" \
+    || die "patch v2 applied but the sources do not carry it"
+  AGENT_PATCH_STAMP_FILE="$AGENT_PATCH_NAME"
+  AGENT_PATCH_STAMP_SHA="$(sha256sum "$AGENT_PATCH_FILE" | cut -d' ' -f1)"
 }
 
 step_install() {
   local registry code
+  case "${AGENTICROS_OFFLINE:-0}" in
+    0) ;;
+    1)
+      # Same frozen lockfile, packages only from the local pnpm store (no registry): pnpm fails on any package the
+      # store lacks, so nothing is assembled by hand. Recorded in the stamp (install.offline).
+      say "4/7 pnpm install --frozen-lockfile --offline (AGENTICROS_OFFLINE=1: from the local store $(pnpm store path))"
+      (cd "$COPY" && logged env -u AMENT_PREFIX_PATH -u COLCON_PREFIX_PATH "${INSTALL_ENV[@]}" \
+          pnpm install --frozen-lockfile --offline --reporter=append-only --filter "@corebrum/claude-code...") \
+        || die "offline pnpm install failed (the local store lacks a package?); see $LOG"
+      return ;;
+    *) die "AGENTICROS_OFFLINE must be 0 or 1, got '${AGENTICROS_OFFLINE}'" ;;
+  esac
   registry="$(pnpm config get registry 2>/dev/null)"
   case "$registry" in http*) ;; *) registry="https://registry.npmjs.org/" ;; esac
   code="$(curl -sSI -o /dev/null -m 25 --connect-timeout 10 -w '%{http_code}' "${registry%/}/zod" 2>/dev/null)"
@@ -181,8 +211,8 @@ step_stamp() {
   say "6/7 stamp $STAMP"
   node -e '
     const fs = require("fs"), path = require("path");
-    const [out, copy, commit, patchFile, patchSha, lockSha, nodeV, pnpmV, builtUtc, logPath, installEnv, ...dirs] =
-      process.argv.slice(1);
+    const [out, copy, commit, patchFile, patchSha, agentPatchFile, agentPatchSha, lockSha, nodeV, pnpmV, builtUtc,
+           logPath, installEnv, ...dirs] = process.argv.slice(1);
     const log = fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8").split("\n") : [];
     const built = [], left = [];
     for (const dir of dirs) {
@@ -203,12 +233,15 @@ step_stamp() {
       synapse_commit: commit,
       patch_file: patchFile || null,
       patch_sha256: patchSha || null,
+      agent_patch_file: agentPatchFile || null,
+      agent_patch_sha256: agentPatchSha || null,
       lockfile_sha256: lockSha,
       node: nodeV,
       pnpm: pnpmV,
       install: {
         command: "pnpm install --frozen-lockfile --filter @corebrum/claude-code...",
         env: installEnv.split(" "),
+        offline: process.env.AGENTICROS_OFFLINE === "1",
       },
       packages_built: built,
       optional_left_out: left,
@@ -216,6 +249,7 @@ step_stamp() {
     };
     fs.writeFileSync(out, JSON.stringify(stamp, null, 2) + "\n");
   ' "$STAMP" "$COPY" "$PIN_FULL" "$PATCH_STAMP_FILE" "$PATCH_STAMP_SHA" \
+    "$AGENT_PATCH_STAMP_FILE" "$AGENT_PATCH_STAMP_SHA" \
     "$(sha256sum "$COPY/pnpm-lock.yaml" | cut -d' ' -f1)" "$(node --version)" "$(pnpm --version)" \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$LOG" "${INSTALL_ENV[*]}" "${dirs[@]}" || die "cannot write $STAMP"
   cat "$STAMP"
@@ -286,6 +320,16 @@ verify() {
   for f in actions adapter; do
     grep -q goalId "$COPY/packages/core/dist/transport/rosbridge/$f.js" 2>/dev/null; rc=$?
     check "built core carries the patch (goalId in dist/transport/rosbridge/$f.js)" "$rc"
+  done
+
+  want_sha="$(sha256sum "$AGENT_PATCH_FILE" 2>/dev/null | cut -d' ' -f1)"
+  got="$(stamp_field agent_patch_sha256)"
+  [ -n "$want_sha" ] && [ "$got" = "$want_sha" ]; rc=$?
+  check "stamp agent_patch_sha256 equals the sha256 of agenticros/patches/$AGENT_PATCH_NAME" "$rc" \
+    "stamp has '${got:-none}', the file has '${want_sha:-nothing}'"
+  for entry in "${AGENT_PATCH_MARKS[@]}"; do
+    grep -q "${entry#*:}" "$COPY/${entry%%:*}" 2>/dev/null; rc=$?
+    check "build carries patch v2 (${entry#*:} in ${entry%%:*})" "$rc"
   done
 
   rc=0
