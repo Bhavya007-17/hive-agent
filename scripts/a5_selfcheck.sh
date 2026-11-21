@@ -76,7 +76,8 @@ echo "\$ git diff --name-only $FIX..HEAD | a5_checks.py paths"; "$PY" "$HERE/a5_
   || { say "the fix commit is not the first commit of the phase"; ok=0; }
 pattern="camera_01|lidar_01|gripper_01|$ROBOT"
 echo "\$ git grep -nE \"$pattern\" -- scripts/ (positive control: the grep finds the names where they are)"
-git grep -nE "$pattern" -- scripts/ | head -3 | grep -q . || { say "the positive control found nothing"; ok=0; }
+found="$(git grep -nE "$pattern" -- scripts/)"   # no pipe to head: under pipefail its SIGPIPE fails the test
+if [ -n "$found" ]; then say "$(wc -l <<<"$found") lines, e.g. $(head -n 1 <<<"$found")"; else say "the positive control found nothing"; ok=0; fi
 echo "\$ git grep -nE \"$pattern\" -- hive_agent/hive_agent"
 if git grep -nE "$pattern" -- hive_agent/hive_agent; then say "robot ids in the core"; ok=0; else say "(empty)"; fi
 echo "\$ git grep -n hive_car_emulator -- hive_agent/hive_agent"
