@@ -327,7 +327,7 @@ def test_robot_env_refuses_fleet_that_does_not_validate():
 def test_load_fleet_rejects_duplicate_yaml_key(tmp_path):
     path = tmp_path / "fleet.laptop.yaml"
     text = REAL_LAPTOP.read_text().replace("    domain_id: 91\n", "    domain_id: 91\n    domain_id: 94\n")
-    assert text.count("\n    domain_id: ") == 4  # the duplicate key really is in the text
+    assert text.count("\n    domain_id: ") == 5  # the duplicate key really is in the text (four robots + 1)
     path.write_text(text)
     with pytest.raises(fleet.FleetError, match="duplicate key"):
         fleet.load_fleet(path)
@@ -476,9 +476,9 @@ def test_real_files_validate_and_pass_pair_check():
 
 
 @pytest.mark.parametrize("path", [REAL_LAPTOP, REAL_DESKTOP], ids=["laptop", "desktop"])
-def test_real_files_list_exactly_the_three_robots(path):
+def test_real_files_list_exactly_the_three_cars_and_the_sim_robot(path):
     data = fleet.load_fleet(path)
-    assert [(r["id"], r["domain_id"], r["rosbridge_port"]) for r in data["robots"]] == CARS
+    assert [(r["id"], r["domain_id"], r["rosbridge_port"]) for r in data["robots"]] == CARS + [("sim_amr_01", 50, 9094)]
 
 
 def test_real_desktop_robots_are_all_placeholders_for_now():
@@ -519,13 +519,13 @@ def test_resolve_env_var_wins_over_env_file(tmp_path):
     assert fleet.resolve_profile({"HIVE_FLEET": "laptop"}, env_file) == "laptop"
 
 
-def test_cli_lint_real_files_ok_with_three_placeholder_notes():
+def test_cli_lint_real_files_ok_with_four_placeholder_notes():
     result = run_cli("lint", env=base_env())
     assert result.returncode == 0, result.stdout + result.stderr
     lines = result.stdout.splitlines()
     assert lines[-1] == "FLEET LINT: OK"
     notes = [line for line in lines if line.startswith("note") and "placeholder" in line]
-    assert len(notes) == 3
+    assert len(notes) == 4
     assert all("fleet.desktop.yaml" in note for note in notes)
 
 
@@ -973,6 +973,9 @@ def with_repo_change(data, index=1, repo_index=0, drop=(), **changes):
 
 
 REPO_URL_MSG = "url must be"
+SIM_REPO = {"name": "synapse", "url": "https://github.com/Corebrum/corebrum-synapse",
+            "commit": "6f7b7840e2b3345f66412a0fb800f294cb94667c", "role": "car", "path": "ros2_ws/src/synapse_sim",
+            "note": "the simulation package of Corebrum Synapse ($SYNAPSE); only this subtree is the robot's code"}
 REPO_COMMIT_MSG = "commit must be"
 REPO_NAME_MSG = "name must be"
 
@@ -1109,7 +1112,9 @@ def test_robot_repos_returns_new_dicts_and_empty_when_absent():
 def test_real_files_list_the_car_repos(path):
     data = fleet.load_fleet(path)
     repos = {r["id"]: r["repos"] for r in data["robots"]}
-    assert repos == {"camera_01": [], "lidar_01": [CAR_REPO, DEP_REPO], "gripper_01": []}
+    assert repos == {"camera_01": [], "lidar_01": [CAR_REPO, DEP_REPO], "gripper_01": [], "sim_amr_01": [SIM_REPO]}
+    sim = next(r for r in data["robots"] if r["id"] == "sim_amr_01")
+    assert (sim["sim"], sim["emulated"], sim["domain_id"], sim["rosbridge_port"]) == (True, False, 50, 9094)
 
 
 # ---------------------------------------------------------------- a simulated robot (Phase A5): sim: true

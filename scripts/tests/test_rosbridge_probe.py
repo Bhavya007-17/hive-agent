@@ -243,9 +243,10 @@ def test_cli_probes_every_robot_of_the_laptop_fleet_and_labels_it_emulated(tmp_p
     status = rp.main(["--frame-dir", str(tmp_path)], environ={"HIVE_FLEET": "laptop"}, connect=connect)
     out = capsys.readouterr().out.splitlines()
     print("\n".join(out))
-    assert status == 1 and out[-1] == "ROSBRIDGE PROBE: FAIL (3 problems)"
-    assert urls == ["ws://127.0.0.1:9091", "ws://127.0.0.1:9092", "ws://127.0.0.1:9093"]
+    assert status == 1 and out[-1] == "ROSBRIDGE PROBE: FAIL (4 problems)"
+    assert urls == ["ws://127.0.0.1:9091", "ws://127.0.0.1:9092", "ws://127.0.0.1:9093", "ws://127.0.0.1:9094"]
     assert sum("(emulated): connecting to" in line for line in out) == 3
+    assert sum("sim_amr_01 (sim): connecting to" in line for line in out) == 1  # the sim robot: never emulated
     assert not any("(observed)" in line for line in out)
 
 
@@ -253,6 +254,7 @@ def test_cli_passes_when_every_robot_delivers(tmp_path, capsys):
     import emulator_config
 
     cars = {car["rosbridge_port"]: car["facts"] for car in emulator_config.build(REPO)["cars"]}
+    cars[9094] = rp.body.resolve(REPO / "robots", "sim_amr_01", "laptop")  # the sim robot: its body's topics
 
     def connect(url):
         facts = cars[int(url.rsplit(":", 1)[1])]
@@ -266,7 +268,8 @@ def test_cli_passes_when_every_robot_delivers(tmp_path, capsys):
     out = capsys.readouterr().out.splitlines()
     print("\n".join(out))
     assert status == 0 and out[-1] == "ROSBRIDGE PROBE: PASS"
-    assert len(list(tmp_path.glob("*.png"))) == 1
+    assert sorted(p.name for p in tmp_path.glob("*.png")) == [
+        "camera_01_camera_raw.png", "sim_amr_01_camera_camera_color_image_raw.png"]
 
 
 def test_cli_refuses_a_placeholder_robot_of_the_desktop_fleet(tmp_path, capsys):

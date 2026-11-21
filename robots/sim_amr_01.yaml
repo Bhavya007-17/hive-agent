@@ -1,0 +1,232 @@
+# Robot body of sim_amr_01, a SIMULATED robot (schema hive.body.v1): Corebrum Synapse's synapse_sim 2-wheel AMR
+# with a 2D GPU lidar and an RGB-D camera, in Gazebo Harmonic run headless by scripts/sim_up.sh. Not hardware.
+# Evidence classes as in robots/lidar_01.yaml. The declared facts are read in the robot's code, the synapse_sim
+# subtree of the synapse repo (fleet.<profile>.yaml repos path): model.sdf (Gazebo model), config/amr_bridge.yaml
+# (ros_gz_bridge: the ROS names) and launch/sim_amr.launch.py. The rates are inferred from what this laptop
+# delivers (software rendering), not the model's update_rate: see the notes.
+schema: hive.body.v1
+sources:
+  synapse:
+    url: https://github.com/Corebrum/corebrum-synapse
+    commit: "6f7b7840e2b3345f66412a0fb800f294cb94667c"
+    note: only ros2_ws/src/synapse_sim is the robot's code (fleet repos path)
+identity: {robot_id: sim_amr_01, name: Synapse sim AMR (Gazebo)}
+morphology: wheeled_ground
+body:
+  length_m: {value: null, evidence: {class: unknown}}
+  width_m: {value: null, evidence: {class: unknown}}
+  height_m: {value: null, evidence: {class: unknown}}
+  color_rgb: {value: null, evidence: {class: unknown}}
+sensors:
+  - id: lidar
+    kind: lidar
+    topic:
+      value: /scan
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/config/amr_bridge.yaml:95"
+        contains: 'ros_topic_name: "/scan"'
+        note: the bridge re-publishes the gz topic /scan (model.sdf:80) as this ROS topic, GZ_TO_ROS (:99)
+    type:
+      value: sensor_msgs/msg/LaserScan
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/config/amr_bridge.yaml:97"
+        contains: 'ros_type_name: "sensor_msgs/msg/LaserScan"'
+    qos_depth: {value: null, evidence: {class: unknown}}
+    node:
+      value: synapse_amr_bridge
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/launch/sim_amr.launch.py:118"
+        contains: 'name="synapse_amr_bridge"'
+        note: ros_gz_bridge parameter_bridge (:116-117) with the bridge config file of the launch argument
+    frame_id:
+      value: lidar_link
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/models/synapse_amr/model.sdf:103"
+        contains: "<gz_frame_id>lidar_link</gz_frame_id>"
+        note: the frame gz stamps on the scan; <lidar><frame_id> at :99 names the same frame
+    services: {value: null, evidence: {class: unknown}}
+    invalid_is_inf: {value: null, evidence: {class: unknown}}
+    beams:
+      value: 360
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/models/synapse_amr/model.sdf:85"
+        contains: "<samples>360</samples>"
+    angle_min_rad:
+      value: -3.14159
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/models/synapse_amr/model.sdf:87"
+        contains: "<min_angle>-3.14159</min_angle>"
+    angle_max_rad:
+      value: 3.14159
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/models/synapse_amr/model.sdf:88"
+        contains: "<max_angle>3.14159</max_angle>"
+    range_min_m:
+      value: 0.10
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/models/synapse_amr/model.sdf:92"
+        contains: "<min>0.10</min>"
+    range_max_m:
+      value: 12.0
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/models/synapse_amr/model.sdf:93"
+        contains: "<max>12.0</max>"
+    intensity_valid: {value: null, evidence: {class: unknown}}
+    rate_hz:
+      value: 3.0
+      evidence:
+        class: inferred
+        note: &rate_note >-
+          the rate this laptop delivers, not the model's: model.sdf:81 declares <update_rate>12</update_rate> (and
+          :53 30 for the camera), but Gazebo renders the sensors in software here (EGL_MESA_device_software,
+          WSL2) and two 15 s rclpy counts on 2026-11-20 gave /scan 2.99 and 4.69 Hz and the colour image 7.52 and
+          11.57 Hz (wall clock, real-time factor 0.83-0.95); the value is the lowest seen, so check_fresh's bound
+          (perception.freshness.periods / rate_hz) holds the slowest delivery. On a machine with a GPU the
+          delivered rate is higher and this value only makes the bound looser
+    sample_rate_hz: {value: null, evidence: {class: unknown}}
+    min_detect_m: {value: null, evidence: {class: unknown}}
+    noise_sigma_m:
+      value: 0.01
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/models/synapse_amr/model.sdf:97"
+        contains: "<type>gaussian</type><mean>0.0</mean><stddev>0.01</stddev>"
+    dropout_prob: {value: null, evidence: {class: unknown}}
+    mount_x_m:
+      value: 0.0
+      evidence: {class: inferred, note: &lidar_pose "model.sdf:79 sensor pose '0 0 0.20 0 0 0' in base_link, whose pose is '0 0 0.10 0 0 0' (:28) in the model frame; base_footprint (:224) is the model frame"}
+    mount_y_m: {value: 0.0, evidence: {class: inferred, note: *lidar_pose}}
+    mount_yaw_rad: {value: 0.0, evidence: {class: inferred, note: *lidar_pose}}
+  - id: camera
+    kind: camera
+    topic:
+      value: /camera/camera/color/image_raw
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/config/amr_bridge.yaml:64"
+        contains: 'ros_topic_name: "/camera/camera/color/image_raw"'
+        note: the colour image of the rgbd_camera (gz /camera/image, :65), GZ_TO_ROS (:68)
+    type:
+      value: sensor_msgs/msg/Image
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/config/amr_bridge.yaml:66"
+        contains: 'ros_type_name: "sensor_msgs/msg/Image"'
+    node:
+      value: synapse_amr_bridge
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/launch/sim_amr.launch.py:118"
+        contains: 'name="synapse_amr_bridge"'
+    frame_id:
+      value: camera_optical_link
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/models/synapse_amr/model.sdf:68"
+        contains: "<optical_frame_id>camera_optical_link</optical_frame_id>"
+    qos_depth: {value: null, evidence: {class: unknown}}
+    width:
+      value: 640
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/models/synapse_amr/model.sdf:57"
+        contains: "<width>640</width>"
+    height:
+      value: 480
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/models/synapse_amr/model.sdf:58"
+        contains: "<height>480</height>"
+    encoding:
+      value: rgb8
+      evidence:
+        class: inferred
+        note: model.sdf:59 <format>R8G8B8</format>; ros_gz_bridge converts gz PIXEL_FORMAT RGB_INT8 to the ROS encoding rgb8
+    rate_hz:
+      value: 7.5
+      evidence: {class: inferred, note: *rate_note}
+    hfov_deg:
+      value: 87.0
+      evidence:
+        class: inferred
+        note: model.sdf:55 <horizontal_fov>1.5184</horizontal_fov> rad = 86.998 deg (the comment above it says 87)
+    mount_x_m:
+      value: 0.20
+      evidence: {class: inferred, note: &camera_pose "model.sdf:51 sensor pose '0.20 0 0.18 0 0 0' in base_link, whose pose is '0 0 0.10 0 0 0' (:28) in the model frame (base_footprint, :224)"}
+    mount_z_m: {value: 0.28, evidence: {class: inferred, note: *camera_pose}}
+    pitch_down_deg: {value: 0.0, evidence: {class: inferred, note: *camera_pose}}
+    noise_sigma: {value: null, evidence: {class: unknown}}
+actuators:
+  - id: drive
+    kind: differential_drive
+    cmd_topic:
+      value: /cmd_vel
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/config/amr_bridge.yaml:19"
+        contains: 'ros_topic_name: "/cmd_vel"'
+        note: ROS_TO_GZ (:23) into /model/synapse_amr/cmd_vel (:20), the DiffDrive default topic (model.sdf:213-220)
+    cmd_type:
+      value: geometry_msgs/msg/Twist
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/config/amr_bridge.yaml:21"
+        contains: 'ros_type_name: "geometry_msgs/msg/Twist"'
+    cmd_qos_depth: {value: null, evidence: {class: unknown}}
+    bridge_node:
+      value: synapse_amr_bridge
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/launch/sim_amr.launch.py:118"
+        contains: 'name="synapse_amr_bridge"'
+    debug_topics: {value: null, evidence: {class: unknown}}
+    wheel_base_m:
+      value: 0.36
+      evidence:
+        class: declared
+        source: "synapse:ros2_ws/src/synapse_sim/models/synapse_amr/model.sdf:210"
+        contains: "<wheel_separation>0.36</wheel_separation>"
+        note: gz::sim::systems::DiffDrive (:207); wheel_radius 0.08 at :211
+    pwm_full_scale_mps: {value: null, evidence: {class: unknown}}
+    pwm_max: {value: null, evidence: {class: unknown}}
+    holds_last_command: {value: null, evidence: {class: unknown}}
+    pwm_start: {value: null, evidence: {class: unknown}}
+    pwm_dead: {value: null, evidence: {class: unknown}}
+    top_speed_mps: {value: null, evidence: {class: unknown}}
+    left_gain: {value: null, evidence: {class: unknown}}
+    right_gain: {value: null, evidence: {class: unknown}}
+    motor_time_constant_s: {value: null, evidence: {class: unknown}}
+    deadband:  # commissioning results (scripts/measure_deadband.py), never run on a sim robot
+      v_start_mps: {value: null, evidence: {class: unknown}}
+      w_start_radps: {value: null, evidence: {class: unknown}}
+      wheel_start_mps: {value: null, evidence: {class: unknown}}
+primitives: [read, check_fresh, snapshot, timed_move, stop, wait]
+skills:
+  scan_route: {requires: [read, check_fresh, lidar.topic, lidar.type]}
+  capture_image: {requires: [check_fresh, snapshot, camera.topic, camera.type]}
+  inspect_area: {requires: [check_fresh, snapshot, camera.topic, camera.type]}
+localization: {method: none}
+frames:
+  base:
+    value: base_footprint
+    evidence:
+      class: declared
+      source: "synapse:ros2_ws/src/synapse_sim/models/synapse_amr/model.sdf:224"
+      contains: "<child_frame_id>base_footprint</child_frame_id>"
+      note: the DiffDrive odometry child frame (:207, :223 frame_id odom)
+safety:
+  v_max_mps: 0.30
+  w_max_radps: 2.0
+  note: "policy of ours (the A1 deadband sweep range, as for the cars), not a robot property"
+places:
+  parked_at: {value: null, evidence: {class: unknown}}
+agenticros: {kind: amr, capabilities: [gripper_set, list_topics, subscribe_once, take_snapshot, timed_move]}

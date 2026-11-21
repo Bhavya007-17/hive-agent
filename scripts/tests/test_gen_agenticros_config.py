@@ -266,7 +266,7 @@ def test_check_rejects_a_hand_edited_config(tmp_path, capsys):
     assert "FAIL  differs: agenticros/configs/laptop/camera_01.json" in out
     assert re.search(r'^-\s+"maxLinearVelocity": 0\.5$', out, re.MULTILINE)  # on disk
     assert re.search(r'^\+\s+"maxLinearVelocity": 0\.3$', out, re.MULTILINE)  # generated
-    assert out.rstrip().endswith("CONFIG CHECK: FAIL (1 problems; 3 checked, 0 skipped)")
+    assert out.rstrip().endswith("CONFIG CHECK: FAIL (1 problems; 4 checked, 0 skipped)")
 
 
 def test_check_rejects_a_missing_config(tmp_path, capsys):
@@ -288,7 +288,7 @@ def test_check_rejects_a_stray_file(tmp_path, capsys, name):
 
 def test_check_without_the_directory_reports_every_config_missing(tmp_path, capsys):
     code, out, _ = run_main(capsys, "--root", str(copy_root(tmp_path)), "--profile", "laptop", "--check")
-    assert code == 1 and out.count("FAIL  missing:") == 3
+    assert code == 1 and out.count("FAIL  missing:") == 4
 
 
 def test_generator_refuses_a_robot_whose_body_has_no_caps(tmp_path, capsys):
@@ -298,7 +298,7 @@ def test_generator_refuses_a_robot_whose_body_has_no_caps(tmp_path, capsys):
     show(capsys, out + err)
     assert code == 1
     assert "gripper_01 not generated: " in err and "gripper_01.yaml: missing key 'safety'" in err
-    assert sorted(p.name for p in config_dir(root).iterdir()) == ["camera_01.json", "lidar_01.json"]
+    assert sorted(p.name for p in config_dir(root).iterdir()) == ["camera_01.json", "lidar_01.json", "sim_amr_01.json"]
     code, out, err = run_main(capsys, "--root", str(root), "--profile", "laptop", "--stdout", "gripper_01")
     assert code == 1 and out == "" and "missing key 'safety'" in err
 
@@ -321,11 +321,11 @@ def test_write_refuses_desktop_placeholders_and_check_skips_them(tmp_path, capsy
     root = copy_root(tmp_path)
     code, out, err = run_main(capsys, "--root", str(root), "--profile", "desktop")
     show(capsys, out + err)
-    assert code == 1 and err.count("is a placeholder") == 3 and not config_dir(root, "desktop").exists()
+    assert code == 1 and err.count("is a placeholder") == 4 and not config_dir(root, "desktop").exists()
     code, out, _ = run_main(capsys, "--root", str(root), "--profile", "desktop", "--check")
     show(capsys, out)
-    assert code == 0 and out.count("skipped: ") == 3
-    assert out.rstrip().endswith("CONFIG CHECK: OK (0 checked, 3 skipped)")
+    assert code == 0 and out.count("skipped: ") == 4
+    assert out.rstrip().endswith("CONFIG CHECK: OK (0 checked, 4 skipped)")
 
 
 def test_check_rejects_a_file_of_a_robot_that_cannot_be_generated(tmp_path, capsys):
@@ -430,12 +430,12 @@ def test_regeneration_is_byte_identical(tmp_path, capsys):
     root = written_root(tmp_path, capsys)
     first = {p.name: p.read_bytes() for p in config_dir(root).iterdir()}
     code, out, _ = run_main(capsys, "--root", str(root), "--profile", "laptop")
-    assert code == 0 and out.count("unchanged: ") == 3
+    assert code == 0 and out.count("unchanged: ") == 4
     assert {p.name: p.read_bytes() for p in config_dir(root).iterdir()} == first
-    assert sorted(first) == [f"{rid}.json" for rid in sorted(ROBOT_IDS)]
+    assert sorted(first) == [f"{rid}.json" for rid in sorted(ROBOT_IDS + ("sim_amr_01",))]
     assert all(text.endswith(b"}\n") and b"\r" not in text for text in first.values())
     code, out, _ = run_main(capsys, "--root", str(root), "--profile", "laptop", "--check")
-    assert code == 0 and out.rstrip().endswith("CONFIG CHECK: OK (3 checked, 0 skipped)")
+    assert code == 0 and out.rstrip().endswith("CONFIG CHECK: OK (4 checked, 0 skipped)")
 
 
 def test_stdout_prints_the_file_text(capsys):
@@ -446,7 +446,7 @@ def test_stdout_prints_the_file_text(capsys):
 def test_real_configs_on_disk_pass_the_check(capsys):
     code, out, _ = run_main(capsys, "--profile", "laptop", "--check")
     show(capsys, out)
-    assert code == 0 and out.rstrip().endswith("CONFIG CHECK: OK (3 checked, 0 skipped)")
+    assert code == 0 and out.rstrip().endswith("CONFIG CHECK: OK (4 checked, 0 skipped)")
 
 
 def test_real_configs_pass_the_built_core():
@@ -467,4 +467,4 @@ def test_cli_subprocess_check_on_the_real_repo():
     result = subprocess.run([sys.executable, str(GEN_PY), "--check", "--profile", "laptop"], capture_output=True,
                             text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.rstrip().endswith("CONFIG CHECK: OK (3 checked, 0 skipped)")
+    assert result.stdout.rstrip().endswith("CONFIG CHECK: OK (4 checked, 0 skipped)")

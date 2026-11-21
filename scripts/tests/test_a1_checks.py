@@ -970,7 +970,7 @@ def test_cli_cars_runs_item_b_for_every_car(monkeypatch, tmp_path):
                                  data=a1.png_header(640, 480))
     code, text, seam = run_cli(["cars", "--evidence", str(tmp_path)], world, monkeypatch,
                                client=AsyncFakeClient(world, reads, shot))
-    assert len(seam.cars) == 3
+    assert len(seam.cars) == 3  # the emulated cars only: the sim robot of the fleet is not driven here
     assert code == 1, text  # one capability list for three different cars: two of them are wrong
     assert "CHECK capabilities" in text and "CHECK snapshot" in text and "CHECK jaws" in text
 

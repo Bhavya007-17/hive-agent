@@ -1321,9 +1321,12 @@ def test_real_notes_record_the_open_conflicts():
 
 
 def test_real_body_files_match_the_laptop_fleet_ids():
-    ids = {robot["id"] for robot in fleet.load_fleet(REPO / "fleet.laptop.yaml")["robots"]}
+    robots = fleet.load_fleet(REPO / "fleet.laptop.yaml")["robots"]
+    ids = {robot["id"] for robot in robots}
+    emulated = {robot["id"] for robot in robots if robot["emulated"]}  # a sim robot has no emulator overlay
+    assert emulated and emulated != ids
     assert {p.name for p in REAL_ROBOTS.glob("*.yaml")} == (
-        {f"{rid}.yaml" for rid in ids} | {f"{rid}.emulated.yaml" for rid in ids})
+        {f"{rid}.yaml" for rid in ids} | {f"{rid}.emulated.yaml" for rid in emulated})
 
 
 @pytest.mark.parametrize("robot_id", ROBOT_IDS)

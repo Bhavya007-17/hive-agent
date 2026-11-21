@@ -354,7 +354,7 @@ def _robots(root, environ, wanted):
 
 
 def _probe_fleet_robot(root, profile, robot, args, say, connect):
-    evidence = fleet.evidence_of(robot)
+    evidence = "sim" if robot.get("sim", False) else fleet.evidence_of(robot)  # a sim robot: neither class
     label = f"{robot['id']} ({evidence})"
     if robot.get("placeholder", False):
         return [f"{label}: is a placeholder in fleet.{profile}.yaml (no ip yet); fill it before probing"]

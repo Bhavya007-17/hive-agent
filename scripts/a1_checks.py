@@ -1088,7 +1088,8 @@ def _laptop_cars(root, environ):
     if profile != "laptop":
         raise CheckError(f"the active profile is {profile!r}: these checks drive emulated cars, which exist only in "
                          "profile 'laptop', and never a real car")
-    return cast(root, "laptop")
+    emulated = {car["id"] for car in fleet.emulated_cars(fleet.load_fleet(Path(root) / "fleet.laptop.yaml"))}
+    return tuple(car for car in cast(root, "laptop") if car.ident in emulated)  # never the fleet's sim robot
 
 
 # ------------------------------------------------------------------------------------------------ drivers

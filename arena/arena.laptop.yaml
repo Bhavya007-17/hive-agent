@@ -86,6 +86,19 @@ teach:
         sensor: camera
         taught_at: '2026-11-19T17:47:12+00:00'
         topic: /camera/raw
+      sim_amr_01:
+        evidence: emulated
+        image: {height: 480, path: runs/teach/laptop/sim_amr_01/work_area_20261121T045827Z.png, sha256: 48def4ccbc61f396756b8896536e4a1d931280ab29252c1e47ac7820df937f88,
+          width: 640}
+        polygon_px:
+        - [0.0, 290.0]
+        - [639.0, 290.0]
+        - [639.0, 479.0]
+        - [0.0, 479.0]
+        profile: laptop
+        sensor: camera
+        taught_at: '2026-11-21T04:59:05+00:00'
+        topic: /camera/camera/color/image_raw
   routes:
     pickup_corridor:
       lidar_01:
@@ -106,4 +119,21 @@ teach:
         scan: {angle_increment_rad: 0.017501909285783768, angle_min_rad: -3.1415927410125732, beams: 360}
         sensor: lidar
         taught_at: '2026-11-19T21:10:16+00:00'
+        topic: /scan
+      sim_amr_01:
+        baseline_m: [6.2792, 6.2518, 6.2296, 6.201, 6.1413, 6.1258, 6.0953, 6.0756, 6.0592, 6.0258, 6.0037, 5.994, 2.3703,
+          2.2895, 2.2578, 2.224, 2.1752, 2.1604, 2.1539, 2.1476, 2.1511, 2.1504, 2.1537, 2.169, 2.218, 2.2466, 2.2982, 2.3673,
+          5.9877, 6.0042, 6.0185, 6.0515, 6.0731, 6.0951, 6.1268, 6.1446, 6.1946, 6.2265, 6.2418, 6.2882]
+        baseline_scans: 5
+        beams: [160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181,
+          182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199]
+        bearing_deg: [-20.0, 20.0]
+        distance_m: [0.5, 3.0]
+        evidence: emulated
+        profile: laptop
+        record: runs/teach/laptop/sim_amr_01/pickup_corridor_20261121T045821Z.record.json
+        record_sha256: 073331d1604e6f8a5c80cf703eea1982617ffc1e5688e13bfd2d2bbd4d6cf09e
+        scan: {angle_increment_rad: 0.017501894384622574, angle_min_rad: -3.141590118408203, beams: 360}
+        sensor: lidar
+        taught_at: '2026-11-21T04:58:24+00:00'
         topic: /scan
