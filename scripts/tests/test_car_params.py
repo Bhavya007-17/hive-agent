@@ -38,6 +38,7 @@ def copy_root(tmp_path):
     for name in ("fleet.laptop.yaml", "fleet.desktop.yaml"):
         shutil.copy(REPO / name, root / name)
     shutil.copytree(REPO / "robots", root / "robots")
+    shutil.copytree(REPO / "arena", root / "arena")  # A6: a slam car's goal fence is the arena boundary
     return root
 
 
@@ -188,8 +189,11 @@ def test_unknown_wheel_base_refused(tmp_path):
     """Without timed_move (whose binding needs the wheel base) the body loads; the guard still needs it."""
     root = copy_root(tmp_path)
     edit_yaml(body_path(root, "lidar_01"), lambda d: set_drive_fact(
-        "wheel_base_m", {"value": None, "evidence": {"class": "unknown"}})({**d, "primitives": ["read", "check_fresh",
-                                                                                                "stop", "wait"]}))
+        "wheel_base_m", {"value": None, "evidence": {"class": "unknown"}})({
+            **d, "primitives": ["read", "check_fresh", "stop", "wait"],
+            "skills": {k: v for k, v in d["skills"].items() if k != "navigate_to"},  # A6: it needs the nav primitives
+            "agenticros": {**d["agenticros"], "capabilities": ["list_topics", "subscribe_once"]},
+            "localization": {"method": "none"}}))
     with pytest.raises(car_params.CarParamsError) as excinfo:
         car_params.resolve(root, "lidar_01", "laptop")
     print("REJECTED: " + str(excinfo.value))
@@ -334,6 +338,7 @@ EXPECTED = {
         "types": {"cmd_vel": "geometry_msgs/msg/Twist", "lidar": None, "camera": "sensor_msgs/msg/Image",
                   "gripper": None},
         "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "inferred"}, "wheel_start_mps": COMMISSIONED_FLOOR,
+        "localization": "none", "workspace": None,
     },
     "lidar_01": {
         "schema": "hive.car-params.v1", "robot_id": "lidar_01", "profile": "laptop", "emulated": True,
@@ -342,6 +347,10 @@ EXPECTED = {
         "types": {"cmd_vel": "geometry_msgs/msg/Twist", "lidar": "sensor_msgs/msg/LaserScan", "camera": None,
                   "gripper": None},
         "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "declared"}, "wheel_start_mps": COMMISSIONED_FLOOR,
+        # A6: localization slam -> the goal fence is the laptop arena's boundary (map frame = arena frame)
+        "localization": "slam",
+        "workspace": {"x_min": 0.0, "x_max": 4.0, "y_min": 0.0, "y_max": 3.0, "frame": "map",
+                      "source": "arena/arena.laptop.yaml boundary"},
     },
     "gripper_01": {
         "schema": "hive.car-params.v1", "robot_id": "gripper_01", "profile": "laptop", "emulated": True,
@@ -350,10 +359,29 @@ EXPECTED = {
         "types": {"cmd_vel": "geometry_msgs/msg/Twist", "lidar": None, "camera": None,
                   "gripper": "std_msgs/msg/Bool"},
         "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "inferred"}, "wheel_start_mps": COMMISSIONED_FLOOR,
+        "localization": "none", "workspace": None,
     },
 }
 KEY_ORDER = ["schema", "robot_id", "profile", "emulated", "kind", "domain_id", "rosbridge_url", "features", "topics",
-             "types", "caps", "wheel_base_m", "wheel_start_mps"]
+             "types", "caps", "wheel_base_m", "wheel_start_mps", "localization", "workspace"]
+
+
+def test_slam_car_without_an_arena_file_refused(tmp_path):
+    root = copy_root(tmp_path)
+    (root / "arena" / "arena.laptop.yaml").unlink()
+    with pytest.raises(car_params.CarParamsError) as excinfo:
+        car_params.resolve(root, "lidar_01", "laptop")
+    print("REJECTED: " + str(excinfo.value))
+    assert "localization slam needs the arena boundary" in str(excinfo.value)
+    assert car_params.resolve(root, "camera_01", "laptop")["workspace"] is None  # no slam, no arena needed
+
+
+def test_slam_car_with_an_inverted_boundary_refused(tmp_path):
+    root = copy_root(tmp_path)
+    edit_yaml(root / "arena" / "arena.laptop.yaml",
+              lambda d: {**d, "boundary": {**d["boundary"], "x_min": 5.0}})
+    with pytest.raises(car_params.CarParamsError, match="finite x_min < x_max"):
+        car_params.resolve(root, "lidar_01", "laptop")
 
 
 def test_kind_and_caps_come_from_the_body(tmp_path):

@@ -191,16 +191,32 @@ actuators:
       v_start_mps: {value: null, evidence: {class: unknown}}
       w_start_radps: {value: null, evidence: {class: unknown}}
       wheel_start_mps: {value: null, evidence: {class: unknown}}
-primitives: [read, check_fresh, timed_move, stop, wait]
+primitives: [read, check_fresh, timed_move, stop, wait, nav_goal, path_check, save_map]
 skills:
   scan_route: {requires: [read, check_fresh, lidar.topic, lidar.type]}
-localization: {method: none}
+  # A6: the footprint and the laser mount are needed by the agent machine's nav stack, not by the skill:
+  # scripts/nav_params.py refuses to start it while one is unknown on the profile (desktop: until measured), and
+  # without the stack localization is never ok, so navigate_to is refused LOCALIZATION_INVALID
+  navigate_to: {requires: [check_fresh, read, nav_goal, path_check, stop, frames.base]}
+localization:
+  method: slam
+  note: >-
+    the car has no encoders and publishes no TF: the agent machine runs, in the car's domain, rtabmap icp_odometry
+    on /scan, slam_toolbox online_async and Nav2 (hive_car_stack/launch/nav_stack.launch.py); no AMCL
 frames:
-  base: {value: null, evidence: {class: unknown}}
+  base:
+    value: base_footprint
+    evidence:
+      class: inferred
+      note: >-
+        a frame of ours, not of the car: lid-bot-ws starts no robot_state_publisher and nothing on the car publishes
+        TF; hive_car_stack's nav stack publishes odom -> base_footprint -> base_link -> laser
 safety:
   v_max_mps: 0.30
   w_max_radps: 2.0
   note: "policy of ours (the A1 deadband sweep range), not a car property; was hive_car_stack/config/guard_caps.yaml"
 places:
   parked_at: {value: null, evidence: {class: unknown}}
-agenticros: {kind: rover, capabilities: [gripper_set, list_topics, subscribe_once, take_snapshot, timed_move]}
+agenticros:
+  kind: rover
+  capabilities: [gripper_set, list_topics, nav_goal, path_check, save_map, subscribe_once, take_snapshot, timed_move]

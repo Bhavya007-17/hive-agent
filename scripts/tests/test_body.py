@@ -957,8 +957,8 @@ LINT_REJECTED = [
                  "got -0.15", id="emulated_floor_negative"),
     pytest.param(lambda: {**good_files(),
                           "lidar_01.yaml": with_top(body_data(), primitives=["read", "check_fresh", "nav_goal"])},
-                 ("lidar_01",), "FAIL  robots/lidar_01 (resolved): primitive 'nav_goal' has no binding in this build",
-                 id="primitive_without_binding"),
+                 ("lidar_01",), "FAIL  robots/lidar_01 (resolved): primitive 'nav_goal' has no binding: it needs "
+                 "nav_goal in agenticros.capabilities, localization.method slam", id="primitive_without_binding"),
     pytest.param(lambda: {"lidar_01.yaml": NEEDS_EMULATED,
                           "lidar_01.emulated.yaml": with_fact(emulated_data(), "lidar.rate_hz", emulated(7.2))},
                  ("lidar_01",), "FAIL  robots/lidar_01 (desktop): the desktop never takes an emulated value",
@@ -1156,7 +1156,8 @@ SAME_BRIDGE_INFERRED = {
     "drive.pwm_full_scale_mps": 0.5, "drive.pwm_max": 255, "drive.holds_last_command": True,
 }
 TWIST = {"drive.cmd_topic": "/cmd_vel", "drive.cmd_type": "geometry_msgs/msg/Twist"}
-NEW_GROUPS_UNKNOWN = ("frames.base", "places.parked_at")  # hive.body.v1: unknown in every body file
+NEW_GROUPS_UNKNOWN = ("frames.base", "places.parked_at")  # hive.body.v1: unknown in every body file (but lidar_01's
+NAV_ROBOTS = ("lidar_01",)  # frames.base, A6) | A6: localization slam and the nav capabilities
 
 # TASK_config.md section 4: robot -> {key: (evidence, value)} for every fact of the body file.
 SPEC_BODY = {
@@ -1173,8 +1174,10 @@ SPEC_BODY = {
             "drive.holds_last_command": True, "lidar.invalid_is_inf": True,
             "lidar.beams": 360, "lidar.angle_min_rad": -math.pi, "lidar.angle_max_rad": math.pi,
             "lidar.range_max_m": 12.0, "lidar.range_min_m": 0.15, "lidar.intensity_valid": 47.0,
+            # A6: a frame of ours (the agent machine's nav stack publishes it), not of the car
+            "frames.base": "base_footprint",
         }.items()},
-        **{k: ("unknown", None) for k in DRIVE_BODY_UNKNOWN + DEADBAND + NEW_GROUPS_UNKNOWN + (
+        **{k: ("unknown", None) for k in DRIVE_BODY_UNKNOWN + DEADBAND + ("places.parked_at",) + (
             "lidar.rate_hz", "lidar.sample_rate_hz", "lidar.min_detect_m", "lidar.noise_sigma_m", "lidar.dropout_prob",
             "lidar.mount_x_m", "lidar.mount_y_m", "lidar.mount_yaw_rad",
         )},
@@ -1208,8 +1211,12 @@ SPEC_GROUPS = {
     "camera_01": (["camera"], ["drive"], ["read", "check_fresh", "snapshot", "timed_move", "stop", "wait"],
                   {"capture_image": ["check_fresh", "snapshot", "camera.topic", "camera.type"],
                    "inspect_area": ["check_fresh", "snapshot", "camera.topic", "camera.type"]}),
-    "lidar_01": (["lidar"], ["drive"], ["read", "check_fresh", "timed_move", "stop", "wait"],
-                 {"scan_route": ["read", "check_fresh", "lidar.topic", "lidar.type"]}),
+    # A6: the nav primitives; navigate_to does not list the footprint or the mount (only the emulated overlay knows
+    # them on the laptop): scripts/nav_params.py refuses to start the nav stack while one is unknown
+    "lidar_01": (["lidar"], ["drive"],
+                 ["read", "check_fresh", "timed_move", "stop", "wait", "nav_goal", "path_check", "save_map"],
+                 {"scan_route": ["read", "check_fresh", "lidar.topic", "lidar.type"],
+                  "navigate_to": ["check_fresh", "read", "nav_goal", "path_check", "stop", "frames.base"]}),
     "gripper_01": ([], ["drive", "gripper"], ["read", "check_fresh", "timed_move", "stop", "gripper_set", "wait"],
                    {"pick_object": ["gripper_set", "timed_move", "gripper.topic", "gripper.type", "gripper.open_value"],
                     "place_object": ["gripper_set", "gripper.topic", "gripper.type", "gripper.open_value"]}),
@@ -1281,10 +1288,13 @@ def test_real_body_file_has_the_specified_groups(robot_id):
     assert [s["id"] for s in data["sensors"]] == sensors and [a["id"] for a in data["actuators"]] == actuators
     assert data["primitives"] == primitives
     assert {name: skill["requires"] for name, skill in data["skills"].items()} == skills
-    assert (data["morphology"], data["localization"]) == ("wheeled_ground", {"method": "none"})
+    nav = robot_id in NAV_ROBOTS
+    assert data["morphology"] == "wheeled_ground"
+    assert data["localization"]["method"] == ("slam" if nav else "none")
     assert data["identity"]["robot_id"] == robot_id
-    assert data["agenticros"] == {"kind": "rover", "capabilities": ["gripper_set", "list_topics", "subscribe_once",
-                                                                    "take_snapshot", "timed_move"]}
+    assert data["agenticros"] == {"kind": "rover", "capabilities": sorted(
+        ["gripper_set", "list_topics", "subscribe_once", "take_snapshot", "timed_move"]
+        + (["nav_goal", "path_check", "save_map"] if nav else []))}
     assert {k: v for k, v in data["safety"].items() if k != "note"} == {"v_max_mps": 0.30, "w_max_radps": 2.0}
     assert "policy of ours" in data["safety"]["note"] and "not a car property" in data["safety"]["note"]
 

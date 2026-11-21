@@ -113,8 +113,8 @@ TOP_REJECTED = [
     pytest.param(lambda: with_top(body(), skills={"scan": {"requires": ["read"], "timeout_s": 5}}),
                  "skills.scan: unknown key 'timeout_s'", id="skill_unknown_key"),
     # localization, frames, places
-    pytest.param(lambda: with_top(body(), localization={"method": "slam"}), "localization.method must be 'none'",
-                 id="localization_slam"),
+    pytest.param(lambda: with_top(body(), localization={"method": "amcl"}),
+                 "localization.method must be one of 'none' or 'slam', got 'amcl'", id="localization_unknown_method"),
     pytest.param(lambda: with_top(body(), localization={"method": "none", "map": "x"}),
                  "localization: unknown key 'map'", id="localization_unknown_key"),
     pytest.param(lambda: with_top(body(), frames={}), "fact 'frames.base': missing", id="frames_base_missing"),
@@ -477,8 +477,11 @@ def test_primitives_are_a_closed_list_and_every_one_has_a_binding_entry():
     assert schema.PRIMITIVES == ("read", "snapshot", "timed_move", "stop", "gripper_set", "nav_goal", "path_check",
                                  "save_map", "wait", "check_fresh")
     assert set(schema.PRIMITIVE_BINDINGS) == set(schema.PRIMITIVES)
-    assert [p for p, b in schema.PRIMITIVE_BINDINGS.items() if b is None] == ["nav_goal", "path_check", "save_map"]
-    assert schema.AGENTICROS_CAPABILITIES == tuple(CAPABILITIES)
+    assert [p for p, b in schema.PRIMITIVE_BINDINGS.items() if b is None] == []
+    nav = {p: b for p, b in schema.PRIMITIVE_BINDINGS.items() if b.localization is not None}
+    assert {p: (b.capability, b.localization) for p, b in nav.items()} == {
+        "nav_goal": ("nav_goal", "slam"), "path_check": ("path_check", "slam"), "save_map": ("save_map", "slam")}
+    assert schema.AGENTICROS_CAPABILITIES == tuple(sorted(CAPABILITIES + ["nav_goal", "path_check", "save_map"]))
     assert schema.EVIDENCE_CLASSES == ("declared", "observed", "measured", "inferred", "emulated", "unknown")
 
 

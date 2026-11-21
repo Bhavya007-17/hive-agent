@@ -2,11 +2,11 @@
   "name": "hive-rc",
   "version": "0.1.0",
   "private": true,
-  "description": "HIVE RC car verbs for AgenticROS missions: a bounded move through the cmd guard, and the gripper.",
+  "description": "HIVE RC car verbs for AgenticROS missions: a bounded move through the cmd guard, the gripper, and Nav2 on the agent machine (goal, path check, map save).",
   "synapse": {
     "id": "hive-rc",
     "displayName": "HIVE RC car",
-    "description": "Bounded moves via the HIVE cmd guard, and the gripper: ROS topic publishes, no code.",
+    "description": "Bounded moves via the HIVE cmd guard, the gripper, Nav2 goals and path checks, and slam_toolbox map saving: ROS topics, actions and services, no code.",
     "capabilities": [
       {
         "id": "timed_move",
@@ -71,6 +71,77 @@
           "kind": "external_ros_node",
           "topic": "/gripper_open",
           "msg_type": "std_msgs/msg/Bool"
+        }
+      },
+      {
+        "id": "nav_goal",
+        "verb": "navigate",
+        "description": "Drive to a map-frame pose with Nav2 (navigate_to_pose, nav2_msgs/action/NavigateToPose). Nav2 runs on the agent machine in the car's domain and drives only through the HIVE cmd guard (/hive/cmd_vel_nav). A mission step must pass inputs {\"goal\": {\"pose\": {\"header\": {\"frame_id\": \"map\"}, \"pose\": {\"position\": {\"x\": m, \"y\": m, \"z\": 0}, \"orientation\": {\"x\": 0, \"y\": 0, \"z\": sin(yaw/2), \"w\": cos(yaw/2)}}}}}. The goal is checked against the robot's workspaceLimits before Nav2 sees it. Interruptible: mission_cancel cancels the Nav2 goal (HIVE agent patch v2). Success is the action's result, not an arrival check.",
+        "inputs": {
+          "goal": {
+            "type": "object",
+            "description": "The complete nav2_msgs/action/NavigateToPose goal (pose: geometry_msgs/PoseStamped in frame map)."
+          }
+        },
+        "outputs": {
+          "success": {"type": "boolean", "description": "True when the action ended with success."},
+          "goal_status": {"type": "number", "description": "action_msgs/GoalStatus of the end (4 succeeded, 5 canceled, 6 aborted); null when unknown."},
+          "error_code": {"type": "number", "description": "Nav2's NavigateToPose error code (0 none)."}
+        },
+        "interruptible": true,
+        "blocks_base": true,
+        "requires": ["base", "lidar"],
+        "implementation": {
+          "kind": "external_ros_node",
+          "action": "navigate_to_pose",
+          "msg_type": "nav2_msgs/action/NavigateToPose"
+        }
+      },
+      {
+        "id": "path_check",
+        "verb": "plan",
+        "description": "Ask Nav2's planner for a path to a map-frame pose without moving (compute_path_to_pose, nav2_msgs/action/ComputePathToPose). A mission step must pass inputs {\"goal\": {\"goal\": <geometry_msgs/PoseStamped in frame map>, \"use_start\": false, \"planner_id\": \"\"}}. Nothing moves.",
+        "inputs": {
+          "goal": {
+            "type": "object",
+            "description": "The complete nav2_msgs/action/ComputePathToPose goal."
+          }
+        },
+        "outputs": {
+          "success": {"type": "boolean", "description": "True when the planner returned a path."},
+          "goal_status": {"type": "number", "description": "action_msgs/GoalStatus of the end; null when unknown."},
+          "path": {"type": "object", "description": "nav_msgs/Path from the start to the goal."},
+          "error_code": {"type": "number", "description": "Nav2's ComputePathToPose error code (0 none)."}
+        },
+        "interruptible": true,
+        "blocks_base": false,
+        "requires": ["lidar"],
+        "implementation": {
+          "kind": "external_ros_node",
+          "action": "compute_path_to_pose",
+          "msg_type": "nav2_msgs/action/ComputePathToPose"
+        }
+      },
+      {
+        "id": "save_map",
+        "verb": "save",
+        "description": "Save the live slam_toolbox map to files (/slam_toolbox/save_map, slam_toolbox/srv/SaveMap): <name>.pgm and <name>.yaml on the agent machine. A mission step must pass inputs {\"request\": {\"name\": {\"data\": \"<absolute path without extension>\"}}}. Nothing moves.",
+        "inputs": {
+          "request": {
+            "type": "object",
+            "description": "{\"name\": {\"data\": \"<path without extension>\"}} (slam_toolbox/srv/SaveMap request)."
+          }
+        },
+        "outputs": {
+          "success": {"type": "boolean", "description": "True when the service answered."},
+          "result": {"type": "number", "description": "slam_toolbox SaveMap result (0 success)."}
+        },
+        "interruptible": false,
+        "requires": ["lidar"],
+        "implementation": {
+          "kind": "external_ros_node",
+          "service": "/slam_toolbox/save_map",
+          "msg_type": "slam_toolbox/srv/SaveMap"
         }
       }
     ]

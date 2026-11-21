@@ -22,6 +22,7 @@ import os
 import sys
 from pathlib import Path
 
+import arena
 import body
 import fleet
 
@@ -147,6 +148,28 @@ def _floor(robot_id, facts):
     return {"value": value, "evidence": fact["evidence"]}
 
 
+def _workspace(root, robot_id, profile):
+    """A6: the goal fence of a robot with localization slam = the boundary of arena/arena.<profile>.yaml, in the
+    arena frame (the nav stack starts SLAM at the car's arena start pose, so map frame = arena frame)."""
+    path = Path(root) / "arena" / f"arena.{profile}.yaml"
+    try:
+        data = arena.load_arena(path)
+    except arena.ArenaError as exc:
+        raise CarParamsError(f"{robot_id}: localization slam needs the arena boundary: {exc}") from exc
+    bound = data.get("boundary") if isinstance(data, dict) else None
+    keys = ("x_min", "x_max", "y_min", "y_max")
+    if not (isinstance(bound, dict) and all(_finite(bound.get(k)) for k in keys)
+            and bound["x_min"] < bound["x_max"] and bound["y_min"] < bound["y_max"]):
+        raise CarParamsError(f"{robot_id}: localization slam needs a boundary with finite x_min < x_max and y_min < "
+                             f"y_max in {path.name}, got {bound!r}")
+    return {"x_min": float(bound["x_min"]), "x_max": float(bound["x_max"]), "y_min": float(bound["y_min"]),
+            "y_max": float(bound["y_max"]), "frame": "map", "source": f"arena/{path.name} boundary"}
+
+
+def _finite(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def resolve(root, robot_id, profile):
     """The A1 parameters of one car (schema hive.car-params.v1) as a new dict. Raises CarParamsError."""
     root = Path(root)
@@ -158,6 +181,7 @@ def resolve(root, robot_id, profile):
     facts = body.resolved_facts(loaded)
     topics, types = _streams(robot_id, robot, facts, profile)
     present = {feature for feature, key, _, _ in STREAMS if topics[key] is not None}
+    localization = loaded.model.localization.method
     return {
         "schema": PARAMS_SCHEMA,
         "robot_id": robot_id,
@@ -172,6 +196,8 @@ def resolve(root, robot_id, profile):
         "caps": {key: float(loaded.safety[key]) for key in CAP_KEYS},
         "wheel_base_m": _wheel_base(robot_id, facts),
         "wheel_start_mps": _floor(robot_id, facts),
+        "localization": localization,
+        "workspace": _workspace(root, robot_id, profile) if localization == "slam" else None,
     }
 
 

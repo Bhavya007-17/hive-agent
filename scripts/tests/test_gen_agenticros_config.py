@@ -28,15 +28,18 @@ GEN_PY = REPO / "scripts" / "gen_agenticros_config.py"
 ROBOT_IDS = ("camera_01", "lidar_01", "gripper_01")
 EXCLUDED = ("drive_base", "publish_topic", "navigate_to_place", "measure_depth", "save_place", "list_places")
 ALLOWLIST = ["gripper_set", "list_topics", "subscribe_once", "take_snapshot", "timed_move"]
+NAV = ["nav_goal", "path_check", "save_map"]  # A6: only a body with localization slam
 SAFETY = {"maxAngularVelocity": 2.0, "maxLinearVelocity": 0.3}
+# A6: the laptop arena's boundary (arena/arena.laptop.yaml); the SLAM map frame is the arena frame
+FENCE = {"xMax": 4.0, "xMin": 0.0, "yMax": 3.0, "yMin": 0.0}
 SYNAPSE_REWRITE = re.compile(r"^/([^/]+)/cmd_vel$", re.IGNORECASE)  # synapse-claude-code/src/tools.ts:1375
 
 
-def expected(robot_id, port, features, bindings, camera=""):
-    robot = {"cameraTopic": camera, "capabilities": ALLOWLIST, "default": True, "id": robot_id, "kind": "rover",
-             "name": robot_id, "namespace": "",
+def expected(robot_id, port, features, bindings, camera="", nav=False):
+    robot = {"cameraTopic": camera, "capabilities": sorted(ALLOWLIST + (NAV if nav else [])), "default": True,
+             "id": robot_id, "kind": "rover", "name": robot_id, "namespace": "",
              "profile": {"bindings": bindings, "features": features, "schema": "synapse.profile.v1"},
-             "safety": SAFETY}
+             "safety": {**SAFETY, "workspaceLimits": FENCE} if nav else SAFETY}
     return {
         "robot": {"cameraTopic": camera, "name": robot_id, "namespace": ""},
         "robots": [robot],
@@ -51,13 +54,14 @@ def expected(robot_id, port, features, bindings, camera=""):
 EXPECTED = {
     "camera_01": expected("camera_01", 9091, ["base", "camera"],
                           {"camera.rgb": "/camera/raw", "cmd_vel": "/hive/cmd_vel_in"}, camera="/camera/raw"),
-    "lidar_01": expected("lidar_01", 9092, ["base", "lidar"], {"cmd_vel": "/hive/cmd_vel_in", "lidar": "/scan"}),
+    "lidar_01": expected("lidar_01", 9092, ["base", "lidar"], {"cmd_vel": "/hive/cmd_vel_in", "lidar": "/scan"},
+                         nav=True),
     "gripper_01": expected("gripper_01", 9093, ["base", "gripper"], {"cmd_vel": "/hive/cmd_vel_in"}),
 }
 # What the built core advertises per car: builtins first (capabilities.ts:101-222 order), then the skill's.
 EXPECTED_CAPABILITIES = {
     "camera_01": ["take_snapshot", "list_topics", "subscribe_once", "timed_move"],
-    "lidar_01": ["list_topics", "subscribe_once", "timed_move"],
+    "lidar_01": ["list_topics", "subscribe_once", "timed_move", "nav_goal", "path_check", "save_map"],
     "gripper_01": ["list_topics", "subscribe_once", "timed_move", "gripper_set"],
 }
 # Per config file, with the built core: parseConfig; the keys it dropped (its zod schemas strip unknown keys
@@ -105,6 +109,7 @@ def copy_root(tmp_path):
     for name in ("fleet.laptop.yaml", "fleet.desktop.yaml"):
         shutil.copy(REPO / name, root / name)
     shutil.copytree(REPO / "robots", root / "robots")
+    shutil.copytree(REPO / "arena", root / "arena")  # A6: a slam robot's workspaceLimits = the arena boundary
     return root
 
 
@@ -186,7 +191,32 @@ GATE_BREAKS = [
                  id="allowlist_missing"),
     pytest.param(lambda c: c["robots"].append(copy.deepcopy(c["robots"][0])), "robots must hold exactly one robot",
                  id="two_robots"),
+    pytest.param(lambda c: c["robots"][0]["safety"].pop("workspaceLimits"),
+                 "robots[0].safety.workspaceLimits must be the arena boundary", id="fence_missing"),
+    pytest.param(lambda c: c["robots"][0]["safety"]["workspaceLimits"].update(xMax=40.0),
+                 "robots[0].safety.workspaceLimits must be the arena boundary", id="fence_wider"),
+    pytest.param(lambda c: c["robots"][0]["capabilities"].remove("nav_goal"), "robots[0].capabilities must be",
+                 id="nav_goal_missing"),
 ]
+
+
+def test_gate_rejects_nav_capabilities_on_a_robot_without_slam():
+    params = car_params.resolve(REPO, "camera_01", "laptop")
+    config = mutated("camera_01", lambda c: c["robots"][0]["capabilities"].extend(NAV))
+    problems = gen.config_problems(config, params)
+    print("REJECTED: " + " | ".join(problems))
+    assert any("robots[0].capabilities must be" in p for p in problems), problems
+    fenced = mutated("camera_01", lambda c: c["robots"][0]["safety"].update(workspaceLimits=FENCE))
+    problems = gen.config_problems(fenced, params)
+    assert any("workspaceLimits only on a robot with localization slam" in p for p in problems), problems
+
+
+def test_generator_refuses_a_slam_robot_without_an_arena_boundary(tmp_path, capsys):
+    root = copy_root(tmp_path)
+    edit_yaml(root / "arena" / "arena.laptop.yaml", lambda d: {k: v for k, v in d.items() if k != "boundary"})
+    code, _, err = run_main(capsys, "--root", str(root), "--profile", "laptop", "--stdout", "lidar_01")
+    show(capsys, err)
+    assert code == 1 and "boundary" in err
 
 
 @pytest.mark.parametrize("change, expect", GATE_BREAKS)
@@ -308,13 +338,15 @@ def test_kind_and_safety_come_from_the_body(tmp_path):
     edit_yaml(root / "robots" / "lidar_01.yaml", lambda d: {**d, "agenticros": {**d["agenticros"], "kind": "amr"},
                                                             "safety": {**d["safety"], "v_max_mps": 0.25}})
     robot = generated("lidar_01", root)["robots"][0]
-    assert robot["kind"] == "amr" and robot["safety"] == {"maxAngularVelocity": 2.0, "maxLinearVelocity": 0.25}
+    assert robot["kind"] == "amr" and robot["safety"] == {"maxAngularVelocity": 2.0, "maxLinearVelocity": 0.25,
+                                                          "workspaceLimits": FENCE}
     assert generated("camera_01", root)["robots"][0]["safety"] == SAFETY
 
 
 def test_the_body_schema_allows_exactly_the_allowlist():
-    """agenticros.capabilities of a body is a subset of what the generator puts in every config."""
-    assert AGENTICROS_CAPABILITIES == gen.ALLOWLIST == tuple(ALLOWLIST)
+    """agenticros.capabilities of a body is a subset of what the generator can put in a config."""
+    assert gen.ALLOWLIST == tuple(ALLOWLIST) and gen.NAV_CAPABILITIES == tuple(NAV)
+    assert AGENTICROS_CAPABILITIES == tuple(sorted(ALLOWLIST + NAV))
 
 
 def test_write_refuses_desktop_placeholders_and_check_skips_them(tmp_path, capsys):

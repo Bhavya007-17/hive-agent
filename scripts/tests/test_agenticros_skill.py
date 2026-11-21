@@ -112,14 +112,41 @@ def wanted():
         "gripper_set": {"verb": "grip", "requires": ["gripper"], "interruptible": False, "blocks_base": None,
                         "implementation": {"kind": "external_ros_node", "topic": gripper_topic,
                                            "msg_type": gripper_type}},
+        # A6: Nav2 and slam_toolbox on the agent machine, in the car's domain (the phase's exact names and types)
+        "nav_goal": {"verb": "navigate", "requires": ["base", "lidar"], "interruptible": True, "blocks_base": True,
+                     "implementation": {"kind": "external_ros_node", "action": "navigate_to_pose",
+                                        "msg_type": "nav2_msgs/action/NavigateToPose"}},
+        "path_check": {"verb": "plan", "requires": ["lidar"], "interruptible": True, "blocks_base": False,
+                       "implementation": {"kind": "external_ros_node", "action": "compute_path_to_pose",
+                                          "msg_type": "nav2_msgs/action/ComputePathToPose"}},
+        "save_map": {"verb": "save", "requires": ["lidar"], "interruptible": False, "blocks_base": None,
+                     "implementation": {"kind": "external_ros_node", "service": "/slam_toolbox/save_map",
+                                        "msg_type": "slam_toolbox/srv/SaveMap"}},
     }
+
+
+# An action or service capability takes its whole goal / request as one object input (external-capability.ts:57-66)
+REQUEST_INPUT = {"action": "goal", "service": "request"}
+
+
+def _request_problems(cid, cap, kind):
+    key = REQUEST_INPUT[kind]
+    problems = [] if f'"{key}"' in cap.get("description", "") else [
+        f'{cid}: the description must tell a mission step to pass "{key}"']
+    if ((cap.get("inputs") or {}).get(key) or {}).get("type") != "object":
+        problems.append(f"{cid}: inputs.{key} must be an object input")
+    return problems
 
 
 def capability_problems(cap, want):
     cid = cap.get("id")
     problems = [f"{cid}: {key} must be {value!r}, got {cap.get(key)!r}"
                 for key, value in want.items() if cap.get(key) != value]
-    topic = (cap.get("implementation") or {}).get("topic") or ""
+    impl = cap.get("implementation") or {}
+    for kind in REQUEST_INPUT:
+        if kind in impl:
+            return problems + _request_problems(cid, cap, kind)
+    topic = impl.get("topic") or ""
     if topic == "/cmd_vel" or SYNAPSE_REWRITE.match(topic):
         problems.append(f"{cid}: topic {topic!r} is a car command topic or matches Synapse's cmd_vel rewrite")
     inputs = cap.get("inputs") or {}
@@ -183,6 +210,20 @@ BREAKS = [
                  id="no_publish_hint"),
     pytest.param(lambda p: cap(p, "timed_move")["inputs"].pop("mode"), "timed_move: inputs.mode must say",
                  id="no_mode_input"),
+    pytest.param(lambda p: cap(p, "nav_goal").update(interruptible=False), "nav_goal: interruptible must be True",
+                 id="nav_not_interruptible"),
+    pytest.param(lambda p: cap(p, "nav_goal")["implementation"].update(action="/navigate_to_place"),
+                 "nav_goal: implementation must be", id="nav_wrong_action"),
+    pytest.param(lambda p: cap(p, "nav_goal").update(requires=["base"]), "nav_goal: requires must be",
+                 id="nav_requires_lidar"),
+    pytest.param(lambda p: cap(p, "path_check").update(blocks_base=True), "path_check: blocks_base must be False",
+                 id="path_blocks_base"),
+    pytest.param(lambda p: cap(p, "path_check")["inputs"].pop("goal"), "path_check: inputs.goal must be",
+                 id="path_no_goal_input"),
+    pytest.param(lambda p: cap(p, "save_map").update(description="Save the map."),
+                 'save_map: the description must tell a mission step to pass "request"', id="save_no_request_hint"),
+    pytest.param(lambda p: cap(p, "save_map")["implementation"].update(msg_type="nav2_msgs/srv/SaveMap"),
+                 "save_map: implementation must be", id="save_wrong_type"),
 ]
 
 
@@ -224,12 +265,12 @@ def test_real_manifest_is_the_package_asked_for():
 
 def test_real_capabilities_pass_the_built_schema():
     caps = real_manifest()["synapse"]["capabilities"]
-    assert run_core(SCHEMA_CHECK, json.dumps(caps)) == [{"ok": True}, {"ok": True}]
+    assert run_core(SCHEMA_CHECK, json.dumps(caps)) == [{"ok": True}] * len(wanted())
 
 
 def test_built_loader_reads_the_package_from_its_directory():
     caps = run_core(LOADER_CHECK, json.dumps(["agenticros/skills/hive-rc"]))
-    assert [c["id"] for c in caps] == ["timed_move", "gripper_set"]
+    assert [c["id"] for c in caps] == ["timed_move", "gripper_set", "nav_goal", "path_check", "save_map"]
     want = wanted()
     for loaded in caps:
         assert loaded["source"] == {"kind": "skill", "skillId": "hive-rc", "package": "hive-rc", "path": str(SKILL_DIR)}

@@ -34,6 +34,10 @@ SKILL_PATH = "agenticros/skills/hive-rc"  # a package directory: the loader read
 GUARD_DIRECT_TOPIC = "/hive/cmd_vel_in"  # contract G1: the guard's AgenticROS input
 PROFILE_SCHEMA = "synapse.profile.v1"
 ALLOWLIST = ("gripper_set", "list_topics", "subscribe_once", "take_snapshot", "timed_move")
+# A6: hive-rc's Nav2 / slam_toolbox capabilities, allowed only for a body with localization slam; such a robot's
+# safety carries workspaceLimits = the arena boundary (Synapse rejects a nav goal outside it before Nav2 sees it,
+# core/src/external-capability.ts:191-199).
+NAV_CAPABILITIES = ("nav_goal", "path_check", "save_map")
 # Builtins kept off the allowlist (core/src/capabilities.ts:101-222): drive_base publishes the literal /cmd_vel
 # (core/src/mission-bindings.ts:34-47), publish_topic publishes anywhere; the others need depth or Nav2 or keep
 # places under $HOME.
@@ -92,7 +96,31 @@ def _mapping(value, key):
     return item if isinstance(item, dict) else {}
 
 
-def _robot_problems(robots):
+def allowlist_for(params):
+    """The capability allowlist of one car: ALLOWLIST, plus NAV_CAPABILITIES for a body with localization slam."""
+    return sorted(ALLOWLIST + (NAV_CAPABILITIES if params.get("localization") == "slam" else ()))
+
+
+def fence_for(params):
+    """Synapse workspaceLimits of a slam car (its resolved arena boundary), None for any other car."""
+    ws = params.get("workspace")
+    if params.get("localization") != "slam" or ws is None:
+        return None
+    return {"xMax": ws["x_max"], "xMin": ws["x_min"], "yMax": ws["y_max"], "yMin": ws["y_min"]}
+
+
+def _fence_problems(robot, params):
+    fence = _mapping(robot, "safety").get("workspaceLimits")
+    want = fence_for(params)
+    if want is None:
+        return [] if fence is None else ["robots[0].safety.workspaceLimits only on a robot with localization slam"]
+    if fence != want:
+        return [f"robots[0].safety.workspaceLimits must be the arena boundary {want} (map frame = arena frame), "
+                f"got {fence!r}"]
+    return []
+
+
+def _robot_problems(robots, params):
     if not (isinstance(robots, list) and len(robots) == 1 and isinstance(robots[0], dict)):
         shape = f"{len(robots)} entries" if isinstance(robots, list) else type(robots).__name__
         return [f"robots must hold exactly one robot (this car), got {shape}"]
@@ -106,9 +134,9 @@ def _robot_problems(robots):
                            "every capability, drive_base included"]
     problems += [f"robots[0].capabilities must not list {cap} (left out on purpose, see EXCLUDED_BUILTINS)"
                  for cap in EXCLUDED_BUILTINS if cap in allow]
-    if sorted(allow) != sorted(ALLOWLIST):
-        problems.append(f"robots[0].capabilities must be {sorted(ALLOWLIST)}, got {allow}")
-    return problems
+    if sorted(allow) != allowlist_for(params):
+        problems.append(f"robots[0].capabilities must be {allowlist_for(params)}, got {allow}")
+    return problems + _fence_problems(robot, params)
 
 
 def config_problems(config, params):
@@ -128,7 +156,7 @@ def config_problems(config, params):
     elif fallback != GUARD_DIRECT_TOPIC:
         problems.append(f"teleop.cmdVelTopic must be the guard's direct input {GUARD_DIRECT_TOPIC!r}, "
                         f"got {fallback!r}")
-    return problems + _robot_problems(config.get("robots") if isinstance(config, dict) else None)
+    return problems + _robot_problems(config.get("robots") if isinstance(config, dict) else None, params)
 
 
 # ------------------------------------------------------------------------------ generating
@@ -141,18 +169,20 @@ def build_config(params):
     bindings = {"cmd_vel": GUARD_DIRECT_TOPIC,
                 **{key: topics[feature] for feature, key in SENSOR_BINDINGS if feature in features}}
     safety = {"maxAngularVelocity": params["caps"]["w_max_radps"], "maxLinearVelocity": params["caps"]["v_max_mps"]}
+    fence = fence_for(params)
+    robot_safety = dict(safety) if fence is None else {**safety, "workspaceLimits": fence}
     config = {
         "robot": {"cameraTopic": camera, "name": rid, "namespace": ""},
         "robots": [{
             "cameraTopic": camera,
-            "capabilities": sorted(ALLOWLIST),
+            "capabilities": allowlist_for(params),
             "default": True,
             "id": rid,
             "kind": params["kind"],
             "name": rid,
             "namespace": "",
             "profile": {"bindings": bindings, "features": list(features), "schema": PROFILE_SCHEMA},
-            "safety": safety,
+            "safety": robot_safety,
         }],
         "rosbridge": {"reconnect": True, "reconnectInterval": RECONNECT_INTERVAL_MS, "url": params["rosbridge_url"]},
         "safety": dict(safety),

@@ -20,6 +20,7 @@ from hive_agent.body import PRIMITIVES, BodyLoadError, LoadedBody, load_body
 REPO = Path(__file__).resolve().parents[2]
 HFOV = "camera.hfov_deg"  # unknown in body(), required by its skill look_wide
 WHEEL = "drive.wheel_base_m"  # declared in body(), a timed_move binding fact
+NAV_PRIMITIVES = ("nav_goal", "path_check", "save_map")  # A6: Nav2 / slam_toolbox on the agent machine
 
 
 def load(tmp_path, base=None, measured_file=None, emulated_file=None, profile="laptop"):
@@ -157,8 +158,16 @@ BINDING_REFUSED = [
                           agenticros={"kind": "rover", "capabilities": ["list_topics"]}),
                  "primitive 'check_fresh' has no binding: it needs subscribe_once", id="check_fresh_without_capability"),
 ] + [pytest.param(with_top(body(), primitives=["read", name], skills={}),
-                  f"primitive '{name}' has no binding in this build",
-                  id=f"{name}_never_bound") for name in ("nav_goal", "path_check", "save_map")]
+                  f"primitive '{name}' has no binding: it needs {name} in agenticros.capabilities",
+                  id=f"{name}_without_capability") for name in NAV_PRIMITIVES
+] + [pytest.param(with_top(body(), primitives=["read", name], skills={},
+                           agenticros={"kind": "rover", "capabilities": CAPABILITIES + [name]}),
+                  f"primitive '{name}' has no binding: it needs localization.method slam",
+                  id=f"{name}_without_slam") for name in NAV_PRIMITIVES
+] + [pytest.param(with_top(body(), primitives=["read", name], skills={}, localization={"method": "slam"},
+                           agenticros={"kind": "rover", "capabilities": CAPABILITIES + [name]}),
+                  f"primitive '{name}' has no binding: it needs a lidar sensor",
+                  id=f"{name}_without_lidar") for name in NAV_PRIMITIVES]
 
 
 @pytest.mark.parametrize("base, expect", BINDING_REFUSED)
@@ -380,6 +389,21 @@ def test_a_lidar_and_gripper_body_loads(tmp_path):
     assert not any(key.startswith("camera.") for key in lb.facts)
 
 
+def test_a_slam_lidar_rover_with_the_nav_primitives_loads(tmp_path):
+    base = with_top(
+        body(), sensors=[lidar(topic=declared("/scan", contains="scan"), type=declared("sensor_msgs/msg/LaserScan",
+                                                                                      contains="LaserScan"))],
+        primitives=["read", "check_fresh", "timed_move", "stop", "wait", *NAV_PRIMITIVES],
+        skills={"go": {"requires": ["nav_goal", "path_check", "lidar.mount_x_m"]}},
+        localization={"method": "slam", "note": "slam_toolbox on the agent machine"},
+        agenticros={"kind": "rover", "capabilities": CAPABILITIES + list(NAV_PRIMITIVES)})
+    lb = load(tmp_path, base=base)
+    assert set(NAV_PRIMITIVES) <= set(lb.primitives)
+    assert lb.unknown_requirements("go") == ("lidar.mount_x_m",)
+    lb = load(tmp_path / "filled", base=with_fact(base, "lidar.mount_x_m", inferred(0.0)))
+    assert lb.unknown_requirements("go") == ()
+
+
 def test_bodies_written_by_hand_as_yaml_text_load(tmp_path):
     """Flow style, anchors and quoted commits, as the real files are written."""
     folder = tmp_path / "robots"
@@ -393,7 +417,7 @@ def test_bodies_written_by_hand_as_yaml_text_load(tmp_path):
 # ---------------------------------------------------------------- the real robots/ files
 
 REAL = {"camera_01": ("camera_post", ("capture_image", "inspect_area")),
-        "lidar_01": ("lidar_post", ("scan_route",)),
+        "lidar_01": ("lidar_post", ("scan_route", "navigate_to")),  # A6: navigate_to
         "gripper_01": ("dropoff_zone", ("pick_object", "place_object"))}
 
 

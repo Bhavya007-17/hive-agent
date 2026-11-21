@@ -47,8 +47,11 @@ PRIMITIVES = ("read", "snapshot", "timed_move", "stop", "gripper_set", "nav_goal
               "check_fresh")
 AGENTICROS_KINDS = ("amr", "arm", "drone", "rover")  # Synapse's robot kinds (core/src/config.ts:206-216)
 # The capabilities a generated AgenticROS config may allow (scripts/gen_agenticros_config.py ALLOWLIST).
-AGENTICROS_CAPABILITIES = ("gripper_set", "list_topics", "subscribe_once", "take_snapshot", "timed_move")
-LOCALIZATION_METHODS = ("none",)
+AGENTICROS_CAPABILITIES = ("gripper_set", "list_topics", "nav_goal", "path_check", "save_map", "subscribe_once",
+                           "take_snapshot", "timed_move")
+# none: no pose at all; slam: the agent machine's map + pose stack (A6: scan odometry, slam_toolbox, Nav2,
+# hive_car_stack pose_publisher) gives /hive/robot_pose and /hive/localization_state in the car's domain.
+LOCALIZATION_METHODS = ("none", "slam")
 
 ROBOT_ID_PATTERN = r"[a-z][a-z0-9_]*"
 SKILL_NAME_PATTERN = r"[a-z][a-z0-9_]*"
@@ -858,11 +861,14 @@ def sanity_problems(values):
 
 @dataclass(frozen=True)
 class Binding:
-    """What a primitive needs: an allowed AgenticROS capability, a feature, and facts of it that are known."""
+    """What a primitive needs: an allowed AgenticROS capability, a feature, facts of it that are known, and a
+    localization method (the nav primitives run against the agent machine's map stack)."""
 
     capability: str | None
     feature: str | None
     facts: tuple[str, ...]
+    localization: str | None = None
+    also: tuple[str, ...] = ()  # further features the primitive needs (no facts of theirs are checked)
 
 
 PRIMITIVE_BINDINGS = MappingProxyType({
@@ -873,9 +879,11 @@ PRIMITIVE_BINDINGS = MappingProxyType({
     "stop": Binding(None, "drive", ("drive.cmd_topic", "drive.cmd_type")),  # ros2_estop -> cmd_vel binding -> guard
     "gripper_set": Binding("gripper_set", "gripper", ("gripper.topic", "gripper.type")),
     "wait": Binding(None, None, ()),  # local to the instance
-    "nav_goal": None,  # no binding in this build: navigate_to_place is excluded
-    "path_check": None,
-    "save_map": None,
+    # A6: Nav2 / slam_toolbox in the car's domain on the agent machine; Nav2 drives only through the cmd guard
+    # (/hive/cmd_vel_nav). navigate_to_place stays excluded (gen_agenticros_config.py EXCLUDED_BUILTINS).
+    "nav_goal": Binding("nav_goal", "drive", ("drive.cmd_topic", "drive.cmd_type"), "slam", also=("lidar",)),
+    "path_check": Binding("path_check", "lidar", ("lidar.topic", "lidar.type"), "slam"),
+    "save_map": Binding("save_map", "lidar", ("lidar.topic", "lidar.type"), "slam"),
 })
 _FEATURE_KIND = {"camera": "sensor", "lidar": "sensor", "drive": "actuator", "gripper": "actuator"}
 
@@ -886,13 +894,12 @@ def binding_problems(body):
     problems = []
     for name in body.primitives:
         binding = PRIMITIVE_BINDINGS[name]
-        if binding is None:
-            problems.append(f"primitive {name!r} has no binding in this build (navigate_to_place is excluded); "
-                            "remove it from primitives")
-            continue
         needs = []
         if binding.capability is not None and binding.capability not in body.agenticros.capabilities:
             needs.append(f"{binding.capability} in agenticros.capabilities")
+        if binding.localization is not None and body.localization.method != binding.localization:
+            needs.append(f"localization.method {binding.localization}")
+        needs += [f"a {feature} {_FEATURE_KIND[feature]}" for feature in binding.also if feature not in present]
         if binding.feature is not None and binding.feature not in present:
             needs.append(f"a {binding.feature} {_FEATURE_KIND[binding.feature]}")
         else:
