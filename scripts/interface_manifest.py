@@ -353,7 +353,7 @@ def _robot(root, environ, robot_id):
 def capture(args, environ, capture_graph=capture_domain):
     """Capture one robot and write its document; the output path. Raises ManifestError / fleet.FleetError."""
     profile, robot, env = _robot(args.root, environ, args.robot_id)
-    evidence = "emulated" if robot["emulated"] else "observed"
+    evidence = fleet.evidence_of(robot)
     out = default_out_path(args.root, evidence, args.robot_id) if args.out is None else Path(args.out)
     check_out_path(evidence, out)
     for key in ("ROS_AUTOMATIC_DISCOVERY_RANGE", "ROS_STATIC_PEERS"):  # `environ` is the process environment

@@ -11,6 +11,8 @@ repo's .env. It is never guessed from the machine.
 
 A robot may name its camera stream with camera_topic + camera_type (both or neither);
 emulated_cars() hands the laptop's emulated cars to scripts/emulator_config.py.
+A robot with sim: true (Phase A5) is a simulated robot (Gazebo, scripts/sim_up.sh): emulated: false on both
+profiles, rosbridge port 9094, allowed on the laptop; it is neither emulated nor observed (evidence_of refuses it).
 
 A robot lists the code repos of its car in `repos` (Phase A3): [{name, url, commit, role, note?}], [] when none
 is known. url is https, commit is the full 40-hex pin, role is car | dependency; names are unique per robot and
@@ -39,11 +41,12 @@ HIVE_DOMAIN_ID = 77
 EMULATOR_CONTROL_DOMAIN_ID = 99
 DOMAIN_ID_MIN, DOMAIN_ID_MAX = 0, 101
 ROSBRIDGE_PORT_MIN, ROSBRIDGE_PORT_MAX = 9091, 9093
+SIM_ROSBRIDGE_PORT = 9094
 LAPTOP_IP = "127.0.0.1"
 
 TOP_KEYS = ("schema", "profile", "hive_domain_id", "emulator_control_domain_id", "robots")
 ROBOT_REQUIRED_KEYS = ("id", "ip", "domain_id", "rosbridge_port", "emulated")
-ROBOT_OPTIONAL_KEYS = ("placeholder", "camera_topic", "camera_type", "repos")
+ROBOT_OPTIONAL_KEYS = ("placeholder", "sim", "camera_topic", "camera_type", "repos")
 ROBOT_ID_PATTERN = r"[a-z][a-z0-9_]*"
 _ROBOT_ID_RE = re.compile(ROBOT_ID_PATTERN)
 REPO_REQUIRED_KEYS = ("name", "url", "commit", "role")
@@ -209,11 +212,16 @@ def _validate_robot(index, robot, profile):
         elif dom == EMULATOR_CONTROL_DOMAIN_ID:
             problems.append(f"{where}: domain_id {dom} is reserved for emulator control")
 
+    sim = robot.get("sim", False)
+    if not isinstance(sim, bool):
+        problems.append(f"{where}: sim must be a boolean, got {_type_name(sim)} {sim!r}")
     if "rosbridge_port" in robot:
         port = robot["rosbridge_port"]
         if not _is_int(port):
             problems.append(f"{where}: rosbridge_port must be an integer, got {_type_name(port)} {port!r}")
-        elif not ROSBRIDGE_PORT_MIN <= port <= ROSBRIDGE_PORT_MAX:
+        elif sim is True and port != SIM_ROSBRIDGE_PORT:
+            problems.append(f"{where}: rosbridge_port {port}: a sim robot uses port {SIM_ROSBRIDGE_PORT}")
+        elif sim is not True and not ROSBRIDGE_PORT_MIN <= port <= ROSBRIDGE_PORT_MAX:
             problems.append(
                 f"{where}: rosbridge_port {port} is out of range {ROSBRIDGE_PORT_MIN}..{ROSBRIDGE_PORT_MAX}"
             )
@@ -221,6 +229,8 @@ def _validate_robot(index, robot, profile):
     emulated = robot.get("emulated")
     if "emulated" in robot and not isinstance(emulated, bool):
         problems.append(f"{where}: emulated must be a boolean, got {_type_name(emulated)} {emulated!r}")
+    if sim is True and emulated is not False:
+        problems.append(f"{where}: a sim robot must be emulated: false (it is simulated, not emulated)")
 
     placeholder = robot.get("placeholder", False)
     placeholder_ok = isinstance(placeholder, bool)
@@ -231,8 +241,8 @@ def _validate_robot(index, robot, profile):
         problems += _repos_problems(where, robot["repos"])
 
     if profile == "laptop":
-        if emulated is False:
-            problems.append(f"{where}: laptop robots must be emulated: true")
+        if emulated is False and sim is not True:
+            problems.append(f"{where}: laptop robots must be emulated: true (or sim: true)")
         if "ip" in robot and not (isinstance(robot["ip"], str) and robot["ip"] == LAPTOP_IP):
             problems.append(f"{where}: laptop robots must have ip {LAPTOP_IP}, got {robot['ip']!r}")
         if placeholder is True:
@@ -326,6 +336,9 @@ def validate_pair(laptop, desktop):
             a, b = lap[rid].get(key), desk[rid].get(key)
             if (type(a), a) != (type(b), b):
                 problems.append(f"robot {rid!r}: {key} differs (laptop {a!r}, desktop {b!r})")
+        a, b = lap[rid].get("sim", False), desk[rid].get("sim", False)
+        if (type(a), a) != (type(b), b):
+            problems.append(f"robot {rid!r}: sim differs (laptop {a!r}, desktop {b!r})")
         missing = "<no repos key>"
         a, b = lap[rid].get("repos", missing), desk[rid].get("repos", missing)
         if a != b:
@@ -416,8 +429,8 @@ def emulated_cars(data):
     """One new dict per robot of a validated laptop fleet: what the emulator needs to start each car.
 
     Keys: id, domain_id, rosbridge_port, camera_topic and camera_type (None when the robot gives none).
-    Raises FleetError for any other profile or a fleet that does not validate (every laptop robot
-    must be emulated: true).
+    Only robots with emulated: true (a sim robot is started by scripts/sim_up.sh, not by the emulator).
+    Raises FleetError for any other profile or a fleet that does not validate.
     """
     profile = data.get("profile") if isinstance(data, dict) else None
     if profile != "laptop":
@@ -433,8 +446,16 @@ def emulated_cars(data):
             "camera_topic": robot.get("camera_topic"),
             "camera_type": robot.get("camera_type"),
         }
-        for robot in data["robots"]
+        for robot in data["robots"] if robot["emulated"]
     ]
+
+
+def evidence_of(robot):
+    """The evidence class of what is read live from a validated fleet robot: emulated (the laptop emulator) or
+    observed (a real car). Raises FleetError for a sim robot: its graph is neither."""
+    if robot.get("sim", False):
+        raise FleetError(f"{robot['id']} is a sim robot: what it publishes is neither emulated nor observed evidence")
+    return "emulated" if robot["emulated"] else "observed"
 
 
 def env_lines(env):

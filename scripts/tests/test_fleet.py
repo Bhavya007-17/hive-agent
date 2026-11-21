@@ -1110,3 +1110,58 @@ def test_real_files_list_the_car_repos(path):
     data = fleet.load_fleet(path)
     repos = {r["id"]: r["repos"] for r in data["robots"]}
     assert repos == {"camera_01": [], "lidar_01": [CAR_REPO, DEP_REPO], "gripper_01": []}
+
+
+# ---------------------------------------------------------------- a simulated robot (Phase A5): sim: true
+
+SIM = {"id": "sim_amr_01", "domain_id": 50, "rosbridge_port": 9094, "emulated": False, "sim": True}
+
+
+def with_sim(data, **changes):
+    """`data` plus the sim robot (laptop: ip 127.0.0.1; desktop: a placeholder)."""
+    out = copy.deepcopy(data)
+    extra = {"ip": "127.0.0.1"} if data["profile"] == "laptop" else {"ip": None, "placeholder": True}
+    out["robots"].append({**SIM, **extra, **changes})
+    return out
+
+
+SIM_REJECTED = [
+    pytest.param(lambda: with_sim(laptop_fleet(), sim="yes"), "laptop", "sim must be a boolean", id="sim_not_bool"),
+    pytest.param(lambda: with_sim(laptop_fleet(), emulated=True), "laptop", "a sim robot must be emulated: false",
+                 id="sim_and_emulated"),
+    pytest.param(lambda: with_robot(laptop_fleet(), 0, sim=True), "laptop", "a sim robot must be emulated: false",
+                 id="emulated_car_marked_sim"),
+    pytest.param(lambda: with_sim(laptop_fleet(), rosbridge_port=9093), "laptop", "rosbridge_port 9093",
+                 id="sim_on_a_car_port"),
+    pytest.param(lambda: with_sim(laptop_fleet(), sim=False), "laptop", "emulated: true", id="laptop_real_robot"),
+    pytest.param(lambda: with_sim(laptop_fleet(), ip="192.168.50.20"), "laptop", "127.0.0.1", id="sim_laptop_lan_ip"),
+    pytest.param(lambda: with_sim(desktop_fleet(), emulated=True), "desktop", "emulated: false",
+                 id="desktop_sim_emulated"),
+]
+
+
+@pytest.mark.parametrize("build, profile, expect", SIM_REJECTED)
+def test_sim_robot_rejected(build, profile, expect):
+    assert_rejected(fleet.validate_fleet(build(), profile), expect)
+
+
+def test_sim_robot_accepted_on_both_profiles_and_is_not_an_emulated_car():
+    lap, desk = with_sim(laptop_fleet()), with_sim(desktop_fleet())
+    assert fleet.validate_fleet(lap, "laptop") == []
+    assert fleet.validate_fleet(desk, "desktop") == []
+    assert fleet.validate_pair(lap, desk) == []
+    assert [c["id"] for c in fleet.emulated_cars(lap)] == ["camera_01", "lidar_01", "gripper_01"]
+
+
+def test_pair_rejects_sim_on_one_profile_only():
+    desk = with_sim(desktop_fleet())
+    desk["robots"][-1].pop("sim")
+    assert_rejected(fleet.validate_pair(with_sim(laptop_fleet()), desk), "sim differs")
+
+
+def test_evidence_of_refuses_a_sim_robot_and_names_the_others():
+    lap = with_sim(laptop_fleet())
+    assert fleet.evidence_of(lap["robots"][0]) == "emulated"
+    assert fleet.evidence_of(desktop_fleet()["robots"][0]) == "observed"
+    with pytest.raises(fleet.FleetError, match="sim robot"):
+        fleet.evidence_of(lap["robots"][-1])
