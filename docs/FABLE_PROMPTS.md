@@ -1,7 +1,7 @@
 # FABLE_PROMPTS — the phase plan
 
 This file holds the plan as it was pasted into the build sessions, verbatim. It is INCOMPLETE: only
-the preamble and the phases below (A0, A0E, A1, A2, A3, A4) have been pasted so far. Later phases are appended here,
+the preamble and the phases below (A0, A0E, A1, A2, A3, A4, A5) have been pasted so far. Later phases are appended here,
 unchanged, when they are pasted. Nothing in this file is written from memory, and no phase is invented.
 
 Phase ids: the pasted phase texts carry no id. The first is filed as "A0" because the preamble and
@@ -10,7 +10,7 @@ the phase refer to A0E (emulators), A1 (cmd guard) and D0 (desktop check); the s
 names the cmd guard "(A1)" and that phase builds it; the fourth is filed as "A2" because Phase A1 says the
 car params come "from the body file in A2" and that phase builds the body schema; the fifth is filed as "A3"
 because it says its search "becomes a read-only LLM context tool in A4" and it follows A2; the sixth is filed as
-"A4" because it builds that LLM context. Those labels are inferred, not pasted.
+"A4" because it builds that LLM context. The seventh is filed as "A5" because it follows A4 and names no id of its own. Those labels are inferred, not pasted.
 
 Missing from this file: Phase A0E tells the reader to load "Facts already established" in
 docs/FABLE_PROMPTS.md. That section has never been pasted. The facts A0E needed were read from the
@@ -524,4 +524,35 @@ h. b–d with a real box and a real red block (REAL).
 
 NEVER: report clear on missing data; hardcode ROIs or thresholds; accept an LLM option we didn't generate;
 deviate from any result/observation key in fake_world.py; reuse laptop teach data on the desktop.
+```
+
+## Phase A5 — prove the core is general (id inferred, see top)
+
+```text
+TASK: Prove the core is general: embody a robot it has never seen, changing data only.
+
+CONTEXT YOU MUST LOAD FIRST: $SYNAPSE/docs/simulation.md (sim-amr: Gazebo Harmonic 2-wheel AMR with lidar +
+RGB-D) and $SYNAPSE/ros2_ws/src/synapse_sim; the A2 body schema; scripts/gen_agenticros_config.py; the
+steps you took for the three cars.
+
+METHOD:
+1. Bring the sim AMR up HEADLESS in its own domain (fleet.<profile>.yaml: sim_amr_01, domain 50, rosbridge
+   9094). Log the launch you used in DECISIONS.md.
+2. Index $SYNAPSE/ros2_ws/src/synapse_sim (URDF, bridges, launch) as sim_amr_01's code. Write
+   robots/sim_amr_01.yaml citing those facts. Lint must pass.
+3. Generate its AgenticROS config, then start its guard and its instance. Teach a route and an area in sim.
+4. Run check_real.mjs against /sim_amr_01/execute_skill. Then run scan_route and capture_image through a
+   direct action client. The Executive's closed robot vocabulary doesn't know this robot; that is expected.
+5. Write docs/ADD_A_ROBOT.md: exactly the steps you just took, nothing more.
+
+SELF-CHECK — LAPTOP (or desktop if Gazebo won't run headless in WSL2) (paste output):
+a. git diff --stat since the phase start: only robots/, fleet.*.yaml, agenticros/configs/, arena/,
+   knowledge/, docs/, scripts/ — nothing under hive_agent/hive_agent.
+b. describe output for sim_amr_01.
+c. check_real 8/8; scan_route + capture_image results, labelled SIM.
+d. docs/ADD_A_ROBOT.md.
+SELF-CHECK — DESKTOP: none.
+
+NEVER: edit core code to make the sim work. If you must, stop and show me why first: that is a generality bug,
+fixed in its own commit with a test. Never label sim results as hardware.
 ```
