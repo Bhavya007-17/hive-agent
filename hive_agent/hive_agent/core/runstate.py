@@ -34,6 +34,13 @@ class RunState:
         with self._lock:
             return dict(self._beliefs)
 
+    def set_location(self, location_id):
+        """The location belief: a Hive location id the robot verifiably reached, or None (unknown)."""
+        if location_id is not None and not (isinstance(location_id, str) and location_id):
+            raise ValueError(f"location_id {location_id!r} is not a location id or None")
+        with self._lock:
+            self._beliefs = {**self._beliefs, "location_id": location_id}
+
     def admit(self, attempt_id, decide):
         """Run decide(RunView) under the lock: store its Rejection, or mark attempt_id seen and active."""
         with self._lock:

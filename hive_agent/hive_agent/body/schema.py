@@ -52,6 +52,14 @@ AGENTICROS_CAPABILITIES = ("gripper_set", "list_topics", "nav_goal", "path_check
 # none: no pose at all; slam: the agent machine's map + pose stack (A6: scan odometry, slam_toolbox, Nav2,
 # hive_car_stack pose_publisher) gives /hive/robot_pose and /hive/localization_state in the car's domain.
 LOCALIZATION_METHODS = ("none", "slam")
+# The pseudo-sensors each method gives: (id, kind, topic, type, rate_hz). The topics are the nav stack's
+# (scripts/nav_params.py POSE_TOPIC / STATE_TOPIC, cross-checked in scripts/tests); a body sensor id is its kind
+# prefix (lidar, camera...), so these ids never collide with one.
+POSE_SENSORS = MappingProxyType({
+    "none": (),
+    "slam": (("robot_pose", "pose", "/hive/robot_pose", "geometry_msgs/msg/PoseStamped", 5.0),
+             ("localization", "localization", "/hive/localization_state", "std_msgs/msg/String", 5.0)),
+})
 
 ROBOT_ID_PATTERN = r"[a-z][a-z0-9_]*"
 SKILL_NAME_PATTERN = r"[a-z][a-z0-9_]*"

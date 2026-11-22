@@ -5,8 +5,10 @@ A step's `primitive` is one of the body's primitives (schema.PRIMITIVES, bound t
 one of the core's LOCAL_STEPS, which run on the agent machine and touch no car. Validator rules (plan_problems):
 every primitive is in the body or a local step; args are exactly the primitive's and within the body's limits
 (timed_move within the body's safety caps and the guard's timed maximum; sensors are body sensors with a known
-topic and type); a check_fresh of a sensor precedes every step that consumes it (read, snapshot); commit_point
-names a step; robot_id and body_digest are the body's."""
+topic and type, or the pose pseudo-sensors of the body's localization method); a check_fresh of a sensor precedes
+every step that consumes it (read, snapshot) and a check_fresh of localization precedes every nav step (nav_goal,
+path_check: a map-frame goal x, y, yaw; the goal's workspace bound is the AgenticROS fence's, not the plan's);
+commit_point names a step; robot_id and body_digest are the body's."""
 import math
 import re
 from typing import Literal
@@ -19,7 +21,10 @@ from hive_agent.body.schema import PRIMITIVES
 SCHEMA = "hive.step-plan.v1"
 LOCAL_STEPS = ("classify", "detect", "store_image", "report")
 SENSOR_STEPS = ("read", "snapshot")  # steps that consume a sensor: need an earlier check_fresh of it
+NAV_STEPS = ("nav_goal", "path_check")  # steps that use the map pose: need an earlier check_fresh of localization
+NAV_SENSOR = "localization"
 MAX_TIMEOUT_MS = 60000  # transport bound of one MCP read, not a car limit
+MAX_NAV_TIMEOUT_MS = 120000  # one nav mission; the proto took 9-17 s per goal on the arena floor
 MAX_WAIT_S = 60.0
 _STEP_ID = r"^[a-z][a-z0-9_]{0,31}$"
 
@@ -59,12 +64,14 @@ def _number(value):
 
 
 def _sensors(body):
-    """sensor id -> kind of the body's sensors with a known topic and type."""
+    """sensor id -> kind of the body's sensors with a known topic and type, and of its pose pseudo-sensors."""
     out = {}
     for sensor in body.summary()["sensors"]:
         topic, mtype = body.facts.get(f"{sensor['id']}.topic"), body.facts.get(f"{sensor['id']}.type")
         if topic is not None and mtype is not None and topic.known and mtype.known:
             out[sensor["id"]] = sensor["kind"]
+    for sid, kind, *_ in body.pose_sensors():
+        out[sid] = kind
     return out
 
 
@@ -112,6 +119,18 @@ def _arg_problems(where, step, body, sensors):
     if p == "gripper_set":
         bad = [] if isinstance(args.get("open"), bool) else [f"{where}: open must be true or false"]
         return _keys(where, args, ("open",)) + bad
+    if p in NAV_STEPS:
+        problems = _keys(where, args, ("x", "y", "yaw", "timeout_ms"))
+        for name in ("x", "y"):
+            if name in args and not _number(args[name]):
+                problems.append(f"{where}: {name} {args[name]!r} must be a finite number")
+        yaw = args.get("yaw")
+        if "yaw" in args and not (_number(yaw) and -math.pi <= yaw <= math.pi):
+            problems.append(f"{where}: yaw {yaw!r} must be in [-pi, pi]")
+        t = args.get("timeout_ms")
+        if "timeout_ms" in args and not (isinstance(t, int) and not isinstance(t, bool) and 0 < t <= MAX_NAV_TIMEOUT_MS):
+            problems.append(f"{where}: timeout_ms {t!r} must be an integer in (0, {MAX_NAV_TIMEOUT_MS}]")
+        return problems
     if p in LOCAL_STEPS:
         bad = [k for k, v in args.items() if not re.fullmatch(r"[a-z_]{1,32}", k) or not isinstance(v, (str, int, float))
                or isinstance(v, bool)]
@@ -142,6 +161,8 @@ def plan_problems(plan, body):
             fresh.add(sensor)
         elif step.primitive in SENSOR_STEPS and sensor not in fresh:
             problems.append(f"{where}: consumes {sensor} before a check_fresh of {sensor}")
+        elif step.primitive in NAV_STEPS and NAV_SENSOR not in fresh:
+            problems.append(f"{where}: navigates before a check_fresh of {NAV_SENSOR}")
     if plan.commit_point not in {s.id for s in plan.steps}:
         problems.append(f"commit_point {plan.commit_point} names no step")
     return problems

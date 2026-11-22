@@ -55,6 +55,14 @@ def body_sensors(body):
     return tuple(out)
 
 
+def localization_topic(body):
+    """(topic, type) of the localization state of the body's localization method, None without localization."""
+    for _, kind, topic, mtype, _ in body.pose_sensors():
+        if kind == "localization":
+            return topic, mtype
+    return None
+
+
 def publish_allowlist(body):
     """The cmd guard's two inputs, plus the gripper topic when the body has a known one."""
     topic, mtype = body.facts.get("gripper.topic"), body.facts.get("gripper.type")
@@ -105,6 +113,7 @@ class Instance:
         self._root = Path(root) if root is not None else None
         self._sensors = body_sensors(body)
         self._guarded = "stop" in body.primitives or "timed_move" in body.primitives
+        self._localization = localization_topic(body)
         self._seq = ar.SeqSource()
         self._client = None
         self._capabilities = ()
@@ -215,7 +224,8 @@ class Instance:
             return ()
 
     async def _poll(self, client):
-        self._snapshot = await hl.poll_once(client, self._sensors, guarded=self._guarded)
+        self._snapshot = await hl.poll_once(client, self._sensors, guarded=self._guarded,
+                                            localization=self._localization)
         try:
             await asyncio.wait_for(self._stop_loop.wait(), hl.POLL_PERIOD_S)
         except asyncio.TimeoutError:
@@ -305,7 +315,8 @@ class Instance:
         self._feedback(handle, "accepted", 0.0)
         progress = queue.SimpleQueue()
         ctx = SkillContext(progress=progress.put, client=self._client, attempt_id=env.attempt_id, run_id=env.run_id,
-                           publish_plan=self._publish_plan, health=self._health_json)
+                           publish_plan=self._publish_plan, health=self._health_json, beliefs=self.state.beliefs,
+                           set_location=self.state.set_location)
         future = asyncio.run_coroutine_threadsafe(self._skill_fn(env.skill)(ctx, dict(env.params)), self._loop)
         reason, outcome = None, None
         while outcome is None and reason is None:

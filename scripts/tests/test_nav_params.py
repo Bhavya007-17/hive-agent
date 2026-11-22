@@ -205,3 +205,12 @@ def test_the_cli_builds_the_real_car(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert "start 0.55 1.5 0" in proc.stdout
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted(nav_params.FILES + ("nav-params.json",))
+
+
+def test_the_agents_pose_sensors_are_the_nav_stacks_topics():
+    from hive_agent.body.schema import POSE_SENSORS
+    sensors = {sid: (topic, mtype, rate) for sid, _, topic, mtype, rate in POSE_SENSORS["slam"]}
+    assert sensors == {
+        "robot_pose": (nav_params.POSE_TOPIC, "geometry_msgs/msg/PoseStamped", nav_params.POSE_RATE_HZ),
+        "localization": (nav_params.STATE_TOPIC, "std_msgs/msg/String", nav_params.POSE_RATE_HZ),
+    }

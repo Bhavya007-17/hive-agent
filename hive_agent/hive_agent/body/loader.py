@@ -209,6 +209,14 @@ class LoadedBody:
     kind: str
     normalized_yaml: str
 
+    @property
+    def localization(self):
+        return self.model.localization.method
+
+    def pose_sensors(self):
+        """(id, kind, topic, type, rate_hz) of each pose pseudo-sensor the localization method gives."""
+        return schema.POSE_SENSORS[self.localization]
+
     def unknown_requirements(self, skill):
         """The fact keys a skill requires whose class is unknown (empty: all known). KeyError for no such skill."""
         return tuple(key for key in self.skills[skill] if key in self.facts and not self.facts[key].known)

@@ -21,6 +21,7 @@ import asyncio
 import json
 import math
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -40,6 +41,19 @@ MANUAL_OVERRIDE = "MANUAL_OVERRIDE"      # the cmd guard reports a foreign /cmd_
 IMAGE_UNUSABLE = "IMAGE_UNUSABLE"        # a frame without contrast (blackout): never inspected as "nothing there"
 FAILURE_CODES = (SENSOR_STALE, AREA_NOT_TAUGHT, ROUTE_NOT_TAUGHT, MANUAL_OVERRIDE, COMMAND_EXPIRED,
                  SERVICE_UNAVAILABLE, IMAGE_UNUSABLE, "not_observable")
+# navigation (A6): Nav2's answers mapped to codes; fake_world's route_blocked / unreachable where the meaning matches
+NO_PATH = "NO_PATH"                      # the planner finds no path (or the goal is off the map / occupied)
+LOCALIZATION_INVALID = "LOCALIZATION_INVALID"  # no ok localization of the taught epoch, or Nav2 has no map pose
+PLACE_NOT_TAUGHT = "PLACE_NOT_TAUGHT"    # no teach.places.<location>.<robot> on this profile
+NOT_ARRIVED = "NOT_ARRIVED"              # Nav2 succeeded but the read pose is outside the arrival tolerance
+ROUTE_BLOCKED = "route_blocked"          # the controller gave up on the way (no progress, patience, no control)
+UNREACHABLE = "unreachable"              # the goal is outside the AgenticROS workspaceLimits fence
+NAV_CANCELED = "nav_canceled"            # the nav goal was canceled by someone other than this attempt
+NAV_FAILED = "nav_failed"                # any other nav answer that is not an arrival
+_LOCALIZATION_CODES = frozenset({102, 202, 203})  # FollowPath / ComputePathToPose TF_ERROR, START_OUTSIDE_MAP
+_NO_PATH_CODES = frozenset({204, 205, 206, 207, 208})  # GOAL_OUTSIDE_MAP .. NO_VALID_PATH (ComputePathToPose)
+_BLOCKED_CODES = frozenset({103, 104, 105, 106})  # FollowPath INVALID_PATH .. NO_VALID_CONTROL
+_GOAL_SUCCEEDED, _GOAL_CANCELED = 4, 5  # action_msgs/GoalStatus
 
 REREAD, REPORT_FAILED = "reread_after_1s", "report_failed"
 REREAD_WAIT_S = 1.0
@@ -80,7 +94,8 @@ class SkillEnv:
         self.runs_dir = Path(self.runs_dir) if self.runs_dir is not None else self.root / "runs"
 
     def sensor(self, kind):
-        """(sensor id, topic, type, rate_hz or None) of the body's first `kind` sensor with known topic and type."""
+        """(sensor id, topic, type, rate_hz or None) of the body's first `kind` sensor with known topic and type,
+        or of the pose pseudo-sensor of that kind its localization method gives."""
         for sensor in self.body.summary()["sensors"]:
             if sensor["kind"] != kind:
                 continue
@@ -89,6 +104,9 @@ class SkillEnv:
             topic, mtype, rate = facts.get(f"{sid}.topic"), facts.get(f"{sid}.type"), facts.get(f"{sid}.rate_hz")
             if topic is not None and mtype is not None and topic.known and mtype.known:
                 return sid, topic.value, mtype.value, rate.value if rate is not None and rate.known else None
+        for sid, pose_kind, topic, mtype, rate in self.body.pose_sensors():
+            if pose_kind == kind:
+                return sid, topic, mtype, rate
         return None
 
     def view(self):
@@ -150,6 +168,13 @@ class RecordingClient:
             raise AgenticRosError(SERVICE_UNAVAILABLE, "ros2_camera_snapshot", "no AgenticROS server")
         return await self._call("ros2_camera_snapshot", {"timeout_ms": timeout_ms},
                                 self._client.snapshot(timeout_ms=timeout_ms))
+
+    async def mission(self, steps, *, name=None, timeout_s=None, mission_id=None):
+        if self._client is None:
+            raise AgenticRosError(SERVICE_UNAVAILABLE, "run_mission", "no AgenticROS server")
+        return await self._call("run_mission", {"mission_id": mission_id, "name": name, "timeout_s": timeout_s,
+                                                "steps": steps},
+                                self._client.mission(steps, name=name, timeout_s=timeout_s, mission_id=mission_id))
 
 
 @dataclass
@@ -257,8 +282,75 @@ class Skill:
 
 
 def _sensor_of(env, sid):
+    for pose_sid, _, topic, mtype, _ in env.body.pose_sensors():
+        if pose_sid == sid:
+            return topic, mtype
     facts = env.body.facts
     return facts[f"{sid}.topic"].value, facts[f"{sid}.type"].value
+
+
+def map_pose(x, y, yaw):
+    """A geometry_msgs/PoseStamped of the map frame (the JSON AgenticROS sends as the goal pose)."""
+    return {"header": {"frame_id": "map"},
+            "pose": {"position": {"x": float(x), "y": float(y), "z": 0.0},
+                     "orientation": {"x": 0.0, "y": 0.0, "z": math.sin(yaw / 2), "w": math.cos(yaw / 2)}}}
+
+
+def _path_length(poses):
+    points = [(p["pose"]["position"]["x"], p["pose"]["position"]["y"]) for p in poses]
+    if not all(isinstance(c, (int, float)) and not isinstance(c, bool) and math.isfinite(c) for pt in points for c in pt):
+        raise ValueError("a path pose has no finite position")
+    return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:]))
+
+
+def _nav_failure(step, result, mstep, outputs):
+    """The StepFailure of a nav mission that is not an arrival, else None. Cancel and the fence first (they say
+    nothing of the path), then Nav2's error code; anything else that is not a clean success is NAV_FAILED."""
+    code, goal_status = outputs.get("error_code"), outputs.get("goal_status")
+    said = " ".join(str(t) for t in (mstep.get("error"), mstep.get("message"), outputs.get("error_msg")) if t)
+    detail = f"{step.primitive}: mission {result.status}, goal_status {goal_status}, error_code {code}" + \
+        (f" ({said[:200]})" if said else "")
+    if result.status == "cancelled" or goal_status == _GOAL_CANCELED:
+        return StepFailure(NAV_CANCELED, detail, step.id)
+    if "workspaceLimits" in said:
+        return StepFailure(UNREACHABLE, detail, step.id)
+    if code in _LOCALIZATION_CODES:
+        return StepFailure(LOCALIZATION_INVALID, detail, step.id)
+    if code in _NO_PATH_CODES:
+        return StepFailure(NO_PATH, detail, step.id)
+    if code in _BLOCKED_CODES:
+        return StepFailure(ROUTE_BLOCKED, detail, step.id)
+    clean = result.status == "ok" and mstep.get("status") == "ok" and outputs.get("success") is True \
+        and goal_status == _GOAL_SUCCEEDED
+    return None if clean else StepFailure(NAV_FAILED, detail, step.id)
+
+
+async def _run_nav(run, step):
+    """nav_goal / path_check as one named AgenticROS mission of one step (mission_cancel can end it by name)."""
+    args = step.args
+    pose = map_pose(args["x"], args["y"], args["yaw"])
+    goal = {"pose": pose} if step.primitive == "nav_goal" else {"goal": pose, "use_start": False, "planner_id": ""}
+    mission_id = f"hive_{uuid.uuid4().hex}_{step.id}"
+    _, result = await run.client.mission([{"id": step.id, "capability": step.primitive, "inputs": {"goal": goal}}],
+                                         name=f"{run.env.robot_id} {step.primitive}", mission_id=mission_id,
+                                         timeout_s=args["timeout_ms"] / 1000)
+    mstep = next((s for s in result.steps if isinstance(s, dict) and s.get("id") == step.id), {})
+    outputs = mstep.get("outputs") if isinstance(mstep.get("outputs"), dict) else {}
+    failure = _nav_failure(step, result, mstep, outputs)
+    if failure is not None:
+        raise failure
+    if step.primitive == "nav_goal":
+        return {"goal_status": outputs["goal_status"], "mission_id": mission_id}
+    path = outputs.get("path")
+    poses = path.get("poses") if isinstance(path, dict) else None
+    if not isinstance(poses, list) or not poses:
+        raise StepFailure(NO_PATH, "path_check: the planner returned no path", step.id)
+    try:
+        length = _path_length(poses)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise StepFailure(NAV_FAILED, f"path_check: malformed path ({type(exc).__name__}: {exc})"[:300],
+                          step.id) from None
+    return {"poses": len(poses), "length_m": round(length, 3)}
 
 
 def _failure_of(exc, step):
@@ -298,10 +390,16 @@ async def run_primitive(run, step):
         if p == "wait":
             await asyncio.sleep(float(args["seconds"]))
             return True
+        if p in sp.NAV_STEPS:
+            return await _run_nav(run, step)
     except StepFailure:
         raise
     except asyncio.CancelledError:
         raise
+    except AgenticRosError as exc:
+        if p in sp.NAV_STEPS:  # a nav mission's timeout is COMMAND_EXPIRED, never a stale sensor
+            raise StepFailure(exc.code, exc.message, step.id) from None
+        raise _failure_of(exc, step) from None
     except Exception as exc:  # noqa: BLE001 - mapped to a failure code
         raise _failure_of(exc, step) from None
     raise StepFailure("skill_error", f"primitive {p} is not run by this core's skills", step.id)
