@@ -219,6 +219,15 @@ def test_generator_refuses_a_slam_robot_without_an_arena_boundary(tmp_path, caps
     assert code == 1 and "boundary" in err
 
 
+def test_build_refuses_a_slam_robot_resolved_without_its_fence():
+    # car_params.resolve(..., fence=False) is for the guard only: its document never becomes a Synapse config
+    params = car_params.resolve(REPO, "lidar_01", "laptop", fence=False)
+    with pytest.raises(gen.ConfigError) as excinfo:
+        gen.build_config(params)
+    print("REJECTED: " + str(excinfo.value))
+    assert "localization slam without a resolved workspace" in str(excinfo.value)
+
+
 @pytest.mark.parametrize("change, expect", GATE_BREAKS)
 def test_gate_rejects(change, expect):
     params = car_params.resolve(REPO, "lidar_01", "laptop")

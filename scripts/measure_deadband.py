@@ -747,7 +747,7 @@ async def _sweep_with(client, source, robot_id, wheel_base, write):
 def _commission(args, root, environ, make_client, make_source, stdin, write, today):
     robot_id = args.robot_id
     profile = fleet.resolve_profile(environ, root / ".env")
-    params = car_params.resolve(root, robot_id, profile)
+    params = car_params.resolve(root, robot_id, profile, fence=False)  # the sweep needs no goal fence
     kind = choose_evidence(profile, params["emulated"])
     check_caps(params["caps"])
     base = params["wheel_base_m"]["value"]

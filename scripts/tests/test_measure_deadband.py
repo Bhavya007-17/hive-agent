@@ -842,11 +842,12 @@ def test_write_atomic_that_fails_leaves_the_file_and_no_temp_file(tmp_path, monk
 
 
 def temp_root(tmp_path):
-    """What main() reads: both fleet files (desktop: filled in, no placeholders) and robots/ (the caps are in the
-    bodies)."""
+    """What main() reads: both fleet files (desktop: filled in, no placeholders), robots/ (the caps are in the
+    bodies) and arena/ (A6: a slam car's goal fence is the arena boundary)."""
     root = tmp_path / "root"
     root.mkdir()
     shutil.copy(REPO / "fleet.laptop.yaml", root)
+    shutil.copytree(REPO / "arena", root / "arena")
     desktop = yaml.safe_load((REPO / "fleet.desktop.yaml").read_text(encoding="utf-8"))
     for n, robot in enumerate(desktop["robots"]):
         robot.update({"ip": f"192.168.50.{11 + n}", "placeholder": False})

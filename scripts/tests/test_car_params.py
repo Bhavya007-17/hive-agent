@@ -376,6 +376,26 @@ def test_slam_car_without_an_arena_file_refused(tmp_path):
     assert car_params.resolve(root, "camera_01", "laptop")["workspace"] is None  # no slam, no arena needed
 
 
+def test_fence_opt_out_resolves_a_slam_car_without_an_arena_file(tmp_path):
+    # the guard and the deadband tools need no goal fence: a car whose profile has no arena file yet keeps its guard
+    root = copy_root(tmp_path)
+    (root / "arena" / "arena.laptop.yaml").unlink()
+    params = car_params.resolve(root, "lidar_01", "laptop", fence=False)
+    assert params["localization"] == "slam" and params["workspace"] is None
+    assert car_params.guard_params(params)["robot_id"] == "lidar_01"
+
+
+def test_cli_guard_needs_no_arena_but_resolve_does(tmp_path, capsys):
+    root = copy_root(tmp_path)
+    (root / "arena" / "arena.laptop.yaml").unlink()
+    out = tmp_path / "guard.json"
+    assert car_params.main(["--root", str(root), "guard", "lidar_01", "--out", str(out)], environ=LAPTOP) == 0
+    assert out.exists()
+    capsys.readouterr()
+    assert car_params.main(["--root", str(root), "resolve", "lidar_01"], environ=LAPTOP) == 1
+    assert "localization slam needs the arena boundary" in capsys.readouterr().err
+
+
 def test_slam_car_with_an_inverted_boundary_refused(tmp_path):
     root = copy_root(tmp_path)
     edit_yaml(root / "arena" / "arena.laptop.yaml",

@@ -102,10 +102,15 @@ def allowlist_for(params):
 
 
 def fence_for(params):
-    """Synapse workspaceLimits of a slam car (its resolved arena boundary), None for any other car."""
+    """Synapse workspaceLimits of a slam car (its resolved arena boundary), None for any other car. A slam car
+    without a resolved fence (car_params.resolve(..., fence=False)) is refused: nav capabilities never go out
+    unfenced."""
     ws = params.get("workspace")
-    if params.get("localization") != "slam" or ws is None:
+    if params.get("localization") != "slam":
         return None
+    if ws is None:
+        raise ConfigError(f"{params.get('robot_id')}: localization slam without a resolved workspace (the arena "
+                          "boundary): the nav capabilities would go out without a goal fence")
     return {"xMax": ws["x_max"], "xMin": ws["x_min"], "yMax": ws["y_max"], "yMin": ws["y_min"]}
 
 

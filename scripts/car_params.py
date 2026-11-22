@@ -170,8 +170,12 @@ def _finite(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def resolve(root, robot_id, profile):
-    """The A1 parameters of one car (schema hive.car-params.v1) as a new dict. Raises CarParamsError."""
+def resolve(root, robot_id, profile, *, fence=True):
+    """The A1 parameters of one car (schema hive.car-params.v1) as a new dict. Raises CarParamsError.
+
+    workspace is the goal fence of a slam car (the arena boundary), None for any other car. fence=False leaves it
+    None for a slam car too: the guard and the deadband tools need no fence, and a car whose profile has no arena
+    file yet (the desktop before its arena is measured) must still get its guard."""
     root = Path(root)
     _, robot = _fleet_robot(root, robot_id, profile)
     try:
@@ -197,7 +201,7 @@ def resolve(root, robot_id, profile):
         "wheel_base_m": _wheel_base(robot_id, facts),
         "wheel_start_mps": _floor(robot_id, facts),
         "localization": localization,
-        "workspace": _workspace(root, robot_id, profile) if localization == "slam" else None,
+        "workspace": _workspace(root, robot_id, profile) if fence and localization == "slam" else None,
     }
 
 
@@ -277,7 +281,7 @@ def main(argv=None, environ=None):
             lines, count = lint(root, profile)
             print("\n".join(lines))
             return 0 if count == 0 else 1
-        params = resolve(root, args.robot_id, profile)
+        params = resolve(root, args.robot_id, profile, fence=args.command == "resolve")
         doc = params if args.command == "resolve" else guard_params(params, no_floor=args.no_floor)
     except (fleet.FleetError, CarParamsError) as exc:
         print(f"car_params.py: {exc}", file=sys.stderr)

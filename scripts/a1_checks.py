@@ -1072,7 +1072,7 @@ def cast(root, profile):
         raise CheckError(f"fleet.{profile}.yaml does not validate: " + "; ".join(problems))
     emulated = {car["id"]: {key: fact.get("value") for key, fact in car["facts"].items()}
                 for car in emulator_config.build(root)["cars"]}
-    params = [car_params.resolve(root, robot["id"], profile) for robot in data["robots"]]
+    params = [car_params.resolve(root, robot["id"], profile, fence=False) for robot in data["robots"]]
     return tuple(Car(p["robot_id"], p["domain_id"], tuple(p["features"]), MappingProxyType(dict(p["topics"])),
                      MappingProxyType(dict(p["types"])), MappingProxyType(emulated.get(p["robot_id"], {})))
                  for p in params)
@@ -1586,7 +1586,7 @@ def _floor_params(args, environ, write):
         return EXIT_USAGE
     root = Path(args.root)
     try:
-        params = car_params.resolve(root, args.robot_id, fleet.resolve_profile(environ, root / ".env"))
+        params = car_params.resolve(root, args.robot_id, fleet.resolve_profile(environ, root / ".env"), fence=False)
         floor = {"value": args.floor, "evidence": "emulated"}
         doc = car_params.guard_params({**params, "wheel_start_mps": floor})
     except (fleet.FleetError, car_params.CarParamsError) as exc:
