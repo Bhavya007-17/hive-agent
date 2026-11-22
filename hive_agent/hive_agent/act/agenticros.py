@@ -94,6 +94,7 @@ _TOOLS = frozenset({
 })
 _TOPIC = re.compile(r"/[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*")
 _MSG_TYPE = re.compile(r"[A-Za-z][A-Za-z0-9_]*/msg/[A-Za-z][A-Za-z0-9_]*")
+_MISSION_ID = re.compile(r"[A-Za-z0-9_-]{8,80}")  # run_mission's mission_id (AgenticROS HIVE agent patch v2)
 _SRV_TYPE = re.compile(r"[A-Za-z][A-Za-z0-9_]*/srv/[A-Za-z][A-Za-z0-9_]*")
 _ROBOT_ID = re.compile(r"[a-z][a-z0-9_]*")
 # The server's timeout texts: tools.ts:1096, :1388, :1419; core/src/transport/rosbridge/client.ts:164, :310;
@@ -460,6 +461,7 @@ class AgenticRos:
         self._server = None
         self._ready = False
         self._advertised = MappingProxyType({})
+        self._mission_ids = False  # run_mission takes a caller's mission_id (AgenticROS HIVE agent patch v2)
 
     @property
     def robot_id(self):
@@ -544,24 +546,57 @@ class AgenticRos:
         raw = {"service": name, "type": type} if args is None else {"service": name, "type": type, "args": args}
         return await self._call("ros2_service_call", raw, self._prepare_service, _parse_service)
 
-    async def mission(self, steps, *, name=None, timeout_s=None):
+    async def mission(self, steps, *, name=None, timeout_s=None, mission_id=None):
         """Run a mission given as steps, never the natural-language goal form, and return (mission_id, MissionResult)
         whatever its status. Every step is checked before sending (MissionNotAllowed names the step). If timeout_s
-        (default Timeouts.mission) runs out, the mission may still run in the server: stop the car with estop()."""
+        (default Timeouts.mission) runs out, the mission may still run in the server: stop the car with estop().
+
+        mission_id (8-80 of A-Z a-z 0-9 _ -) names the mission before it runs, so that cancel(mission_id) can end
+        it while it runs. Only a server with AgenticROS HIVE agent patch v2 takes one (MissionNotAllowed
+        otherwise); a server that runs the mission under another id is SERVICE_UNAVAILABLE. A named mission whose
+        caller gives up on it (the call is cancelled, or timeout_s runs out) is cancelled in the server by its id
+        (mission_cancel, shielded, within Timeouts.cancel) before the cancellation or COMMAND_EXPIRED goes on: a
+        Nav2 goal never outlives the skill that sent it. Any other failure (a refusal such as "already running")
+        cancels nothing, so a mission_id must be unique per run: the refused call's id is another caller's."""
         mission = {"robot_id": self._robot_id, "steps": steps}
         raw = {"mission": mission if name is None else {"name": name, **mission}}
         prepare = functools.partial(self._prepare_mission, timeout_s=timeout_s)
-        return await self._call("run_mission", raw, prepare, _parse_mission, allow_error=True)
+        if mission_id is None:
+            return await self._call("run_mission", raw, prepare, _parse_mission, allow_error=True)
+        raw = {**raw, "mission_id": mission_id}
+        parse = functools.partial(_parse_named_mission, mission_id)
+        try:
+            return await self._call("run_mission", raw, prepare, parse, allow_error=True)
+        except anyio.get_cancelled_exc_class():
+            await self._cancel_given_up(mission_id, "the agent cancelled the mission")
+            raise
+        except AgenticRosError as exc:
+            if exc.code != COMMAND_EXPIRED:
+                raise
+            found = await self._cancel_given_up(mission_id, "the mission outlasted its timeout")
+            raise AgenticRosError(COMMAND_EXPIRED, "run_mission", _named_expired_text(exc.message, mission_id,
+                                                                                      found)) from None
+
+    async def _cancel_given_up(self, mission_id, reason):
+        """mission_cancel of a named mission its caller gave up on, shielded from the caller's cancellation and
+        bounded by Timeouts.cancel. True when the server found the mission. A failure is in the call log and never
+        raised: the caller's own cancellation or error stands."""
+        with anyio.CancelScope(shield=True):
+            try:
+                result = await self.cancel(mission_id, reason=reason)
+            except Exception:  # noqa: BLE001 - logged by _call; the caller's end is the error that matters
+                return False
+        return bool(result.found)
 
     async def cancel(self, mission_id, reason=None):
         """Ask the server to cancel the mission mission_id (mission_cancel).
 
-        Synapse gives a mission's id only in run_mission's final result (tools.ts:1011-1056): no tool lists running
-        missions (core/src/mission-registry.ts:157-164 has no caller), the server sends no notification
-        (index.ts:81-108), and the transcript is filed under the id itself (core/src/mission-transcript-sink.ts:39).
-        So the id of a running mission cannot be learned, and cancel() can only name a mission that already ended
-        (found is then False). To stop the car during a mission, call estop() (it does not cancel the mission) or
-        aclose() (the mission ends with the server)."""
+        A mission started with mission(..., mission_id=X) on a patch v2 server is cancelled by X while it runs: the
+        server aborts its running step (a Nav2 goal through the action's cancel) and the mission ends "cancelled".
+        Without patch v2, Synapse gives a mission's id only in run_mission's final result (tools.ts:1011-1056) and
+        no tool lists running missions (core/src/mission-registry.ts:157-164 has no caller), so cancel() can only
+        name a mission that already ended (found is then False). estop() stops the car either way (it does not
+        cancel the mission); aclose() ends every mission with the server."""
         raw = {"mission_id": mission_id} if reason is None else {"mission_id": mission_id, "reason": reason}
         return await self._call("mission_cancel", raw, self._prepare_cancel, _parse_cancel)
 
@@ -607,10 +642,12 @@ class AgenticRos:
     async def _checked_server(self, server):
         """The advertised capabilities of a server that is this car's and cannot go around the cmd guard."""
         await server.session.initialize()
-        offered = {tool.name for tool in (await server.session.list_tools()).tools}
+        tools = {tool.name: tool for tool in (await server.session.list_tools()).tools}
+        offered = set(tools)
         missing = sorted(_TOOLS - offered)
         if missing:
             raise _cannot_start(f"the server offers no {', '.join(missing)}: is it AgenticROS at the pinned version?")
+        self._mission_ids = _takes_mission_id(tools["run_mission"])
         robots = await self._call(
             "ros2_list_robots", {}, _fixed(self._timeouts.capabilities), _parse_robots, server=server
         )
@@ -662,6 +699,7 @@ class AgenticRos:
     async def _stop(self):
         server, self._server, self._ready = self._server, None, False
         self._advertised = MappingProxyType({})
+        self._mission_ids = False
         if server is None:
             return
         with anyio.CancelScope(shield=True):
@@ -796,7 +834,18 @@ class AgenticRos:
         mission = raw["mission"]
         if "name" in mission and (not isinstance(mission["name"], str) or not mission["name"].strip()):
             raise ValueError(f"name must be a non-empty string, not {_short(mission['name'])}")
-        return {"mission": {**mission, "steps": self._checked_steps(mission["steps"])}}, bound
+        named = {}
+        if "mission_id" in raw:
+            mission_id = raw["mission_id"]
+            if not isinstance(mission_id, str) or not _MISSION_ID.fullmatch(mission_id):
+                raise ValueError(f"mission_id must be 8-80 characters of A-Z a-z 0-9 _ -, not {_short(mission_id)}")
+            if not self._mission_ids:
+                raise MissionNotAllowed(
+                    "mission refused: this server's run_mission takes no mission_id (AgenticROS HIVE agent patch v2 "
+                    "is not applied: agenticros/build.sh)"
+                )
+            named = {"mission_id": mission_id}
+        return {"mission": {**mission, "steps": self._checked_steps(mission["steps"])}, **named}, bound
 
     def _prepare_cancel(self, raw):
         mission_id = raw["mission_id"]
@@ -1010,6 +1059,15 @@ def _expired_text(tool, timeout_s):
     )
 
 
+def _named_expired_text(message, mission_id, found):
+    """COMMAND_EXPIRED of a named mission after the client's own mission_cancel of it."""
+    head = message.split(";", 1)[0]
+    if found:
+        return (f"{head}; the client cancelled it in the server by its mission_id {_short(mission_id)}: stop the car "
+                "with estop() all the same")
+    return (f"{message}; mission_cancel by its mission_id {_short(mission_id)} did not find it (see the call log)")
+
+
 def _parse_robots(result):
     robots = _json_doc(_text_of(result)).get("robots")
     if not isinstance(robots, list) or not all(isinstance(robot, dict) for robot in robots):
@@ -1146,6 +1204,26 @@ def _parse_mission(result):
         steps=tuple(steps) if isinstance(steps, list) else (),
         raw=MappingProxyType(doc),
     )
+
+
+def _parse_named_mission(requested, result):
+    """_parse_mission of a mission sent with mission_id requested: a result under another id is SERVICE_UNAVAILABLE
+    (the id the caller holds would cancel nothing)."""
+    mission_id, outcome = _parse_mission(result)
+    if mission_id != requested:
+        raise AgenticRosError(
+            SERVICE_UNAVAILABLE, "run_mission",
+            f"asked for mission_id {requested}, the server ran the mission as {_short(mission_id)}: it cannot be "
+            "cancelled by its id while it runs (is AgenticROS HIVE agent patch v2 applied? agenticros/build.sh)",
+        )
+    return mission_id, outcome
+
+
+def _takes_mission_id(tool):
+    """Whether a run_mission tool's input schema has a top-level mission_id (patch v2)."""
+    schema = tool.inputSchema if isinstance(tool.inputSchema, dict) else {}
+    properties = schema.get("properties")
+    return isinstance(properties, dict) and "mission_id" in properties
 
 
 def _parse_cancel(result):
@@ -1320,6 +1398,19 @@ def _external_step_problem(implementation, inputs):
         return None
     if "topic" in inputs:
         return "inputs.topic is refused: an external_ros_node step publishes on its manifest topic only"
+    if implementation.get("action"):
+        if set(inputs) != {"goal"}:
+            return ("inputs must be exactly {goal: <the complete action goal>}: Synapse would otherwise build a goal "
+                    "from x / y / yaw with 0 for what is missing (core/src/external-capability.ts:54-86)")
+        if not isinstance(inputs["goal"], dict) or not inputs["goal"]:
+            return f"inputs.goal must be a non-empty mapping (the action goal), not {_short(inputs['goal'])}"
+        return None
+    if implementation.get("service"):
+        if set(inputs) != {"request"}:
+            return "inputs must be exactly {request: <the service request>} (core/src/external-capability.ts:242)"
+        if not isinstance(inputs["request"], dict):
+            return f"inputs.request must be a mapping (the service request), not {_short(inputs['request'])}"
+        return None
     if implementation.get("topic") and inputs.get("mode") != "publish":
         return f'inputs.mode must be "publish", not {_short(inputs.get("mode"))}: it must publish on its manifest topic'
     return None

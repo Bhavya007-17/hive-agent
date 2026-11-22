@@ -22,8 +22,13 @@ Its behaviour comes from the JSON scenario file named by FAKE_AGENTICROS_SCENARI
     snapshot      {"topic", "width", "height", "mime_type", "image_b64"}; "image_b64": null -> no image item
     estop         {"topic": t} or {"skipped": "no_mobile_base"} (default: the robot's cmd_vel binding)
     mission       {"status": "ok" | "error" | "cancelled", "delay_s": seconds before the answer}
+    run_mission_id
+                  "honour" (default: HIVE agent patch v2, the caller's mission_id names the mission, refused when
+                  malformed or running), "ignore" (advertised, but the mission runs under a generated id) or "absent"
+                  (an unpatched server: no mission_id in run_mission's inputSchema, a given one is ignored)
     service       {"success": bool, "response": {...}}
-    cancel        {"found": bool, "already_cancelled": bool}
+    cancel        {"found": bool, "already_cancelled": bool} for a mission that is not running (a running one is
+                  found and ends cancelled, with the cancel's reason)
 """
 import json
 import os
@@ -95,9 +100,10 @@ TOOL_SCHEMAS = {
         },
     },
     "ros2_estop": {"type": "object", "properties": {"robot_id": _ROBOT_ID}},  # :357-367
-    "run_mission": {  # :601-624
+    "run_mission": {  # :601-624, with HIVE agent patch v2's mission_id
         "type": "object",
-        "properties": {"goal": {"type": "string"}, "mission": {"type": "object"}, "robot_id": _ROBOT_ID},
+        "properties": {"goal": {"type": "string"}, "mission": {"type": "object"}, "robot_id": _ROBOT_ID,
+                       "mission_id": {"type": "string"}},
     },
     "mission_cancel": {  # :625-643
         "type": "object",
@@ -157,6 +163,20 @@ def external(cap_id, verb, topic, msg_type, requires=("base",)):
         "installed": True,
         "discoverable": False,
     }
+
+
+def external_action(cap_id, verb, action, msg_type, requires=("base",)):
+    """An installed external_ros_node capability that sends an action goal (core/src/external-capability.ts:181)."""
+    entry = external(cap_id, verb, None, msg_type, requires)
+    return {**entry, "interruptible": True,
+            "implementation": {"kind": "external_ros_node", "action": action, "msg_type": msg_type}}
+
+
+def external_service(cap_id, verb, service, srv_type, requires=()):
+    """An installed external_ros_node capability that calls a service (core/src/external-capability.ts:242)."""
+    entry = external(cap_id, verb, None, srv_type, requires)
+    return {**entry, "blocks_base": False,
+            "implementation": {"kind": "external_ros_node", "service": service, "msg_type": srv_type}}
 
 
 def in_process(cap_id, verb):
@@ -378,22 +398,50 @@ def _summary(label, results, status):
     return f'FAKE {label}: failed at step "{first["id"]}" ({first["capability"]}): {first["error"]}.'
 
 
+_MISSION_ID = re.compile(r"[A-Za-z0-9_-]{8,80}")  # HIVE agent patch v2, tools.ts run_mission
+_RUNNING = {}  # mission_id -> {"event": anyio.Event, "reason": str or None}: the missions in flight
+
+
+def _mission_id(scenario, args):
+    """(mission_id, refusal text or None) as patch v2 takes a caller's id; a generated one otherwise."""
+    requested = args.get("mission_id")
+    mode = scenario.get("run_mission_id", "honour")
+    if requested is None or mode != "honour":
+        return f"mn_{uuid.uuid4()}", None
+    if not isinstance(requested, str) or not _MISSION_ID.fullmatch(requested):
+        return None, "mission_id must be 8-80 characters of A-Z a-z 0-9 _ -."
+    if requested in _RUNNING:
+        return None, f"mission_id {requested} is already running in this server."
+    return requested, None
+
+
 async def _run_mission(scenario, args):
-    """tools.ts:902-1057: `${summary}\\n${JSON}`, isError when the status is error (:1053-1056)."""
+    """tools.ts:902-1057: `${summary}\\n${JSON}`, isError when the status is error (:1053-1056). A running mission
+    ends cancelled when mission_cancel names it (core/src/mission-registry.ts)."""
     mission = args.get("mission")
     if not isinstance(mission, dict):
         return _result(_text('FAKE run_mission requires "mission" (this fake compiles no goal).'), error=True)
     if not isinstance(mission.get("steps"), list):
         return _result(_text("FAKE mission.steps must be an array of step objects."), error=True)
+    mission_id, refusal = _mission_id(scenario, args)
+    if refusal is not None:
+        return _result(_text(f"FAKE {refusal}"), error=True)
     behaviour = scenario.get("mission", {})
-    await anyio.sleep(behaviour.get("delay_s", 0.0))
-    status = behaviour.get("status", "ok")
+    running = _RUNNING[mission_id] = {"event": anyio.Event(), "reason": None}
+    try:
+        with anyio.move_on_after(behaviour.get("delay_s", 0.0)):
+            await running["event"].wait()
+    finally:
+        del _RUNNING[mission_id]
+    cancelled = running["event"].is_set()
+    status = "cancelled" if cancelled else behaviour.get("status", "ok")
+    reason = (running["reason"] or "cancelled") if cancelled else "cancelled"
     results = _step_results(mission["steps"], status)
     summary = _summary(mission.get("name", "Mission"), results, status)
     compact = {
         "status": status,
-        "mission_id": f"mn_{uuid.uuid4()}",
-        **({"cancellation_reason": "cancelled"} if status == "cancelled" else {}),
+        "mission_id": mission_id,
+        **({"cancellation_reason": reason} if status == "cancelled" else {}),
         "steps_run": sum(1 for r in results if r["status"] not in ("skipped", "cancelled")),
         "steps_total": len(results),
         "duration_ms": 0,
@@ -408,8 +456,16 @@ async def _mission_cancel(scenario, args):
     mission_id = args.get("mission_id")
     if not isinstance(mission_id, str) or not mission_id.strip():
         return _result(_text("FAKE mission_cancel requires 'mission_id'."), error=True)
-    cancel = scenario.get("cancel", {"found": False, "already_cancelled": False})
     reason = args.get("reason") if isinstance(args.get("reason"), str) else None
+    running = _RUNNING.get(mission_id.strip())
+    if running is not None:
+        already = running["event"].is_set()
+        if not already:
+            running["reason"] = reason
+            running["event"].set()
+        cancel = {"found": True, "already_cancelled": already}
+    else:
+        cancel = scenario.get("cancel", {"found": False, "already_cancelled": False})
     return _result(_text(_doc({
         "success": True,
         "mission_id": mission_id.strip(),
@@ -484,8 +540,12 @@ def load_scenario(environ):
 async def serve(scenario):
     server = Server("FAKE-agenticros")
     hidden = set(scenario.get("hide_tools", []))
+    schemas = dict(TOOL_SCHEMAS)
+    if scenario.get("run_mission_id") == "absent":
+        run = schemas["run_mission"]
+        schemas["run_mission"] = {**run, "properties": {k: v for k, v in run["properties"].items() if k != "mission_id"}}
     tools = [
-        types.Tool(name=n, description=f"FAKE {n}", inputSchema=s) for n, s in TOOL_SCHEMAS.items() if n not in hidden
+        types.Tool(name=n, description=f"FAKE {n}", inputSchema=s) for n, s in schemas.items() if n not in hidden
     ]
 
     @server.list_tools()

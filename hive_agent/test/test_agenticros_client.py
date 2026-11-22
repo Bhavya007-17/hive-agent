@@ -746,12 +746,21 @@ TIMED = fake.external("timed_move", "move", ar.GUARD_TIMED_TOPIC, ar.GUARD_TIMED
 GRIP = fake.external("gripper_set", "grip", GRIPPER_TOPIC, GRIPPER_TYPE, requires=("gripper",))
 BEEP = fake.external("beep", "beep", "/beep", "std_msgs/msg/Empty", requires=())
 BAD_TYPE = fake.external("bad_type", "move", ar.GUARD_DIRECT_TOPIC, "std_msgs/msg/Bool")
+NAV = fake.external_action("nav_goal", "navigate", "navigate_to_pose", "nav2_msgs/action/NavigateToPose")
+SAVE = fake.external_service("save_map", "save", "/slam_toolbox/save_map", "slam_toolbox/srv/SaveMap")
+# An action and a topic in one manifest: Synapse dispatches the action (core/src/external-capability.ts:181, :269).
+NAV_WITH_TOPIC = {**NAV, "id": "nav_topic",
+                  "implementation": {**NAV["implementation"], "topic": "/beep", "msg_type": "std_msgs/msg/Empty"}}
 MISSION_CAPS = [
     fake.builtin("list_topics", "introspect"), fake.builtin("subscribe_once", "read"),
-    fake.builtin("publish_topic", "publish"), TIMED, GRIP, BEEP, BAD_TYPE,
+    fake.builtin("publish_topic", "publish"), TIMED, GRIP, BEEP, BAD_TYPE, NAV, SAVE, NAV_WITH_TOPIC,
     fake.in_process("publish", "publish"), fake.in_process("wave", "wave"),
 ]
 MOVE = {"mode": "publish", "message": ar.timed_move_message(0.2, 0.0, 1.0, 1)}
+NAV_GOAL = {"pose": {"header": {"frame_id": "map"},
+                     "pose": {"position": {"x": 1.0, "y": 2.0, "z": 0.0},
+                              "orientation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0}}}}
+SAVE_REQUEST = {"name": {"data": "/tmp/hive-map"}}
 
 REFUSED_STEPS = [
     pytest.param([step("fly")], "not advertised", id="unknown_capability"),
@@ -802,6 +811,23 @@ REFUSED_STEPS = [
     pytest.param("find a chair and drive toward it", "list of steps", id="goal_text_as_steps"),
     pytest.param({"id": "s1", "capability": "list_topics"}, "list of steps", id="steps_as_mapping"),
     pytest.param([step("timed_move", {**MOVE, "message": {"data": math.nan}})], "JSON", id="not_json"),
+    # An external action or service step: Synapse fills what a goal leaves out with zeros (x, y, yaw 0 of a
+    # NavigateToPose: core/src/external-capability.ts:54-86), so only an explicit, complete goal or request is sent.
+    pytest.param([step("nav_goal")], "inputs must be exactly", id="action_no_inputs"),
+    pytest.param([step("nav_goal", {"x": 1.0, "y": 2.0, "yaw": 0.0})], "inputs must be exactly", id="action_x_y_yaw"),
+    pytest.param([step("nav_goal", {"goal": NAV_GOAL, "x": 1.0})], "inputs must be exactly", id="action_extra_key"),
+    pytest.param([step("nav_goal", {"request": NAV_GOAL})], "inputs must be exactly", id="action_as_request"),
+    pytest.param([step("nav_goal", {"message": NAV_GOAL})], "inputs must be exactly", id="action_as_message"),
+    pytest.param([step("nav_goal", {"goal": {}})], "non-empty mapping", id="action_empty_goal"),
+    pytest.param([step("nav_goal", {"goal": [NAV_GOAL]})], "non-empty mapping", id="action_goal_list"),
+    pytest.param([step("nav_goal", {"goal": "{{s0.outputs.goal}}"})], "non-empty mapping", id="action_templated"),
+    pytest.param([step("nav_goal", {"goal": NAV_GOAL, "topic": "/cmd_vel"})], "inputs.topic", id="action_topic"),
+    pytest.param([step("nav_topic", {"mode": "publish"})], "inputs must be exactly", id="action_and_topic_as_publish"),
+    pytest.param([step("save_map")], "inputs must be exactly", id="service_no_inputs"),
+    pytest.param([step("save_map", {"goal": SAVE_REQUEST})], "inputs must be exactly", id="service_as_goal"),
+    pytest.param([step("save_map", {"request": SAVE_REQUEST, "mode": "publish"})], "inputs must be exactly",
+                 id="service_extra_key"),
+    pytest.param([step("save_map", {"request": [SAVE_REQUEST]})], "mapping", id="service_request_list"),
 ]
 
 
@@ -829,6 +855,10 @@ ALLOWED_STEPS = [
                   step("subscribe_once", {"topic": "/scan"}, sid="b", on_fail="continue",
                        retry={"max_attempts": 2, "backoff_ms": 10, "backoff_multiplier": 2})], id="reads"),
     pytest.param([step("wave", {"x": 1})], id="in_process_skill"),
+    pytest.param([step("nav_goal", {"goal": NAV_GOAL})], id="action_goal"),
+    pytest.param([step("nav_topic", {"goal": NAV_GOAL})], id="action_with_a_manifest_topic"),
+    pytest.param([step("save_map", {"request": SAVE_REQUEST})], id="service_request"),
+    pytest.param([step("save_map", {"request": {}})], id="service_empty_request"),
 ]
 
 
@@ -885,6 +915,168 @@ async def test_a_mission_that_outlasts_its_timeout_is_command_expired(tmp_path):
         with pytest.raises(ValueError, match="timeout_s"):
             await client.mission([step("list_topics")], timeout_s=0)
     assert_code(info, ar.COMMAND_EXPIRED, "still be running", "estop()")
+
+
+# ------------------------------------------------------- missions: a caller's mission_id (patch v2)
+
+
+MISSION_ID = "hive_nav_0123abcd"
+
+
+@pytest.mark.anyio
+async def test_a_mission_id_is_sent_top_level_and_names_the_result(tmp_path):
+    async with make_client(tmp_path) as client:
+        mission_id, result = await client.mission([step("list_topics")], mission_id=MISSION_ID)
+        plain_id, _ = await client.mission([step("list_topics")])
+    assert mission_id == MISSION_ID == result.raw["mission_id"] and plain_id != MISSION_ID
+    first, second = recorded(tmp_path, "run_mission")
+    assert first["arguments"] == {"mission": {"robot_id": ROBOT, "steps": [step("list_topics")]},
+                                  "mission_id": MISSION_ID}
+    assert set(second["arguments"]) == {"mission"}
+
+
+BAD_MISSION_IDS = ["short_1", "x" * 81, "has space1", "dots.dots.", "slash/slash", "", 12345678, True]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad", BAD_MISSION_IDS)
+async def test_a_malformed_mission_id_is_refused_before_sending(tmp_path, bad):
+    async with make_client(tmp_path) as client:
+        with pytest.raises(ValueError, match="mission_id") as info:
+            await client.mission([step("list_topics")], mission_id=bad)
+    assert not isinstance(info.value, ar.MissionNotAllowed)
+    assert not recorded(tmp_path, "run_mission")
+
+
+@pytest.mark.anyio
+async def test_a_server_without_mission_ids_gets_none_and_still_runs_missions(tmp_path):
+    async with make_client(tmp_path, {"run_mission_id": "absent"}) as client:
+        with pytest.raises(ar.MissionNotAllowed, match="patch v2"):
+            await client.mission([step("list_topics")], mission_id=MISSION_ID)
+        _, result = await client.mission([step("list_topics")])
+    assert result.status == "ok"
+    assert [set(c["arguments"]) for c in recorded(tmp_path, "run_mission")] == [{"mission"}]
+
+
+@pytest.mark.anyio
+async def test_a_server_that_runs_the_mission_under_another_id_is_service_unavailable(tmp_path):
+    async with make_client(tmp_path, {"run_mission_id": "ignore"}) as client:
+        with pytest.raises(ar.AgenticRosError) as info:
+            await client.mission([step("list_topics")], mission_id=MISSION_ID)
+    assert_code(info, ar.SERVICE_UNAVAILABLE, MISSION_ID, "ran the mission as 'mn_", "cannot be cancelled")
+
+
+@pytest.mark.anyio
+async def test_cancel_by_mission_id_ends_the_running_mission_cancelled(tmp_path):
+    outcome = {}
+
+    async def run(client):
+        outcome["mission"] = await client.mission([step("list_topics")], mission_id=MISSION_ID)
+
+    async with make_client(tmp_path, {"mission": {"delay_s": 30}}) as client:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(run, client)
+            assert await await_until(lambda: recorded(tmp_path, "run_mission"), 5.0)
+            started = time.monotonic()
+            outcome["cancel"] = await client.cancel(MISSION_ID, reason="operator stop")
+        took = time.monotonic() - started
+    assert outcome["cancel"] == ar.CancelResult(found=True, already_cancelled=False)
+    mission_id, result = outcome["mission"]
+    assert mission_id == MISSION_ID and result.status == "cancelled" and took < 2.0
+    assert result.raw["cancellation_reason"] == "operator stop"
+
+
+@pytest.mark.anyio
+async def test_a_mission_id_in_use_is_refused_by_the_server_and_nothing_runs_twice(tmp_path):
+    errors = []
+
+    async def run(client):
+        try:
+            await client.mission([step("list_topics")], mission_id=MISSION_ID)
+        except ar.AgenticRosError as exc:
+            errors.append(exc)
+
+    async with make_client(tmp_path, {"mission": {"delay_s": 2}}) as client:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(run, client)
+            assert await await_until(lambda: recorded(tmp_path, "run_mission"), 5.0)
+            await run(client)
+            assert len(errors) == 1 and "already running" in errors[0].message
+            await client.cancel(MISSION_ID)
+    assert len(errors) == 1 and errors[0].code == ar.SERVICE_UNAVAILABLE
+
+
+async def assert_mission_ended_in_the_server(client):
+    """A mission the server still runs holds its id ("already running"): a new one under it must be taken."""
+    with pytest.raises(ar.AgenticRosError) as info:
+        await client.mission([step("list_topics")], mission_id=MISSION_ID, timeout_s=0.3)
+    assert info.value.code == ar.COMMAND_EXPIRED, str(info.value)
+
+
+@pytest.mark.anyio
+async def test_a_caller_that_gives_up_on_a_named_mission_cancels_it_in_the_server(tmp_path):
+    # the instance's cancel arrives as a cancellation of the skill's task, while run_mission is in flight
+    async with make_client(tmp_path, {"mission": {"delay_s": 30}}) as client:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(lambda: client.mission([step("list_topics")], mission_id=MISSION_ID))
+            assert await await_until(lambda: recorded(tmp_path, "run_mission"), 5.0)
+            started = time.monotonic()
+            tg.cancel_scope.cancel()
+        took = time.monotonic() - started
+        assert [c["arguments"]["mission_id"] for c in recorded(tmp_path, "mission_cancel")] == [MISSION_ID]
+        assert took < 2.0
+        await assert_mission_ended_in_the_server(client)
+
+
+@pytest.mark.anyio
+async def test_a_native_task_cancel_of_a_named_mission_cancels_it_and_still_propagates(tmp_path):
+    # core/instance.py cancels with future.cancel() on run_coroutine_threadsafe: a plain asyncio Task.cancel()
+    import asyncio
+
+    async with make_client(tmp_path, {"mission": {"delay_s": 30}}) as client:
+        task = asyncio.ensure_future(client.mission([step("list_topics")], mission_id=MISSION_ID))
+        assert await await_until(lambda: recorded(tmp_path, "run_mission"), 5.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert [c["arguments"]["mission_id"] for c in recorded(tmp_path, "mission_cancel")] == [MISSION_ID]
+        await assert_mission_ended_in_the_server(client)
+
+
+@pytest.mark.anyio
+async def test_a_named_mission_that_expires_is_cancelled_in_the_server(tmp_path):
+    async with make_client(tmp_path, {"mission": {"delay_s": 30}}) as client:
+        with pytest.raises(ar.AgenticRosError) as info:
+            await client.mission([step("list_topics")], mission_id=MISSION_ID, timeout_s=0.5)
+        assert_code(info, ar.COMMAND_EXPIRED, "cancelled it")
+        assert recorded(tmp_path, "mission_cancel")[0]["arguments"]["mission_id"] == MISSION_ID
+        await assert_mission_ended_in_the_server(client)
+
+
+@pytest.mark.anyio
+async def test_an_unnamed_mission_given_up_on_sends_no_cancel(tmp_path):
+    # no id to cancel by: estop() stays the caller's stop (the docstring says so)
+    async with make_client(tmp_path, {"mission": {"delay_s": 30}}) as client:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(lambda: client.mission([step("list_topics")]))
+            assert await await_until(lambda: recorded(tmp_path, "run_mission"), 5.0)
+            tg.cancel_scope.cancel()
+        with pytest.raises(ar.AgenticRosError):
+            await client.mission([step("list_topics")], timeout_s=0.3)
+    assert not recorded(tmp_path, "mission_cancel")
+
+
+@pytest.mark.anyio
+async def test_a_refused_named_mission_never_cancels_the_one_that_holds_its_id(tmp_path):
+    # "already running" is the other caller's mission: giving up on the refused call must leave it alone
+    async with make_client(tmp_path, {"mission": {"delay_s": 30}}) as client:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(lambda: client.mission([step("list_topics")], mission_id=MISSION_ID))
+            assert await await_until(lambda: recorded(tmp_path, "run_mission"), 5.0)
+            with pytest.raises(ar.AgenticRosError, match="already running"):
+                await client.mission([step("list_topics")], mission_id=MISSION_ID)
+            assert not recorded(tmp_path, "mission_cancel")
+            await client.cancel(MISSION_ID)
 
 
 # ---------------------------------------------------------------------- failures and their two codes
