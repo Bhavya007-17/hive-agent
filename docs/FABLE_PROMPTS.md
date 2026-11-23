@@ -1,7 +1,7 @@
 # FABLE_PROMPTS — the phase plan
 
 This file holds the plan as it was pasted into the build sessions, verbatim. It is INCOMPLETE: only
-the preamble and the phases below (A0, A0E, A1, A2, A3, A4, A5) have been pasted so far. Later phases are appended here,
+the preamble and the phases below (A0, A0E, A1, A2, A3, A4, A5, A6) have been pasted so far. Later phases are appended here,
 unchanged, when they are pasted. Nothing in this file is written from memory, and no phase is invented.
 
 Phase ids: the pasted phase texts carry no id. The first is filed as "A0" because the preamble and
@@ -10,7 +10,7 @@ the phase refer to A0E (emulators), A1 (cmd guard) and D0 (desktop check); the s
 names the cmd guard "(A1)" and that phase builds it; the fourth is filed as "A2" because Phase A1 says the
 car params come "from the body file in A2" and that phase builds the body schema; the fifth is filed as "A3"
 because it says its search "becomes a read-only LLM context tool in A4" and it follows A2; the sixth is filed as
-"A4" because it builds that LLM context. The seventh is filed as "A5" because it follows A4 and names no id of its own. Those labels are inferred, not pasted.
+"A4" because it builds that LLM context. The seventh is filed as "A5" because it follows A4 and names no id of its own. The eighth is filed as "A6" because the A1 guard input /hive/cmd_vel_nav reads "(Nav2, from A6)" and it follows A5. Those labels are inferred, not pasted.
 
 Missing from this file: Phase A0E tells the reader to load "Facts already established" in
 docs/FABLE_PROMPTS.md. That section has never been pasted. The facts A0E needed were read from the
@@ -555,4 +555,63 @@ SELF-CHECK — DESKTOP: none.
 
 NEVER: edit core code to make the sim work. If you must, stop and show me why first: that is a generality bug,
 fixed in its own commit with a test. Never label sim results as hardware.
+```
+
+## Phase A6 — give lidar_01 a pose and Nav2, then navigate_to (id inferred, see top)
+
+```text
+TASK: Give lidar_01 a pose and Nav2 — running on the agent machine in the car's domain — then the navigate_to
+skill.
+
+CONTEXT YOU MUST LOAD FIRST: robots/lidar_01.yaml + its active overlay (no encoders; floors; RPLIDAR A1; caps);
+the A1 guard inputs; $SYNAPSE/docs/mapping.md ("What not to do") and the synapse_explore README; Nav2 Jazzy
+navigation_launch (find exactly where its final velocity output goes — velocity smoother, collision monitor).
+Write out the TF tree you will produce before launching anything.
+
+METHOD — the emulated lidar_01 first (laptop), then the real car (desktop), with the same launch files
+parameterized by the body file:
+1. TF: base_footprint -> base_link -> laser.
+     laptop:  the emulator's laser mount (emulated)
+     desktop: I measure x, y, yaw on the car (measured)
+2. ODOMETRY without encoders: rtabmap_odom icp_odometry on /scan (2D, Reg/Force3DoF) -> /odom +
+   odom->base_link. If it jumps, drive slower first; log every attempt in KNOWN_FLAKES.md.
+3. MAPPING: slam_toolbox online_async at 0.05 m -> /map + map->odom. No AMCL anywhere.
+4. NAV2: navigation_launch without AMCL. Footprint from the body. Regulated Pure Pursuit, tuned around the
+   floor. Final velocity output remapped to /hive/cmd_vel_nav (the guard). allow_unknown: true.
+   Show with `ros2 topic info -v /cmd_vel` that the guard is our only publisher.
+5. POSE: hive_car_stack/pose_publisher.py publishes /hive/robot_pose (PoseStamped, map frame, 5 Hz) and
+   /hive/localization_state {ok, epoch, age_s}. The epoch increments on a SLAM reset; consumers drop goals and
+   places cached from an older epoch.
+6. AGENTICROS: add to hive-rc
+     nav_goal    external action navigate_to_pose, nav2_msgs/action/NavigateToPose, interruptible,
+                 requires [base, lidar]
+     path_check  external action compute_path_to_pose, nav2_msgs/action/ComputePathToPose, requires [lidar]
+     save_map    the slam_toolbox save-map service
+   Set lidar_01 safety.workspaceLimits from the active arena's boundary. Prove mission_cancel aborts an
+   in-flight nav_goal. If it doesn't, STOP and show me before going on.
+7. TEACH: `hive-agent teach place <robot> <location_id>` saves /hive/robot_pose + map id + epoch to
+   arena.<profile>.yaml.
+8. navigate_to(location_id, route_id|null)
+     precheck: place taught; localization ok and same epoch
+     plan:     check_fresh(localization) -> path_check -> nav_goal via run_mission -> verify within 0.2 m and
+               0.3 rad -> report {location_id, carried_object}
+     cancel:   mission_cancel + estop
+     failures: NO_PATH, LOCALIZATION_INVALID, COMMAND_EXPIRED; canceled before arrival ->
+               canceled {effect_committed: false}
+
+SELF-CHECK — LAPTOP (paste output):
+a. TF tree (tf2_echo per link); /odom and /map rates.
+b. The map PNG after a scripted timed_move loop, and the loop-closure error checked against emulator truth.
+c. `ros2 topic info -v /cmd_vel` in the car domain: the guard is our only publisher.
+d. navigate_to 3/3, with arrival error measured against truth.
+e. Cancel mid-route: guard_state trace + canceled result; truth shows the car stopped within 1 s.
+f. A goal outside workspaceLimits is rejected by AgenticROS before Nav2 sees it.
+SELF-CHECK — DESKTOP (Phase D):
+g. The measured laser mount; the map PNG after a hand-driven loop; the loop-closure error at the start pose.
+h. c and f on the real car.
+i. navigate_to 3/3: error against the taught pose, and I tape-check one spot.
+j. e on the real car; I confirm the stop.
+
+NEVER: drive_base around the room and hope SLAM copes; run AMCL alongside SLAM; let Nav2 publish /cmd_vel
+directly; accept a map you haven't looked at; use emulator truth inside the agent.
 ```
