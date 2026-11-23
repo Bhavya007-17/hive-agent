@@ -106,14 +106,21 @@ say "===== pre. unit tests of the A6 code"
 if run "$PY" -m pytest -q -p no:cacheprovider hive_agent/test/test_nav_core.py hive_agent/test/test_navigate.py \
      hive_agent/test/test_teach_cli.py hive_agent/test/test_teach_model.py hive_agent/test/test_teach_store.py \
      hive_car_stack/test/test_pose_publisher.py scripts/tests/test_nav_params.py scripts/tests/test_a6_checks.py \
-     scripts/tests/test_a6_probe.py scripts/tests/test_skill_goal.py; then pass pre; else fail pre "unit tests"; fi
+     scripts/tests/test_a6_probe.py scripts/tests/test_skill_goal.py scripts/tests/test_fleet_probe.py; then
+  pass pre
+else
+  fail pre "unit tests"
+fi
 
-say "starting the fleet, then $CAR's nav stack on its start mark"
-run bash "$HERE/fleet_up.sh" | tail -4
+# the emulated cars only: sim_amr_01 (sim: true, the A5 Gazebo robot) needs scripts/sim_up.sh, which A6 does not
+# start (Gazebo's CPU load next to the emulator); fleet_up.sh refuses a name the fleet file does not have
+say "starting the fleet (camera_01 lidar_01 gripper_01; sim_amr_01 left out: it needs Gazebo, scripts/sim_up.sh)"
+run bash "$HERE/fleet_up.sh" --robot camera_01 --robot "$CAR" --robot gripper_01 | tail -4
 if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   say "the fleet did not come up: items a to f cannot run"
   verdict; exit 1
 fi
+say "starting $CAR's nav stack on its start mark"
 oncar bash "$HERE/nav_up.sh" "$CAR" | tail -4
 if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   say "the nav stack did not come up: items a to f cannot run"

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The agent fleet of the active profile, seen from the Hive domain (rclpy, no ros2 daemon).
 
-    python3 scripts/fleet_probe.py plan                         eval-safe FLEET_PROFILE / HIVE_DOMAIN_ID / FLEET_ROBOTS
+    python3 scripts/fleet_probe.py plan [--robots ID...]        eval-safe FLEET_PROFILE / HIVE_DOMAIN_ID / FLEET_ROBOTS
+                                                                (the whole fleet, or the named robots in its order)
     python3 scripts/fleet_probe.py servers <robot>... [--expect N]   action servers of /<robot>/execute_skill
     python3 scripts/fleet_probe.py ready <robot>... [--timeout S]    wait: fleet_control status all available and
                                                                     every /<robot>/agent/describe has no problem
@@ -23,14 +24,28 @@ import fleet
 DISCOVERY_S = 2.0
 
 
-def plan(root, environ):
-    """Eval-safe lines naming the active profile, the Hive domain and the fleet's robots (placeholders refused)."""
+def plan(root, environ, robots=None):
+    """Eval-safe lines naming the active profile, the Hive domain and the fleet's robots (placeholders refused).
+
+    robots None plans the whole fleet; a list plans only those robots, in the fleet file's order. A name the fleet
+    file does not have, a name given twice or an empty list is refused: a robot is never dropped or added silently."""
     profile = fleet.resolve_profile(environ, Path(root) / ".env")
     data = fleet.load_fleet(Path(root) / f"fleet.{profile}.yaml")
     problems = fleet.validate_fleet(data, profile)
     if problems:
         raise fleet.FleetError(f"fleet.{profile}.yaml does not validate: " + "; ".join(problems))
-    robots = [robot["id"] for robot in data["robots"]]
+    ids = [robot["id"] for robot in data["robots"]]
+    if robots is not None:
+        wanted = list(robots)
+        if not wanted:
+            raise fleet.FleetError("--robots names no robot")
+        twice = sorted({rid for rid in wanted if wanted.count(rid) > 1})
+        if twice:
+            raise fleet.FleetError("--robots names " + ", ".join(twice) + " twice")
+        unknown = [rid for rid in wanted if rid not in ids]
+        if unknown:
+            raise fleet.FleetError(f"fleet.{profile}.yaml has no robot " + ", ".join(unknown))
+    robots = ids if robots is None else [rid for rid in ids if rid in wanted]
     for rid in robots:
         fleet.robot_env(data, profile, rid)  # refuses a placeholder
     return [f"FLEET_PROFILE={profile}", f"HIVE_DOMAIN_ID={data['hive_domain_id']}", f"FLEET_ROBOTS=\"{' '.join(robots)}\""]
@@ -122,7 +137,8 @@ def main(argv=None, environ=None):
     parser = argparse.ArgumentParser(prog="fleet_probe.py")
     parser.add_argument("--root", default=str(fleet.DEFAULT_ROOT))
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("plan")
+    plan_cmd = sub.add_parser("plan")
+    plan_cmd.add_argument("--robots", nargs="+")
     servers = sub.add_parser("servers")
     servers.add_argument("robots", nargs="+")
     servers.add_argument("--expect", type=int)
@@ -135,7 +151,7 @@ def main(argv=None, environ=None):
     args = parser.parse_args(argv)
     if args.command == "plan":
         try:
-            print("\n".join(plan(args.root, environ)))
+            print("\n".join(plan(args.root, environ, args.robots)))
         except fleet.FleetError as exc:
             print(f"fleet_probe.py: {exc}", file=sys.stderr)
             return 1

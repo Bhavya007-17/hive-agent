@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Start the agent fleet of the active profile (HIVE_FLEET): the cars' side, then the Hive side.
 #
-#   scripts/fleet_up.sh [--conformance]
+#   scripts/fleet_up.sh [--conformance] [--robot ID]...
 #
 #   laptop:  scripts/emulators_up.sh (emulated cars + their rosbridges 9091-9093, not hardware)
 #   both:    scripts/car_stack_up.sh (one cmd guard per car), the AgenticROS configs checked
@@ -9,6 +9,9 @@
 #            scripts/ros_local_env.sh sets it): rosbridge on 127.0.0.1:9090, the fleet supervisor
 #            (/hive/fleet_control) and one instance per robot (each spawns its car's AgenticROS server).
 #   --conformance  the instances serve conformance_hold (transport checks with nothing moving).
+#   --robot ID     start only the named robots (repeat it; scripts/fleet_probe.py plan --robots refuses a name the
+#                  fleet file does not have or a name given twice). Without it the whole fleet starts: a robot is
+#                  never left out silently, so a sim robot without its Gazebo (scripts/sim_up.sh) fails the run.
 #
 # The instances and the supervisor are the executables `ros2 run hive_agent instance|fleet_supervisor` runs,
 # started directly (no ros2 run wrapper process, so the recorded pid and signals reach the agent) with the repo's
@@ -30,11 +33,14 @@ CURRENT="$STATE_DIR/current.env"
 READY_TIMEOUT_S="${FLEET_READY_TIMEOUT_S:-90}"
 say() { echo "[fleet] $*"; }
 
+usage() { echo "usage: fleet_up.sh [--conformance] [--robot ID]..." >&2; exit 2; }
 CONFORMANCE=()
-for a in "$@"; do
-  case "$a" in
-    --conformance) CONFORMANCE=(--conformance) ;;
-    *) echo "usage: fleet_up.sh [--conformance]" >&2; exit 2 ;;
+SELECTED=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --conformance) CONFORMANCE=(--conformance); shift ;;
+    --robot) [ $# -ge 2 ] || usage; SELECTED+=("$2"); shift 2 ;;
+    *) usage ;;
   esac
 done
 
@@ -72,7 +78,9 @@ stop_started() {
 port_listening() { ss -ltn 2>/dev/null | grep -qE "[:.]$1[[:space:]]"; }
 
 # --- 1. plan -----------------------------------------------------------------------------------------
-lines="$(python3 "$HERE/fleet_probe.py" plan 2>&1)" || { say "$lines"; echo "FLEET: FAIL"; exit 1; }
+PLAN_ARGS=()
+[ ${#SELECTED[@]} -eq 0 ] || PLAN_ARGS=(--robots "${SELECTED[@]}")
+lines="$(python3 "$HERE/fleet_probe.py" plan "${PLAN_ARGS[@]}" 2>&1)" || { say "$lines"; echo "FLEET: FAIL"; exit 1; }
 FLEET_PROFILE="" HIVE_DOMAIN_ID="" FLEET_ROBOTS=""
 while IFS= read -r line; do
   case "$line" in
@@ -130,7 +138,9 @@ if [ "$FLEET_PROFILE" = laptop ]; then
   [ $rc -eq 0 ] || fail "emulators_up.sh: $(tail -n 1 "$RUN_DIR/emulators_up.log")"
   say "emulators: $(tail -n 1 "$RUN_DIR/emulators_up.log")"
 fi
-(bash "$HERE/car_stack_up.sh") >"$RUN_DIR/car_stack_up.log" 2>&1; rc=$?
+CAR_ARGS=()
+[ ${#SELECTED[@]} -eq 0 ] || for rid in $FLEET_ROBOTS; do CAR_ARGS+=(--robot "$rid"); done
+(bash "$HERE/car_stack_up.sh" "${CAR_ARGS[@]}") >"$RUN_DIR/car_stack_up.log" 2>&1; rc=$?
 CARS_STARTED=1
 [ $rc -eq 0 ] || fail "car_stack_up.sh: $(tail -n 1 "$RUN_DIR/car_stack_up.log")"
 say "car stack: $(tail -n 1 "$RUN_DIR/car_stack_up.log")"
