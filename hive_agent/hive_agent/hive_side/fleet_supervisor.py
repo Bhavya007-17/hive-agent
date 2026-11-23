@@ -20,6 +20,7 @@ SIM_ONLY = ("simulation-only: {command} exists only in the fake fleet; emulator 
             "emulator's own channel (test scripts only), never through fleet_control")
 CALL_TIMEOUT_S = {"status": 1.0, "rejection": 1.0, "reset": 15.0}
 POLL_PERIOD_S = 2.0
+SPIN_JOIN_TIMEOUT_S = 5.0
 
 
 class ControlError(Exception):
@@ -123,6 +124,11 @@ class Supervisor:
     def shutdown(self):
         self._stop.set()
         self._executor.shutdown(timeout_sec=2.0)
+        # the spin thread ends just after the executor's shutdown; a process that exits before it has ended can
+        # abort in rclpy ("terminate called without an active exception"), as instance.py
+        self._spin.join(timeout=SPIN_JOIN_TIMEOUT_S)
+        if self._spin.is_alive():
+            self._log.info(f"the ROS thread did not end within {SPIN_JOIN_TIMEOUT_S:g} s of the executor's shutdown")
         self._node.destroy_node()
 
     def spinning(self):

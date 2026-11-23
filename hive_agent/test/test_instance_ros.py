@@ -76,6 +76,7 @@ class Harness:
     def close(self):
         self.inst.shutdown()
         self.exe.shutdown()
+        self.spin.join(timeout=5)  # an executor thread still ending at process exit aborts pytest (as Instance)
         self.node.destroy_node()
         rclpy.shutdown(context=self.ctx)
 
@@ -291,5 +292,15 @@ def test_exit_during_a_goal_reports_and_stops():
     assert status == GoalStatus.STATUS_ABORTED
     assert (res.status, res.error_code) == ("failed", "SERVICE_UNAVAILABLE")
     assert stops_after(harness, mark)[:2] == ["estop", "zero"] and len(stops_after(harness, mark)) == 4
+    harness.inst.shutdown = lambda: None
+    harness.close()
+
+
+def test_shutdown_returns_after_the_ros_thread_has_ended():
+    # Regression (2026-11-23): shutdown() returned while the executor thread was still ending; a process that then
+    # exited aborted in rclpy ("terminate called without an active exception", 10 of 20 exits, 9 of 30 fleet runs)
+    harness = Harness(StubBody(ROBOT))
+    harness.inst.shutdown()
+    assert not harness.inst.spinning()
     harness.inst.shutdown = lambda: None
     harness.close()

@@ -39,6 +39,7 @@ RESET_SETTLE_S = 5.0  # as fake_fleet.py's coordinated reset
 SAFETY_STOP_TIMEOUT_S = 8.0
 CANCEL_GRACE_S = 2.0
 EXIT_GOAL_WAIT_S = 10.0
+SPIN_JOIN_TIMEOUT_S = 5.0
 
 
 # ------------------------------------------------------------------------------- the car side
@@ -186,6 +187,12 @@ class Instance:
             self._loop_thread.join(timeout=10.0)
         if self._executor is not None:
             self._executor.shutdown(timeout_sec=2.0)
+        if self._spin_thread is not None:
+            # the spin thread ends just after the executor's shutdown; a process that exits before it has ended
+            # aborts in rclpy ("terminate called without an active exception")
+            self._spin_thread.join(timeout=SPIN_JOIN_TIMEOUT_S)
+            if self._spin_thread.is_alive():
+                self._info(f"the ROS thread did not end within {SPIN_JOIN_TIMEOUT_S:g} s of the executor's shutdown")
         if self._node is not None:
             self._node.destroy_node()
 

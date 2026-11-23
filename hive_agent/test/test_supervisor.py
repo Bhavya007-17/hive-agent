@@ -90,7 +90,8 @@ def fleet():
     client = node.create_client(FleetControl, "/hive/fleet_control")
     exe = SingleThreadedExecutor(context=ctx)
     exe.add_node(node)
-    threading.Thread(target=exe.spin, daemon=True).start()
+    spin = threading.Thread(target=exe.spin, daemon=True)
+    spin.start()
     assert client.wait_for_service(timeout_sec=10)
 
     def call(command, **args):
@@ -112,6 +113,7 @@ def fleet():
     for inst in insts.values():
         inst.shutdown()
     exe.shutdown()
+    spin.join(timeout=5)  # an executor thread still ending at process exit aborts pytest (as Instance)
     node.destroy_node()
     rclpy.shutdown(context=ctx)
 
@@ -165,3 +167,19 @@ def test_node_marks_a_dead_instance_unavailable(fleet):
     assert st["robots"][A]["location_id"] == "dock"
     ok, res = call("reset", run_id="run-e", faults=[])
     assert ok and res == {"run_id": "run-e", "settled": False}
+
+
+def test_shutdown_returns_after_the_ros_thread_has_ended():
+    # Regression (2026-11-23), as test_instance_ros: shutdown() returned while the executor thread was still ending,
+    # and a process that exits then can abort in rclpy ("terminate called without an active exception")
+    from hive_agent.hive_side.fleet_supervisor import Supervisor
+
+    ctx = rclpy.Context()
+    rclpy.init(context=ctx, domain_id=random.randint(40, 69))
+    sup = Supervisor([A, B], context=ctx)
+    sup.start()
+    sup.shutdown()
+    try:
+        assert not sup.spinning()
+    finally:
+        rclpy.shutdown(context=ctx)
