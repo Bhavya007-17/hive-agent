@@ -685,6 +685,20 @@ def test_10_refusals_arrive_as_ok_false_and_the_emulator_keeps_running(config, e
     assert emulator.failure is None
 
 
+def test_client_stream_yields_each_sample_as_it_arrives(ctl):
+    # Regression (2026-11-23, A6 e and f): watch() returned its samples only after the whole duration, so
+    # `emu_ctl.py watch` printed nothing until then and scripts/a6_probe.py watch (which stamps each line with the
+    # wall time it arrives and stops the child at its own end) recorded no truth at all
+    start = time.monotonic()
+    samples = ctl.stream(5.0, 10.0)
+    first, second = next(samples), next(samples)
+    took = time.monotonic() - start
+    samples.close()
+    print(f"first two samples of a 5 s stream after {took:.2f} s: t {first['t']:.2f}, {second['t']:.2f}")
+    assert took < 2.0 and 0.09 <= second["t"] - first["t"] < 1.0
+    assert len(ctl.watch(0.5, 10.0)) >= 3  # a closed stream leaves the client usable
+
+
 def test_client_watch_truth_and_argument_checks(config, ctl):
     samples = ctl.watch(1.0, 10.0)
     assert 6 <= len(samples) <= 12, len(samples)
@@ -694,5 +708,7 @@ def test_client_watch_truth_and_argument_checks(config, ctl):
     assert set(ctl.truth()["cars"]) == {car["id"] for car in config["cars"]}
     with pytest.raises(ValueError, match="hz"):
         ctl.watch(1.0, 50.0)
+    with pytest.raises(ValueError, match="hz"):
+        ctl.stream(1.0, 50.0)  # refused at the call, before the first sample is asked for
     with pytest.raises(ValueError, match="'id'"):
         ctl.call("ping", id="mine")

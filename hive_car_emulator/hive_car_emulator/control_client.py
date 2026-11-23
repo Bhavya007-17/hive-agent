@@ -175,30 +175,40 @@ class EmulatorControl:
 
     def watch(self, duration_s: float, hz: float) -> list:
         """Truth samples from the truth topic over `duration_s` of simulated time, at most `hz` per simulated
-        second (the samples are at least 1 / hz apart). EmulatorControlError when simulated time runs
-        backwards meanwhile (the world was reset); TimeoutError when the stream stops for timeout_s."""
+        second (the samples are at least 1 / hz apart), returned once the duration has passed. EmulatorControlError
+        when simulated time runs backwards meanwhile (the world was reset); TimeoutError when the stream stops for
+        timeout_s."""
+        return list(self.stream(duration_s, hz))
+
+    def stream(self, duration_s: float, hz: float):
+        """The samples watch() returns, each yielded as it arrives (a caller that stamps arrival times needs this).
+        The arguments are checked at the call; closing the iterator early stops the stream."""
         if self._closed:
             raise RuntimeError("this control client is closed")
         if not (_is_number(duration_s) and duration_s > 0):
             raise ValueError(f"duration_s must be a finite number > 0 of simulated seconds, got {duration_s!r}")
         if not (_is_number(hz) and 0 < hz <= TRUTH_HZ):
             raise ValueError(f"hz must be > 0 and at most {TRUTH_HZ:g} (the rate of {TRUTH_TOPIC}), got {hz!r}")
+        return self._stream(duration_s, hz)
+
+    def _stream(self, duration_s, hz):
         with self._condition:
             self._truths = collections.deque()
-        samples, newest = [], None
+        first = kept = newest = None
         try:
-            while newest is None or newest - samples[0]["t"] < duration_s - EPS:
+            while newest is None or newest - first < duration_s - EPS:
                 sample = self._next_truth()
                 if newest is not None and sample["t"] < newest:
                     raise EmulatorControlError(f"simulated time ran backwards during watch ({newest:.2f} s -> "
                                                f"{sample['t']:.2f} s): the world was reset meanwhile")
                 newest = sample["t"]
-                if not samples or newest >= samples[-1]["t"] + 1.0 / hz - EPS:
-                    samples = samples + [sample]
+                if kept is None or newest >= kept + 1.0 / hz - EPS:
+                    first = newest if first is None else first
+                    kept = newest
+                    yield sample
         finally:
             with self._condition:
                 self._truths = None
-        return samples
 
     # ----------------------------------------------------------------- end
 

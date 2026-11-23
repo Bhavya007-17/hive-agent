@@ -44,11 +44,19 @@ class FakeControl:
             raise self.outcome
         return self.outcome
 
-    def watch(self, duration_s, hz):
-        self.calls = self.calls + [("watch", {"duration_s": duration_s, "hz": hz})]
+    on_resume = None  # called each time emu_ctl asks for the next sample
+
+    def stream(self, duration_s, hz):
+        self.calls = self.calls + [("stream", {"duration_s": duration_s, "hz": hz})]
         if isinstance(self.outcome, Exception):
             raise self.outcome
-        return [SAMPLE, {**SAMPLE, "t": 12.45}]
+        return self._samples()
+
+    def _samples(self):
+        for sample in (SAMPLE, {**SAMPLE, "t": 12.45}):
+            yield sample
+            if self.on_resume is not None:
+                self.on_resume()
 
 
 def run(argv, outcome=None):
@@ -100,12 +108,24 @@ def test_control_domain_comes_from_the_laptop_fleet_file():
 
 def test_watch_prints_one_compact_emulated_line_per_sample(capsys):
     status, control = run(["--domain", "89", "watch", "--seconds", "1.5", "--hz", "5"])
-    assert status == 0 and control.calls == [("watch", {"duration_s": 1.5, "hz": 5.0})]
+    assert status == 0 and control.calls == [("stream", {"duration_s": 1.5, "hz": 5.0})]
     lines = capsys.readouterr().out.splitlines()
     assert lines[0] == ("emulated truth t=12.35 | lidar_01 x=0.5500 y=1.5000 yaw=-0.2500 vl=+0.261 vr=+0.270 "
                         "pwm=153/153 blocked=0 | gripper_01 x=3.2300 y=2.4000 yaw=+0.0000 vl=+0.000 vr=+0.000 "
                         "pwm=0/0 blocked=1")
     assert len(lines) == 2 and lines[1].startswith("emulated truth t=12.45 | ")
+
+
+def test_watch_prints_each_sample_before_the_next_one_arrives(capsys):
+    # Regression (2026-11-23, A6 e and f): every line came only after the whole duration, so scripts/a6_probe.py
+    # watch, which stamps each line with the wall time it arrives, got no truth before it stopped the child
+    seen = []
+    control = FakeControl()
+    control.calls = []
+    control.on_resume = lambda: seen.append(capsys.readouterr().out)
+    assert emu_ctl.main(["--domain", "89", "watch", "--seconds", "1.5"], connect=control) == 0
+    assert seen[0].startswith("emulated truth t=12.35 | ") and seen[0].count("\n") == 1
+    assert seen[1].startswith("emulated truth t=12.45 | ")
 
 
 # ---------------------------------------------------------------- refusals

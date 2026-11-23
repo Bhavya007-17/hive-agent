@@ -296,9 +296,12 @@ def trial(location, place, truth, before):
     return {"location_id": location, "place": pose(place), "teach_truth": pose(place), "truth": pose(truth),
             "truth_before": pose(before),
             "outcome": {"label": "EMULATED (laptop emulator, not hardware)", "status": "succeeded",
-                        "result": {"location_id": location, "carried_object": None}}}
+                        "result": {"location_id": location, "carried_object": None, "body_digest": DIGEST}}}
 
 
+# every ExecuteSkill result names the body (hive_agent core/outcome.py result_fields); the A6 self-check of
+# 2026-11-23 refused all three real arrivals for this key
+DIGEST = "41f456d540a72e08b451e69fe5648fdfbbe9639f570ef89e38db638fe09db16f"
 PICK, DROP = (3.4, 2.4, 1.57), (0.55, 0.55, -1.57)
 
 
@@ -330,6 +333,10 @@ NAVIGATE_BREAKS = [
                  id="failed"),
     pytest.param(_trial(0, _put("outcome", "result", value={"location_id": "dropoff_zone", "carried_object": None})),
                  "trial 1 pickup_zone: result", id="wrong_result"),
+    pytest.param(_trial(1, _put("outcome", "result", "held", value="red_block_1")), "trial 2 dropoff_zone: result",
+                 id="extra_result_key"),
+    pytest.param(_trial(2, _put("outcome", "result", value={"location_id": "pickup_zone"})),
+                 "trial 3 pickup_zone: result", id="missing_result_key"),
     pytest.param(_trial(2, _put("truth", "x", value=3.1)), "trial 3 pickup_zone: truth 0.3", id="far_from_place"),
     pytest.param(_trial(0, _put("truth", "yaw", value=1.95)), "trial 1 pickup_zone: truth yaw", id="yaw_off"),
     pytest.param(_trial(1, _put("teach_truth", "x", value=0.85)), "from where it truly stood when taught",
@@ -360,7 +367,9 @@ SENT = 1000.0
 
 
 def cancel_evidence():
-    outcome = {"status": "canceled", "result": {"effect_committed": False},
+    # the instance's cancel path adds what became of its estop + zero (core/outcome.py with_safety_stop)
+    outcome = {"status": "canceled", "result": {"effect_committed": False, "body_digest": DIGEST,
+                                                "safety_stop": "estop sent; zero timed_move sent"},
                "cancel": {"sent_ts": SENT, "accepted": True}}
     events = [{"src": "nav2", "ts": SENT - 6.0, "goals": [{"id": "g1", "status": 2}]},
               {"src": "nav2", "ts": SENT + 0.2, "goals": [{"id": "g1", "status": 5}]}]
@@ -395,6 +404,8 @@ def _truth_speed(after, value):
 CANCEL_BREAKS = [
     pytest.param(_outcome(status="succeeded"), "status 'succeeded'", id="not_canceled"),
     pytest.param(_outcome(result={"effect_committed": True}), "effect_committed", id="effect_committed"),
+    pytest.param(_outcome(result={"effect_committed": False, "location_id": "lidar_post"}), "expected",
+                 id="extra_result_key"),
     pytest.param(_outcome(cancel=None), "no cancel was sent", id="no_cancel"),
     pytest.param(_truth_speed(0.0, 0.0), "not moving when the cancel was sent", id="parked"),
     pytest.param(_truth_speed(SENT + 0.4, 0.05), "still moving", id="never_stops"),

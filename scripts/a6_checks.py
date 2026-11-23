@@ -57,6 +57,9 @@ STILL_MPS = 0.005  # at or below this is rest
 MOVING_BEFORE_S = 0.5  # the car must move within this long before the cancel
 STILL_HOLD_S = 2.0  # the truth must go on at least this long after the cancel
 NAV2_EXECUTING, NAV2_CANCELED = 2, 5  # action_msgs/GoalStatus
+# keys the instance adds to a skill's result: every result names the body (core/outcome.py result_fields), and a
+# cancel or an exception reports its estop + zero (with_safety_stop); the judges compare the rest, the skill's own
+RESULT_ENVELOPE = ("body_digest", "safety_stop")
 NAV2_SEEN_GRACE_S = 1.0  # a goal Nav2 accepts shows in its status within this long
 
 
@@ -143,6 +146,13 @@ def read_json(path):
 
 def _num(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _skill_result(result):
+    """A skill's own result: the result without the instance's RESULT_ENVELOPE keys (a non-mapping as it is)."""
+    if not isinstance(result, dict):
+        return result
+    return {k: v for k, v in result.items() if k not in RESULT_ENVELOPE}
 
 
 def _pose(doc):
@@ -344,7 +354,7 @@ def navigate_problems(trials, count=NAV_TRIALS):
         if o.get("status") != "succeeded":
             problems.append(f"{tag}: status {o.get('status')!r} ({o.get('error_code')}: {o.get('error_message')})")
         want = {"location_id": loc, "carried_object": None}
-        if o.get("result") != want:
+        if _skill_result(o.get("result")) != want:
             problems.append(f"{tag}: result {o.get('result')!r}, expected {want!r}")
         truth, place, teach, before = (_pose(t.get(k)) for k in ("truth", "place", "teach_truth", "truth_before"))
         if None in (truth, place, teach, before):
@@ -405,7 +415,7 @@ def cancel_problems(outcome, events):
     problems = []
     if outcome.get("status") != "canceled":
         problems.append(f"the skill ended with status {outcome.get('status')!r}, not canceled")
-    if outcome.get("result") != {"effect_committed": False}:
+    if _skill_result(outcome.get("result")) != {"effect_committed": False}:
         problems.append(f"result {outcome.get('result')!r}, expected {{'effect_committed': False}}")
     cancel = outcome.get("cancel")
     sent = cancel.get("sent_ts") if isinstance(cancel, dict) else None

@@ -145,8 +145,8 @@ def main(argv=None, connect=None):
         domain = control_domain_id(args.root) if args.domain is None else args.domain
         with connect(domain, args.timeout) as control:
             if args.command == "watch":
-                for sample in control.watch(args.seconds, args.hz):
-                    print(watch_line(sample))
+                for sample in control.stream(args.seconds, args.hz):  # each line as its sample arrives
+                    print(watch_line(sample), flush=True)
             else:
                 print(json.dumps(control.call(op, **arguments), sort_keys=True))
     except (fleet.FleetError, TimeoutError, client.EmulatorControlError) as exc:
