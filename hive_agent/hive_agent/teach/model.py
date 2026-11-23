@@ -5,10 +5,12 @@ laptop, the emulator's world truth: no agent code reads it. scripts/arena.py val
 this module, so the agent and the lint judge them the same way.
 
 perception  the thresholds of the skills on this profile, a policy of ours (scan_route votes and margin, the HSV
-            profiles of inspect_area, the freshness bound of check_fresh, the flat-frame floor of an image).
+            profiles of inspect_area, the freshness bound of check_fresh, the flat-frame floor of an image, the
+            arrival tolerance and nav timeouts of navigate_to).
 teach       regions taught by `hive-agent teach` on this profile's sensors: routes.<route_id>.<robot_id> (a scan
-            region and its empty-corridor baseline) and areas.<area_id>.<robot_id> (an image polygon). An entry
-            names the profile it was taught on; another profile's entry is refused (teach data is never copied
+            region and its empty-corridor baseline), areas.<area_id>.<robot_id> (an image polygon) and
+            places.<location_id>.<robot_id> (a map pose, the SLAM epoch it holds in, the map it was taught on). An
+            entry names the profile it was taught on; another profile's entry is refused (teach data is never copied
             between profiles). Laptop entries are `emulated` (taught on the emulator), desktop entries `observed`.
 """
 import math
@@ -18,6 +20,7 @@ from typing import Annotated, Literal, Optional, Union
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr, \
     ValidationError, field_validator, model_validator
 
+from hive_agent.skills.step_plan import MAX_NAV_TIMEOUT_MS
 from hive_agent.skills.vision import HsvProfile
 
 ID_RE = re.compile(r"[a-z][a-z0-9_]*")
@@ -112,11 +115,21 @@ class CaptureImageParams(_Strict):
     min_pixel_std: Annotated[Number, Field(ge=0)]  # a frame whose grey levels vary less is unusable (blackout)
 
 
+class NavigateToParams(_Strict):
+    """navigate_to's arrival tolerance (the read map pose against the taught place) and its two nav timeouts."""
+
+    arrival_xy_m: PositiveNumber
+    arrival_yaw_rad: Annotated[Number, Field(gt=0, le=math.pi)]
+    path_timeout_ms: StrictInt = Field(gt=0, le=MAX_NAV_TIMEOUT_MS)
+    nav_timeout_ms: StrictInt = Field(gt=0, le=MAX_NAV_TIMEOUT_MS)
+
+
 class Perception(_Strict):
     freshness: Freshness
     scan_route: ScanRouteParams
     inspect_area: InspectAreaParams
     capture_image: CaptureImageParams
+    navigate_to: Optional[NavigateToParams] = None  # absent: navigate_to is not ready on this profile
 
 
 # ------------------------------------------------------------------ teach
@@ -199,13 +212,45 @@ class AreaTeach(_Entry):
         return self
 
 
+class Pose2D(_Strict):
+    x: Number
+    y: Number
+    yaw: Annotated[Number, Field(ge=-math.pi, le=math.pi)]
+
+
+class MapRef(_Strict):
+    """The map a place was taught on, as map_saver wrote it (<id>.pgm beside <id>.yaml): evidence for the
+    operator. The agent never reads it; the epoch is what ties a place to a SLAM session."""
+
+    id: StrictStr = Field(pattern=r"^[A-Za-z0-9_.-]+$")
+    path: StrictStr = Field(min_length=1)
+    sha256: StrictStr
+
+    @field_validator("sha256")
+    @classmethod
+    def _sha(cls, value):
+        if not SHA256_RE.fullmatch(value):
+            raise ValueError("sha256 must be 64 lower-case hex digits")
+        return value
+
+
+class PlaceTeach(_Entry):
+    """A map pose of the robot at a location, read from /hive/robot_pose, and the SLAM epoch it is valid in."""
+
+    frame_id: Literal["map"]
+    pose: Pose2D
+    epoch: StrictInt = Field(ge=0)
+    map: MapRef
+
+
 class Teach(_Strict):
     routes: dict[StrictStr, dict[StrictStr, RouteTeach]] = Field(default_factory=dict)
     areas: dict[StrictStr, dict[StrictStr, AreaTeach]] = Field(default_factory=dict)
+    places: dict[StrictStr, dict[StrictStr, PlaceTeach]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _ids(self):
-        for section in (self.routes, self.areas):
+        for section in (self.routes, self.areas, self.places):
             for sid, robots in section.items():
                 _id(sid)
                 for rid in robots:
@@ -221,6 +266,9 @@ class Teach(_Strict):
     def areas_of(self, robot_id):
         """area id -> AreaTeach of every area taught for robot_id."""
         return {aid: robots[robot_id] for aid, robots in self.areas.items() if robot_id in robots}
+
+    def place(self, location_id, robot_id):
+        return self.places.get(location_id, {}).get(robot_id)
 
 
 # ------------------------------------------------------------------ parsing
@@ -248,7 +296,7 @@ def parse_teach(data, profile):
     except ValidationError as exc:
         raise ArenaDataError(f"teach: {_errors(exc)}") from None
     problems = []
-    for kind, section in (("routes", teach.routes), ("areas", teach.areas)):
+    for kind, section in (("routes", teach.routes), ("areas", teach.areas), ("places", teach.places)):
         for sid, robots in section.items():
             for rid, entry in robots.items():
                 where = f"teach.{kind}.{sid}.{rid}"

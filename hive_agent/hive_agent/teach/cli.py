@@ -10,11 +10,18 @@
                      [--polygon "x,y x,y x,y ..."]
         Takes a snapshot (or reuses --snapshot, the image the vertices were read from), writes it with a pixel grid,
         and with --polygon (image pixels, x right, y down) writes teach.areas.<area_id>.<robot_id>.
+    hive-agent teach [--root DIR] place <robot_id> <location_id> [--timeout-ms N]
+        With the robot standing at the location (driven there under the operator's control): reads
+        /hive/localization_state (must be ok), a new /hive/robot_pose (map frame), saves the SLAM map
+        (save_map: <location_id>_<stamp>.pgm/.yaml), reads the state again (the same epoch: no SLAM reset in
+        between), checks the pose lies on the saved map, writes the map with the pose drawn on it and
+        teach.places.<location_id>.<robot_id> (the pose, the epoch, the map's path and sha256). A place holds
+        only while that epoch lasts: after a SLAM reset navigate_to refuses it until it is taught again.
 
 Without --bearing / --polygon the values are asked on a terminal. Everything goes to runs/teach/<profile>/<robot>/
 and to arena/arena.<profile>.yaml of the active profile only (HIVE_FLEET): laptop teach data is `emulated`,
-desktop teach data `observed`, and an arena never takes another profile's entries. Route and area ids must be ids
-of the arena file (only the ids are read). Exit status: 0 ok, 1 refused, 2 usage error."""
+desktop teach data `observed`, and an arena never takes another profile's entries. Route, area and location ids
+must be ids of the arena file (only the ids are read). Exit status: 0 ok, 1 refused, 2 usage error."""
 import argparse
 import asyncio
 import datetime as dt
@@ -23,6 +30,7 @@ import json
 import math
 import os
 import sys
+import uuid
 from pathlib import Path
 
 import cv2
@@ -30,12 +38,14 @@ import numpy as np
 
 from hive_agent.body import BodyLoadError, load_body
 from hive_agent.body.strict_yaml import StrictYamlError, load_yaml_strict
+from hive_agent.core.health import localization_of
 from hive_agent.skills import reading, scan_classify as sc
 from hive_agent.skills.vision import polygon_area_px
 
 from . import model, plot, store
 
 DEFAULT_TIMEOUT_MS = 3000
+SAVE_MAP_TIMEOUT_S = 30.0  # slam_toolbox runs map_saver_cli, which first waits for one /map message
 PROFILES = ("laptop", "desktop")
 
 
@@ -48,7 +58,8 @@ class _Usage(Exception):
 
 
 def _parser():
-    parser = argparse.ArgumentParser(prog="hive-agent teach", description="Teach route regions and image areas.")
+    parser = argparse.ArgumentParser(prog="hive-agent teach",
+                                     description="Teach route regions, image areas and map places.")
     parser.add_argument("--root", help="the agent repo (default: $HIVE_AGENT_ROOT, else this source tree)")
     sub = parser.add_subparsers(dest="what", required=True)
     route = sub.add_parser("route", help="a scan region and its empty-route baseline")
@@ -64,6 +75,10 @@ def _parser():
     area.add_argument("--snapshot-only", action="store_true", help="only save a snapshot and its grid")
     area.add_argument("--snapshot", help="the saved snapshot PNG the polygon was read from")
     area.add_argument("--polygon", help='vertices "x,y x,y x,y ..." in image pixels')
+    place = sub.add_parser("place", help="the robot's map pose at a location (SLAM localization)")
+    place.add_argument("robot_id")
+    place.add_argument("location_id")
+    place.add_argument("--timeout-ms", type=int, default=DEFAULT_TIMEOUT_MS)
     return parser
 
 
@@ -320,6 +335,137 @@ async def _area(ctx):
     ctx.say(f"wrote teach.areas.{a.area_id}.{a.robot_id} to {ctx.rel(path)}")
 
 
+# ------------------------------------------------------------------ place
+
+_CELLS = {254: "free", 0: "occupied", 205: "unknown"}  # map_saver's trinary grey levels
+
+
+def _ok_state(message, when):
+    try:
+        state = localization_of(message)
+    except ValueError as exc:
+        raise TeachError(f"localization_state {when}: {exc}") from None
+    if not state.ok:
+        raise TeachError(f"localization is not ok {when} (epoch {state.epoch}, pose age {state.age_s} s): is the nav "
+                         f"stack up and the car localized on the map?")
+    return state
+
+
+def _map_pose(message):
+    """(x, y, yaw) of a PoseStamped of the map frame."""
+    header = message.get("header") if isinstance(message, dict) else None
+    frame = (header or {}).get("frame_id")
+    if frame != "map":
+        raise TeachError(f"robot_pose is in frame {frame}, not map: is the nav stack's pose_publisher running?")
+    try:
+        p, q = message["pose"]["position"], message["pose"]["orientation"]
+        values = [p["x"], p["y"], q["x"], q["y"], q["z"], q["w"]]
+    except (KeyError, TypeError):
+        raise TeachError("robot_pose is not a geometry_msgs/PoseStamped") from None
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in values):
+        raise TeachError(f"robot_pose holds a value that is not a finite number: {values}")
+    x, y, qx, qy, qz, qw = (float(v) for v in values)
+    return x, y, math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+
+
+async def _save_map(ctx, client, name):
+    step = {"id": "save", "capability": "save_map", "inputs": {"request": {"name": {"data": str(name)}}}}
+    _, result = await client.mission([step], name=f"{ctx.args.robot_id} teach save_map",
+                                     mission_id=f"hive_teach_{uuid.uuid4().hex[:16]}", timeout_s=SAVE_MAP_TIMEOUT_S)
+    mstep = next((s for s in result.steps if isinstance(s, dict) and s.get("id") == "save"), {})
+    outputs = mstep.get("outputs") if isinstance(mstep.get("outputs"), dict) else {}
+    code = outputs.get("result")
+    if not (result.status == "ok" and mstep.get("status") == "ok" and outputs.get("success") is True
+            and type(code) is int and code == 0):
+        raise TeachError(f"save_map failed: mission {result.status}, step {mstep.get('status')}, result {code!r} "
+                         f"({str(result.summary)[:200]})")
+
+
+def _saved_map(name):
+    """(pgm path, grey image, resolution m, origin (x, y)) of the map save_map wrote at name.pgm / name.yaml."""
+    pgm, meta_path = Path(f"{name}.pgm"), Path(f"{name}.yaml")
+    if not pgm.is_file() or not meta_path.is_file():
+        raise TeachError(f"save_map reported success but there is no map file {pgm.name} / {meta_path.name} in "
+                         f"{pgm.parent}: does slam_toolbox run on this machine?")
+    try:
+        meta = load_yaml_strict(meta_path) or {}
+    except StrictYamlError as exc:
+        raise TeachError(f"map yaml: {exc}") from None
+    image = Path(str(meta.get("image", "")))
+    image = image if image.is_absolute() else meta_path.parent / image
+    if image.resolve() != pgm.resolve():
+        raise TeachError(f"{meta_path.name} names image {meta.get('image')!r}, not {pgm.name}")
+    res, origin = meta.get("resolution"), meta.get("origin")
+    numbers = [res, *origin] if isinstance(origin, list) and len(origin) == 3 else None
+    if not numbers or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                              for v in numbers) or not res > 0:
+        raise TeachError(f"{meta_path.name}: resolution {res!r} / origin {origin!r} are not a map's")
+    if origin[2] != 0:
+        raise TeachError(f"{meta_path.name}: origin yaw {origin[2]} is not 0 (not handled)")
+    gray = cv2.imread(str(pgm), cv2.IMREAD_UNCHANGED)
+    if gray is None or gray.ndim != 2:
+        raise TeachError(f"{pgm.name} is not a grey map image")
+    return pgm, gray, float(res), (float(origin[0]), float(origin[1]))
+
+
+async def _place(ctx):
+    a, body = ctx.args, ctx.body
+    if body.localization != "slam":
+        raise TeachError(f"{a.robot_id}'s localization is {body.localization}, not slam: it has no map pose")
+    if "save_map" not in body.primitives:
+        raise TeachError(f"{a.robot_id}'s body has no save_map primitive")
+    if a.location_id not in _arena_ids(ctx.root, ctx.profile, "zones"):
+        raise TeachError(f"{a.location_id} is not a zone id of arena.{ctx.profile}.yaml")
+    try:
+        store.load_view(ctx.root, ctx.profile)
+    except model.ArenaDataError as exc:
+        raise TeachError(str(exc)) from None
+    sensors = {kind: (sid, topic, mtype) for sid, kind, topic, mtype, _ in body.pose_sensors()}
+    pose_sid, pose_topic, pose_type = sensors["pose"]
+    _, state_topic, state_type = sensors["localization"]
+    name = ctx.dir.resolve() / f"{a.location_id}_{ctx.stamp}"
+    async with ctx.car() as client:
+        before = _ok_state((await client.read(state_topic, state_type, a.timeout_ms)).message, "before the map save")
+        first = (await client.read(pose_topic, pose_type, a.timeout_ms)).message
+        try:  # a NEW pose: AgenticROS returns the latest message, also of a topic that stopped
+            latest = await reading.read_newer(client, pose_topic, pose_type, a.timeout_ms,
+                                              after=reading.stamp_of(first))
+        except reading.NoNewMessage as exc:
+            raise TeachError(f"robot_pose is stale ({exc}): is the nav stack's pose_publisher running?") from None
+        x, y, yaw = _map_pose(latest.message)
+        await _save_map(ctx, client, name)
+        after = _ok_state((await client.read(state_topic, state_type, a.timeout_ms)).message, "after the map save")
+    if after.epoch != before.epoch:
+        raise TeachError(f"localization epoch changed from {before.epoch} to {after.epoch} while teaching (a SLAM "
+                         f"reset): teach the place again")
+    pgm, gray, res, (ox, oy) = _saved_map(name)
+    height, width = gray.shape
+    col, up = math.floor((x - ox) / res), math.floor((y - oy) / res)
+    if not (0 <= col < width and 0 <= up < height):
+        raise TeachError(f"the pose ({x:.3f}, {y:.3f}) is outside the saved map ({width}x{height} cells at {res:g} m, "
+                         f"origin ({ox:g}, {oy:g})): is this map the one the robot is localized on?")
+    row = height - 1 - up
+    cell = _CELLS.get(int(gray[row, col]), f"grey {int(gray[row, col])}")
+    shown = ctx.dir / f"{a.location_id}_{ctx.stamp}.place.png"
+    plot.place_png(gray, (col, row), yaw, shown,
+                   [f"{a.robot_id} at {a.location_id} ({ctx.profile}), {ctx.stamp}, epoch {before.epoch}",
+                    f"map pose x {x:.3f} m, y {y:.3f} m, yaw {yaw:.3f} rad; cell {cell}"])
+    entry = {"profile": ctx.profile, "evidence": model.TEACH_EVIDENCE[ctx.profile], "taught_at": _now(),
+             "sensor": pose_sid, "topic": pose_topic, "frame_id": "map",
+             "pose": {"x": round(x, 6), "y": round(y, 6), "yaw": max(-math.pi, min(math.pi, round(yaw, 6)))},
+             "epoch": before.epoch, "map": {"id": name.name, "path": ctx.rel(pgm), "sha256": _sha256(pgm)}}
+    try:
+        path = store.write_entry(ctx.root, ctx.profile, "places", a.location_id, a.robot_id, entry)
+    except model.ArenaDataError as exc:
+        raise TeachError(str(exc)) from None
+    ctx.say(f"pose: x {x:.3f} m, y {y:.3f} m, yaw {yaw:.3f} rad (map), localization epoch {before.epoch}")
+    ctx.say(f"map: {ctx.rel(pgm)} ({width}x{height} cells at {res:g} m); map cell at the pose: {cell}"
+            + ("" if cell == "free" else " (the robot should stand on free space: look at the plot)"))
+    ctx.say(f"place plot: {ctx.rel(shown)}")
+    ctx.say(f"wrote teach.places.{a.location_id}.{a.robot_id} to {ctx.rel(path)}; it holds while epoch "
+            f"{before.epoch} lasts (a SLAM reset needs it taught again)")
+
+
 # ------------------------------------------------------------------ main
 
 
@@ -336,7 +482,7 @@ def main(argv=None, environ=None, car_factory=None, out=None, err=None, interact
         profile = resolve_profile(environ, root)
         ctx = _Ctx(args, root, profile, environ, car_factory or _default_car_factory, out, err, interactive)
         ctx.say(f"teach {args.what} {args.robot_id}: profile {profile}, evidence {model.TEACH_EVIDENCE[profile]}")
-        asyncio.run(_route(ctx) if args.what == "route" else _area(ctx))
+        asyncio.run({"route": _route, "area": _area, "place": _place}[args.what](ctx))
     except TeachError as exc:
         print(f"teach: {exc}", file=err)
         return 1

@@ -1,7 +1,8 @@
-"""`hive-agent teach route|area` with a fake car client, in a temp copy of robots/, the fleet files and the laptop
-arena. Refusals first: a robot without the sensor, an unknown id, a region too small, a moving baseline, a polygon
-outside the image, a missing answer; then the entries that are written."""
+"""`hive-agent teach route|area|place` with a fake car client, in a temp copy of robots/, the fleet files and the
+laptop arena. Refusals first: a robot without the sensor, an unknown id, a region too small, a moving baseline, a
+polygon outside the image, a missing answer, a place off localization or off its map; then the entries written."""
 import contextlib
+import hashlib
 import io
 import json
 import math
@@ -13,6 +14,7 @@ import cv2
 import numpy as np
 import pytest
 
+from hive_agent.act.agenticros import MissionResult
 from hive_agent.knowledge import cli as kcli
 from hive_agent.teach import cli, store
 
@@ -95,6 +97,8 @@ def run(root, argv, car):
     (["area", CAMERA, "work_area"], "give --polygon"),
     (["area", CAMERA, "work_area", "--polygon", "1,1 400,1 1,100"], "outside"),
     (["area", CAMERA, "work_area", "--polygon", "1,1 2,x"], "polygon"),
+    (["place", CAMERA, "dropoff_zone"], "not slam"),
+    (["place", LIDAR, "kitchen"], "not a zone id"),
 ])
 def test_refused(root, argv, expect):
     before = (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8")
@@ -174,6 +178,94 @@ def test_area_snapshot_then_polygon_from_the_saved_snapshot(root):
     assert entry.polygon_px[2] == (300.0, 200.0) and entry.image.width == 320
     assert entry.image.path.startswith("runs/teach/laptop/")
     assert "min blob" in out
+
+
+# ------------------------------------------------------------------ place (A6)
+
+
+def pose_msg(k, x=1.25, y=-0.5, yaw=math.pi / 2, frame="map"):
+    return {"header": {"stamp": {"sec": 2000 + k, "nanosec": 0}, "frame_id": frame},
+            "pose": {"position": {"x": x, "y": y, "z": 0.0},
+                     "orientation": {"x": 0.0, "y": 0.0, "z": math.sin(yaw / 2), "w": math.cos(yaw / 2)}}}
+
+
+def state_msg(ok=True, epoch=3, age_s=0.1):
+    return {"data": json.dumps({"ok": ok, "epoch": epoch, "age_s": age_s})}
+
+
+class PlaceCar(FakeCar):
+    """Serves /hive/localization_state and /hive/robot_pose (the last message stays the latest); save_map writes,
+    like map_saver_cli, <name>.pgm and <name>.yaml: 10 m x 10 m at 0.05 m, origin (-5, -5), free in the middle."""
+
+    def __init__(self, states=None, poses=None, save_result=0, write_map=True):
+        super().__init__()
+        self.states = list(states or [state_msg()] * 2)
+        self.poses = list(poses or [pose_msg(k) for k in range(5)])
+        self.save_result, self.write_map = save_result, write_map
+        self.missions = []
+
+    async def read(self, topic, mtype, timeout_ms):
+        self.reads.append((topic, mtype, timeout_ms))
+        queue = {"/hive/localization_state": self.states, "/hive/robot_pose": self.poses}[topic]
+        return SimpleNamespace(message=queue.pop(0) if len(queue) > 1 else queue[0], truncated=False)
+
+    async def mission(self, steps, *, name=None, timeout_s=None, mission_id=None):
+        self.missions.append((steps, name, timeout_s, mission_id))
+        base = steps[0]["inputs"]["request"]["name"]["data"]
+        if self.write_map:
+            grid = np.full((200, 200), 205, dtype=np.uint8)
+            grid[60:140, 60:140] = 254
+            cv2.imwrite(base + ".pgm", grid)
+            Path(base + ".yaml").write_text(
+                f"image: {Path(base).name}.pgm\nmode: trinary\nresolution: 0.05\norigin: [-5.0, -5.0, 0]\n"
+                "negate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.25\n", encoding="utf-8")
+        step = {"id": steps[0]["id"], "status": "ok", "outputs": {"success": True, "result": self.save_result}}
+        return mission_id, MissionResult("ok", "done", (step,), {})
+
+
+@pytest.mark.parametrize("make_car, expect", [
+    (lambda: PlaceCar(states=[state_msg(ok=False)]), "localization is not ok"),
+    (lambda: PlaceCar(states=[{"data": "{}"}]), "localization_state"),
+    (lambda: PlaceCar(states=[state_msg(epoch=3), state_msg(epoch=4)]), "epoch changed from 3 to 4"),
+    (lambda: PlaceCar(poses=[pose_msg(k, frame="odom") for k in range(3)]), "frame odom"),
+    (lambda: PlaceCar(poses=[pose_msg(0)]), "stale"),
+    (lambda: PlaceCar(save_result=1), "save_map"),
+    (lambda: PlaceCar(write_map=False), "no map file"),
+    (lambda: PlaceCar(poses=[pose_msg(k, x=20.0) for k in range(3)]), "outside the saved map"),
+])
+def test_a_place_is_refused(root, make_car, expect):
+    before = (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8")
+    code, out, err = run(root, ["place", LIDAR, "dropoff_zone", "--timeout-ms", "200"], make_car())
+    assert code == 1 and expect in err, err
+    assert (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8") == before
+
+
+def test_a_bad_pose_frame_is_refused_before_the_map_is_saved(root):
+    car = PlaceCar(poses=[pose_msg(k, frame="odom") for k in range(3)])
+    code, _, err = run(root, ["place", LIDAR, "dropoff_zone"], car)
+    assert code == 1 and car.missions == [], err
+
+
+def test_a_place_is_taught_with_the_map_it_was_taught_on(root):
+    car = PlaceCar()
+    code, out, err = run(root, ["place", LIDAR, "dropoff_zone"], car)
+    assert code == 0, err
+    entry = store.load_view(root, "laptop").teach.place("dropoff_zone", LIDAR)
+    assert (entry.profile, entry.evidence, entry.frame_id, entry.epoch) == ("laptop", "emulated", "map", 3)
+    assert (entry.sensor, entry.topic) == ("robot_pose", "/hive/robot_pose")
+    assert (entry.pose.x, entry.pose.y) == pytest.approx((1.25, -0.5)) and entry.pose.yaw == pytest.approx(math.pi / 2)
+    (steps, _name, _timeout, mission_id), = car.missions
+    assert [s["capability"] for s in steps] == ["save_map"] and mission_id
+    base = steps[0]["inputs"]["request"]["name"]["data"]
+    pgm = root / entry.map.path
+    assert Path(base).is_absolute() and Path(base + ".pgm").resolve() == pgm.resolve()
+    assert entry.map.path.startswith("runs/teach/laptop/lidar_01/") and entry.map.id == Path(base).name
+    assert entry.map.sha256 == hashlib.sha256(pgm.read_bytes()).hexdigest()
+    assert len(list(pgm.parent.glob("dropoff_zone_*.place.png"))) == 1
+    assert "map cell at the pose: free" in out and "wrote teach.places.dropoff_zone.lidar_01" in out
+    # the state before and after the map save, and a pose newer than the first one read
+    assert [r[0] for r in car.reads] == ["/hive/localization_state", "/hive/robot_pose", "/hive/robot_pose",
+                                         "/hive/localization_state"]
 
 
 def test_knowledge_cli_hands_teach_over(root, monkeypatch):

@@ -354,7 +354,8 @@ def _agent_section_problems(data, profile, ids, robot_ids):
     except agent_sections.ArenaDataError as exc:
         return problems + [str(exc)]
     for kind, section, known, what in (("routes", teach.routes, ids["routes"], "route id"),
-                                       ("areas", teach.areas, ids["zones"], "zone id")):
+                                       ("areas", teach.areas, ids["zones"], "zone id"),
+                                       ("places", teach.places, ids["zones"], "zone id")):
         for sid, robots in section.items():
             if sid not in known:
                 problems.append(f"teach.{kind}.{sid}: not a {what} of this arena ({', '.join(sorted(known)) or 'none'})")

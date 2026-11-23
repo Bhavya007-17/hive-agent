@@ -214,9 +214,17 @@ def area_entry(profile="laptop", evidence="emulated"):
             "polygon_px": [[10, 10], [300, 10], [300, 200]]}
 
 
-def with_teach(data, routes=None, areas=None, perception=PERCEPTION):
-    return {**copy.deepcopy(data), "perception": copy.deepcopy(perception),
-            "teach": {"routes": routes or {}, "areas": areas or {}}}
+def place_entry(profile="laptop", evidence="emulated"):
+    return {"profile": profile, "evidence": evidence, "taught_at": "2026-11-21T12:00:00+00:00", "sensor": "robot_pose",
+            "topic": "/hive/robot_pose", "frame_id": "map", "pose": {"x": 1.0, "y": -0.5, "yaw": 0.0}, "epoch": 2,
+            "map": {"id": "m_1", "path": "runs/teach/m_1.pgm", "sha256": "c" * 64}}
+
+
+def with_teach(data, routes=None, areas=None, perception=PERCEPTION, places=None):
+    teach = {"routes": routes or {}, "areas": areas or {}}
+    if places is not None:
+        teach["places"] = places
+    return {**copy.deepcopy(data), "perception": copy.deepcopy(perception), "teach": teach}
 
 
 ROBOTS = {"lidar_01", "camera_01", "gripper_01"}
@@ -235,6 +243,12 @@ AGENT_REJECTED = [
                  "teach.areas.work_area.camera_09: not a robot of fleet.laptop.yaml", id="teach_unknown_robot"),
     pytest.param({**laptop_arena(), "teach": {"routes": {}, "areas": {}}}, "laptop",
                  "teach needs a perception section", id="teach_without_perception"),
+    pytest.param(with_teach(laptop_arena(), places={"kitchen": {"lidar_01": place_entry()}}), "laptop",
+                 "teach.places.kitchen: not a zone id", id="teach_unknown_place"),
+    pytest.param(with_teach(laptop_arena(), places={"dropoff_zone": {"lidar_09": place_entry()}}), "laptop",
+                 "teach.places.dropoff_zone.lidar_09: not a robot of fleet.laptop.yaml", id="teach_place_robot"),
+    pytest.param(with_teach(laptop_arena(), places={"dropoff_zone": {"lidar_01": place_entry("desktop", "observed")}}),
+                 "laptop", "never copied between profiles", id="teach_place_other_profile"),
 ]
 
 
@@ -245,7 +259,8 @@ def test_agent_sections_rejected(data, profile, expect):
 
 def test_agent_sections_accepted():
     good = with_teach(laptop_arena(), routes={"pickup_corridor": {"lidar_01": route_entry()}},
-                      areas={"work_area": {"camera_01": area_entry()}, "pickup_zone": {"camera_01": area_entry()}})
+                      areas={"work_area": {"camera_01": area_entry()}, "pickup_zone": {"camera_01": area_entry()}},
+                      places={"dropoff_zone": {"lidar_01": place_entry()}, "lidar_post": {"lidar_01": place_entry()}})
     assert arena.validate_arena(good, "laptop", robot_ids=ROBOTS) == []
     desktop = with_teach(desktop_arena(), areas={"work_area": {"camera_01": area_entry("desktop", "observed")}})
     assert arena.validate_arena(desktop, "desktop", robot_ids=ROBOTS) == []

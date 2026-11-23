@@ -97,6 +97,24 @@ def polygon_png(bgr, polygon, path, label):
     _write(path, img)
 
 
+def place_png(gray, cell, yaw, path, title_lines):
+    """The saved occupancy map (grey, row 0 = the map's top) scaled up, with the pose at cell (column, row) drawn
+    as a dot and a heading arrow (map yaw, counter-clockwise from +x; image y points down)."""
+    h, w = gray.shape[:2]
+    k = max(1, min(8, math.ceil(600 / max(w, h))))
+    img = cv2.cvtColor(cv2.resize(gray, (w * k, h * k), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2BGR)
+    cx, cy = int(cell[0] * k + k // 2), int(cell[1] * k + k // 2)
+    tip = (int(round(cx + 24 * math.cos(yaw))), int(round(cy - 24 * math.sin(yaw))))
+    cv2.arrowedLine(img, (cx, cy), tip, (30, 30, 220), 2, cv2.LINE_AA, tipLength=0.35)
+    cv2.circle(img, (cx, cy), 5, (30, 30, 220), -1, cv2.LINE_AA)
+    pad = 18 * len(title_lines) + 8
+    out = np.full((img.shape[0] + pad, max(img.shape[1], 480), 3), 255, dtype=np.uint8)
+    out[pad:, :img.shape[1]] = img
+    for i, line in enumerate(title_lines):
+        _font(out, line, (6, 18 * (i + 1)), 0.45)
+    _write(path, out)
+
+
 def _write(path, img):
     if not cv2.imwrite(str(path), img):
         raise OSError(f"could not write {path}")

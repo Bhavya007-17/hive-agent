@@ -18,6 +18,7 @@ PERCEPTION = {
         "min_blob_fraction": 0.002,
     },
     "capture_image": {"min_pixel_std": 4.0},
+    "navigate_to": {"arrival_xy_m": 0.2, "arrival_yaw_rad": 0.3, "path_timeout_ms": 10000, "nav_timeout_ms": 60000},
 }
 
 
@@ -66,5 +67,25 @@ def area_entry(profile="laptop", evidence=None, polygon=((10, 10), (300, 10), (3
     return entry
 
 
-def teach(routes=None, areas=None):
-    return {"routes": routes or {}, "areas": areas or {}}
+def place_entry(profile="laptop", evidence=None, pose=(1.25, -0.5, 1.5707963267948966), epoch=3, **extra):
+    entry = {
+        "profile": profile,
+        "evidence": evidence or ("emulated" if profile == "laptop" else "observed"),
+        "taught_at": "2026-11-21T12:00:00+00:00",
+        "sensor": "robot_pose",
+        "topic": "/hive/robot_pose",
+        "frame_id": "map",
+        "pose": {"x": pose[0], "y": pose[1], "yaw": pose[2]},
+        "epoch": epoch,
+        "map": {"id": "dropoff_zone_20261121T120000Z",
+                "path": "runs/teach/laptop/rover_a/dropoff_zone_20261121T120000Z.pgm", "sha256": "c" * 64},
+    }
+    entry.update(extra)
+    return entry
+
+
+def teach(routes=None, areas=None, places=None):
+    out = {"routes": routes or {}, "areas": areas or {}}
+    if places is not None:
+        out["places"] = places
+    return out

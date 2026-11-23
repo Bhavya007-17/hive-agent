@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 from hive_agent.teach import model, store
-from teach_builders import CAMERA_ROBOT, PERCEPTION, ROBOT, area_entry, route_entry
+from teach_builders import CAMERA_ROBOT, PERCEPTION, ROBOT, area_entry, place_entry, route_entry
 
 WORLD = """# header comment kept
 schema: hive.arena.v1
@@ -86,6 +86,26 @@ def test_write_refuses_when_teach_is_not_the_last_section(tmp_path):
     before = path.read_text(encoding="utf-8")
     with pytest.raises(model.ArenaDataError, match="last"):
         store.write_entry(tmp_path, "laptop", "routes", "corridor", ROBOT, route_entry())
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_a_place_is_written_beside_routes_and_areas(tmp_path):
+    path = make(tmp_path, with_perception())
+    before = path.read_text(encoding="utf-8")
+    store.write_entry(tmp_path, "laptop", "routes", "corridor", ROBOT, route_entry())
+    store.write_entry(tmp_path, "laptop", "places", "dropoff_zone", ROBOT, place_entry())
+    store.write_entry(tmp_path, "laptop", "places", "dropoff_zone", ROBOT, place_entry(epoch=4))
+    final = path.read_text(encoding="utf-8")
+    assert final.startswith(before) and final.count("\nteach:") == 1
+    view = store.load_view(tmp_path, "laptop")
+    assert view.teach.place("dropoff_zone", ROBOT).epoch == 4 and view.teach.route("corridor", ROBOT) is not None
+
+
+def test_write_refuses_a_bad_place_and_leaves_the_file(tmp_path):
+    path = make(tmp_path, with_perception())
+    before = path.read_text(encoding="utf-8")
+    with pytest.raises(model.ArenaDataError, match="frame_id"):
+        store.write_entry(tmp_path, "laptop", "places", "dropoff_zone", ROBOT, place_entry(frame_id="odom"))
     assert path.read_text(encoding="utf-8") == before
 
 

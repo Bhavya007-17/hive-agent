@@ -17,7 +17,7 @@ from hive_agent.body.strict_yaml import StrictYamlError, load_yaml_strict
 
 from . import model
 
-KINDS = ("routes", "areas")
+KINDS = ("routes", "areas", "places")
 _TOP_KEY = re.compile(r"^[^\s#][^:]*:")
 _HEADER = "# ---- teach: written by `hive-agent teach` (hive_agent/hive_agent/teach/cli.py); do not edit by hand.\n"
 
