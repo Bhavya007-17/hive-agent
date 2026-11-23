@@ -335,11 +335,16 @@ def test_emulator_refuses_a_bad_domain_id(config, domain):
         Emulator({**config, "control_domain_id": domain})
 
 
-def test_steps_due_catches_up_but_never_more_than_a_quarter_second():
+def test_steps_due_catches_up_a_stall_of_a_second_but_never_more_than_two():
     assert steps_due(10.0, 10.0, STEP_DT, MAX_CATCH_UP_S) == (1, pytest.approx(10.01))
     assert steps_due(9.995, 10.0, STEP_DT, MAX_CATCH_UP_S) == (0, 10.0)
     steps, next_due = steps_due(10.05, 10.0, STEP_DT, MAX_CATCH_UP_S)
     assert steps == 6 and next_due == pytest.approx(10.06)
+    # a 1.1 s stall of the process (seen on the laptop, 2026-11-22): simulated time keeps the wall clock, as a
+    # real car keeps moving while its host stalls; a scan's stamp and the car's motion then agree
+    steps, next_due = steps_due(11.1, 10.0, STEP_DT, MAX_CATCH_UP_S)
+    assert steps == 111 and next_due == pytest.approx(11.11)
+    assert MAX_CATCH_UP_S == 2.0
     steps, next_due = steps_due(13.0, 10.0, STEP_DT, MAX_CATCH_UP_S)  # a 3 s stall
     assert steps == round(MAX_CATCH_UP_S / STEP_DT) and next_due == pytest.approx(13.01)
 

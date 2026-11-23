@@ -37,7 +37,10 @@ from hive_car_emulator.faults import FaultRegistry
 from hive_car_emulator.world import ConfigError, World
 
 STEP_DT = 0.01
-MAX_CATCH_UP_S = 0.25
+# A real car keeps moving while its host stalls, so the world catches a stall up in full, to this bound: with
+# 0.25 s, a 1.1 s stall of this process on the laptop (2026-11-22) froze a spinning car for ~0.85 s while the
+# scan stamps went on, and ICP odometry's constant-velocity guess put it ~0.6 rad off (KNOWN_FLAKES.md).
+MAX_CATCH_UP_S = 2.0
 DOMAIN_ID_MAX = 232  # the highest ROS domain id DDS can map to UDP ports
 JOIN_TIMEOUT_S = 5.0
 GIT_TIMEOUT_S = 10.0
