@@ -5,11 +5,39 @@ return the same scan (seen on the emulated lidar: identical header stamps, then 
 skill, and a teach baseline, need one new message per read. read_newer re-reads, RETRY_S apart, until the header
 stamp is newer than `after`, within the read's own timeout; without one it raises NoNewMessage (the caller reports
 SENSOR_STALE), never the old message. A message without a header stamp is returned as it is, for the caller to judge.
+
+map_pose_of parses a geometry_msgs/PoseStamped of the map frame (the nav stack's /hive/robot_pose) for teach place
+and navigate_to alike.
 """
 import asyncio
+import math
 import time
 
 RETRY_S = 0.05
+
+
+class NotInMap(ValueError):
+    """A pose of another frame than map: no map pose (the nav stack's pose_publisher is not what publishes it)."""
+
+
+def map_pose_of(message):
+    """(x, y, yaw) of a PoseStamped of the map frame. NotInMap for another frame; ValueError when it is no
+    PoseStamped or holds a value that is not a finite number (a bool is no number)."""
+    if not isinstance(message, dict):
+        raise ValueError(f"not a geometry_msgs/PoseStamped: {type(message).__name__}")
+    header = message.get("header")
+    frame = header.get("frame_id") if isinstance(header, dict) else None
+    if frame != "map":
+        raise NotInMap(f"the pose is in frame {frame}, not map")
+    try:
+        p, q = message["pose"]["position"], message["pose"]["orientation"]
+        values = [p["x"], p["y"], q["x"], q["y"], q["z"], q["w"]]
+    except (KeyError, TypeError):
+        raise ValueError("not a geometry_msgs/PoseStamped") from None
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in values):
+        raise ValueError(f"the pose holds a value that is not a finite number: {values}")
+    x, y, qx, qy, qz, qw = (float(v) for v in values)
+    return x, y, math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
 
 
 class NoNewMessage(Exception):

@@ -190,6 +190,7 @@ class Run:
     client: RecordingClient
     outputs: dict = field(default_factory=dict)
     data: dict = field(default_factory=dict)
+    ctx: object = None  # the core.skills.SkillContext of the attempt (beliefs, set_location), None outside run_skill
 
 
 # ------------------------------------------------------------------ the skill base
@@ -391,6 +392,8 @@ async def run_primitive(run, step):
             await asyncio.sleep(float(args["seconds"]))
             return True
         if p in sp.NAV_STEPS:
+            if p == "nav_goal" and run.ctx is not None:
+                run.ctx.set_location(None)  # the goal may move the car: its location is unknown until verified
             return await _run_nav(run, step)
     except StepFailure:
         raise
@@ -427,9 +430,14 @@ async def run_skill(skill, env, ctx, params):
         out = _failed(StepFailure("not_ready", f"arena: {exc}"))
         log.write("outcome", status=out.status, error=out.error)
         return out
-    run = Run(env, dict(params), ctx.attempt_id, ctx.run_id, view, log, RecordingClient(ctx.client, log))
+    run = Run(env, dict(params), ctx.attempt_id, ctx.run_id, view, log, RecordingClient(ctx.client, log), ctx=ctx)
     budget = skill.attempt_budget
-    plan = skill.plan(run, "template", f"template plan of {skill.name}")
+    try:  # a plan needs what the arena held at precheck (a taught place): it may have gone since
+        plan = skill.plan(run, "template", f"template plan of {skill.name}")
+    except StepFailure as failure:
+        out = _failed(failure)
+        log.write("outcome", status=out.status, error=out.error)
+        return out
     bound = (budget + 1) * _plan_seconds(plan) + budget * (REREAD_WAIT_S + llm.DEFAULT_TIMEOUT_S)
     deadline = time.monotonic() + bound
     log.write("bound", elapsed_bound_s=round(bound, 3))

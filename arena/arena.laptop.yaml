@@ -41,6 +41,9 @@ start_poses:
 #                             the emulated frames, so red stops at 6. min_blob_fraction is of the area polygon's
 #                             pixel area; morph_kernel_px the square open/close kernel
 #   capture_image             a frame whose grey levels have a smaller standard deviation is unusable (blackout)
+#   navigate_to               arrived = the map pose read after Nav2's success is within arrival_xy_m and
+#                             arrival_yaw_rad of the taught place (the phase's 0.2 m / 0.3 rad); path_timeout_ms
+#                             bounds path_check, nav_timeout_ms one nav_goal (the A6 proto took 9-17 s a goal)
 perception:
   freshness: {periods: 5}
   scan_route: {scans: 5, blocked_votes: 3, min_points: 3, margin_m: 0.10}
@@ -53,6 +56,7 @@ perception:
     morph_kernel_px: 3
     min_blob_fraction: 0.002
   capture_image: {min_pixel_std: 4.0}
+  navigate_to: {arrival_xy_m: 0.20, arrival_yaw_rad: 0.30, path_timeout_ms: 10000, nav_timeout_ms: 60000}
 # ---- teach: written by `hive-agent teach` (hive_agent/hive_agent/teach/cli.py); do not edit by hand.
 teach:
   areas:

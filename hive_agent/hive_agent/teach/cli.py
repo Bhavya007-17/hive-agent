@@ -353,19 +353,12 @@ def _ok_state(message, when):
 
 def _map_pose(message):
     """(x, y, yaw) of a PoseStamped of the map frame."""
-    header = message.get("header") if isinstance(message, dict) else None
-    frame = (header or {}).get("frame_id")
-    if frame != "map":
-        raise TeachError(f"robot_pose is in frame {frame}, not map: is the nav stack's pose_publisher running?")
     try:
-        p, q = message["pose"]["position"], message["pose"]["orientation"]
-        values = [p["x"], p["y"], q["x"], q["y"], q["z"], q["w"]]
-    except (KeyError, TypeError):
-        raise TeachError("robot_pose is not a geometry_msgs/PoseStamped") from None
-    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in values):
-        raise TeachError(f"robot_pose holds a value that is not a finite number: {values}")
-    x, y, qx, qy, qz, qw = (float(v) for v in values)
-    return x, y, math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+        return reading.map_pose_of(message)
+    except reading.NotInMap as exc:
+        raise TeachError(f"robot_pose: {exc}: is the nav stack's pose_publisher running?") from None
+    except ValueError as exc:
+        raise TeachError(f"robot_pose: {exc}") from None
 
 
 async def _save_map(ctx, client, name):
