@@ -2,17 +2,21 @@
 """Send one skill goal straight to a robot's instance agent (Phase A5): an rclpy ExecuteSkill action client in the
 Hive domain, with no Executive and no planner in between.
 
-    python3 scripts/skill_goal.py <robot_id> <skill> '<params json>' [--timeout S] [--out FILE]
+    python3 scripts/skill_goal.py <robot_id> <skill> '<params json>' [--timeout S] [--out FILE] [--cancel-after S]
     e.g. python3 scripts/skill_goal.py sim_amr_01 scan_route '{"route_id": "pickup_corridor"}'
 
 First /hive/fleet_control reset opens a new run (an instance rejects a goal of an older run as stale_run), then one
 hive.task-envelope.v1 goes to /<robot_id>/execute_skill; every feedback message and the result are printed. The
 first line labels the robot from its fleet entry: SIM (sim: true) and EMULATED (emulated: true) are never hardware.
+--cancel-after S (Phase A6) cancels the goal S s after it was accepted, unless it ended first; the outcome's "cancel"
+records the wall time the cancel was sent and whether the action server accepted it (null: no cancel was sent).
 The caller sets the Hive environment (scripts/ros_local_env.sh, ~/hive_ws/install/setup.bash, ROS_DOMAIN_ID = the
-Hive domain). Exit status: 0 succeeded, 1 any other outcome or no answer, 2 usage.
+Hive domain). Exit status: 0 the expected outcome (succeeded; canceled with --cancel-after), 1 any other outcome or
+no answer, 2 usage.
 """
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -24,6 +28,8 @@ import fleet  # noqa: E402
 
 ROOT = HERE.parent
 ACTION_SUFFIX = "execute_skill"
+CANCEL_ANSWER_S = 5.0  # the action server answers a cancel request within this long
+CANCEL_ERROR_NONE = 0  # action_msgs/CancelGoal.Response.return_code
 
 
 def evidence_label(robot):
@@ -51,6 +57,28 @@ def parse_params(text):
     return value
 
 
+def cancel_record(sent_ts, response):
+    """What a cancel request got: accepted only when the server answered ERROR_NONE with the goal canceling."""
+    if response is None:
+        return {"sent_ts": sent_ts, "accepted": False, "return_code": None}
+    accepted = response.return_code == CANCEL_ERROR_NONE and len(response.goals_canceling) > 0
+    return {"sent_ts": sent_ts, "accepted": accepted, "return_code": response.return_code}
+
+
+def exit_code(status, cancel_after):
+    return 0 if status == ("canceled" if cancel_after is not None else "succeeded") else 1
+
+
+def cancel_after_problem(cancel_after, timeout_s):
+    if cancel_after is None:
+        return None
+    if not (math.isfinite(cancel_after) and cancel_after > 0):
+        return f"--cancel-after must be a positive number of seconds, got {cancel_after}"
+    if cancel_after >= timeout_s:
+        return f"--cancel-after {cancel_after:g} s must come before the --timeout {timeout_s:g} s"
+    return None
+
+
 def _fleet_robot(robot_id):
     profile = fleet.resolve_profile(os.environ, ROOT / ".env")
     data = fleet.load_fleet(ROOT / f"fleet.{profile}.yaml")
@@ -60,7 +88,7 @@ def _fleet_robot(robot_id):
     return profile, robot
 
 
-def run(robot_id, skill, params, timeout_s):
+def run(robot_id, skill, params, timeout_s, cancel_after=None):
     import rclpy
     from rclpy.action import ActionClient
     from hive_interfaces.action import ExecuteSkill
@@ -100,13 +128,25 @@ def run(robot_id, skill, params, timeout_s):
         if handle is None or not handle.accepted:
             return {"status": "rejected", "error": "the goal was not accepted"}
         result_future = handle.get_result_async()
-        rclpy.spin_until_future_complete(node, result_future, timeout_sec=timeout_s + 30.0)
+        extra = {}
+        if cancel_after is not None:
+            rclpy.spin_until_future_complete(node, result_future, timeout_sec=cancel_after)
+            extra["cancel"] = None
+            if not result_future.done():
+                sent_ts = time.time()  # wall time: the a6_probe.py watch stamps its events with it
+                cancel_future = handle.cancel_goal_async()
+                rclpy.spin_until_future_complete(node, cancel_future, timeout_sec=CANCEL_ANSWER_S)
+                extra["cancel"] = cancel_record(sent_ts, cancel_future.result() if cancel_future.done() else None)
+                print(f"cancel +{time.monotonic() - started:.2f}s: {extra['cancel']}", flush=True)
+        limit = timeout_s + 30.0
+        rclpy.spin_until_future_complete(node, result_future,
+                                         timeout_sec=max(limit - (time.monotonic() - started), 1.0))
         if not result_future.done():
-            return {"status": "no_answer", "error": f"no result within {timeout_s + 30.0:g} s"}
+            return {"status": "no_answer", "error": f"no result within {limit:g} s", **extra}
         r = result_future.result().result
         return {"status": r.status, "error_code": r.error_code, "error_message": r.error_message,
                 "result": json.loads(r.result_json or "null"), "observations": json.loads(r.observations_json or "null"),
-                "seconds": round(time.monotonic() - started, 2)}
+                "seconds": round(time.monotonic() - started, 2), **extra}
     finally:
         node.destroy_node()
         rclpy.shutdown()
@@ -119,9 +159,13 @@ def main(argv=None):
     parser.add_argument("params")
     parser.add_argument("--timeout", type=float, default=60.0, help="the envelope's timeout_s (default 60)")
     parser.add_argument("--out", help="also write the outcome as JSON to this file")
+    parser.add_argument("--cancel-after", type=float, help="cancel the goal this many seconds after it was accepted")
     args = parser.parse_args(argv)
     try:
         params = parse_params(args.params)
+        problem = cancel_after_problem(args.cancel_after, args.timeout)
+        if problem:
+            raise ValueError(problem)
         profile, robot = _fleet_robot(args.robot_id)
     except (ValueError, fleet.FleetError) as exc:
         print(f"skill_goal.py: {exc}", file=sys.stderr)
@@ -129,12 +173,12 @@ def main(argv=None):
     label = evidence_label(robot)
     print(f"{label}: {args.robot_id} ({profile} profile), skill {args.skill}, params {json.dumps(params)}", flush=True)
     outcome = {"label": label, "robot_id": args.robot_id, "profile": profile, "skill": args.skill, "params": params,
-               **run(args.robot_id, args.skill, params, args.timeout)}
+               **run(args.robot_id, args.skill, params, args.timeout, args.cancel_after)}
     print(json.dumps(outcome, indent=1))
     if args.out:
         Path(args.out).write_text(json.dumps(outcome, indent=1) + "\n", encoding="utf-8")
     print(f"{label.split()[0]} {args.robot_id} {args.skill}: {outcome['status']}")
-    return 0 if outcome["status"] == "succeeded" else 1
+    return exit_code(outcome["status"], args.cancel_after)
 
 
 if __name__ == "__main__":

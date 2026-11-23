@@ -34,3 +34,42 @@ def test_params_must_be_a_json_object(text):
     with pytest.raises(ValueError):
         skill_goal.parse_params(text)
     assert skill_goal.parse_params('{"area_id": "work_area"}') == {"area_id": "work_area"}
+
+
+class _CancelResponse:
+    def __init__(self, return_code, goals):
+        self.return_code = return_code
+        self.goals_canceling = goals
+
+
+@pytest.mark.parametrize("response, accepted", [
+    (_CancelResponse(0, ["g1"]), True),   # ERROR_NONE, the goal is canceling
+    (_CancelResponse(0, []), False),      # nothing was canceling
+    (_CancelResponse(1, ["g1"]), False),  # ERROR_REJECTED
+    (_CancelResponse(3, []), False),      # ERROR_GOAL_TERMINATED: it ended first
+    (None, False),                        # no response in time
+])
+def test_cancel_record_accepts_only_a_canceling_goal(response, accepted):
+    record = skill_goal.cancel_record(1000.25, response)
+    assert record == {"sent_ts": 1000.25, "accepted": accepted,
+                      "return_code": None if response is None else response.return_code}
+
+
+@pytest.mark.parametrize("argv, problem", [
+    (["--cancel-after", "0"], "--cancel-after must be"),
+    (["--cancel-after", "-1"], "--cancel-after must be"),
+    (["--cancel-after", "nan"], "--cancel-after must be"),
+    (["--cancel-after", "70"], "before the --timeout"),
+])
+def test_cancel_after_must_be_a_time_inside_the_timeout(argv, problem, capsys):
+    code = skill_goal.main(["lidar_01", "navigate_to", '{"location_id": "pickup_zone", "route_id": null}', *argv])
+    err = capsys.readouterr().err
+    print("REJECTED:", err.strip())
+    assert code == 2 and problem in err
+
+
+@pytest.mark.parametrize("cancel_after, status, code", [
+    (None, "succeeded", 0), (None, "canceled", 1), (2.0, "canceled", 0), (2.0, "succeeded", 1), (2.0, "failed", 1),
+])
+def test_exit_status_is_the_expected_outcome(cancel_after, status, code):
+    assert skill_goal.exit_code(status, cancel_after) == code
