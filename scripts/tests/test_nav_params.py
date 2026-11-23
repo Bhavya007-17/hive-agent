@@ -155,6 +155,9 @@ def test_nav2_has_no_amcl_and_ends_on_the_guard_nav_input(built):
     assert "amcl" not in nav and "map_server" not in nav
     cm = nav["collision_monitor"]["ros__parameters"]
     assert cm["cmd_vel_out_topic"] == "/hive/cmd_vel_nav" and cm["base_frame_id"] == "base_footprint"
+    # base_shift_correction waits for a TF at "now" on every velocity, and the ICP odom TF is ~0.17 s old:
+    # it held each command ~0.3 s and passed 3.5 Hz (2026-11-22), the car turned ~0.24 rad past a stop
+    assert cm["base_shift_correction"] is False
     text = json.dumps(nav)
     assert '"cmd_vel"' not in text.replace('"cmd_vel_in_topic"', "").replace('"cmd_vel_out_topic"', "")
 
@@ -173,6 +176,9 @@ def test_rpp_is_tuned_around_the_floor(built):
     assert rpp["allow_reversing"] is False
     goal = c["general_goal_checker"]
     assert goal["xy_goal_tolerance"] < 0.2 and goal["yaw_goal_tolerance"] < 0.3  # inside navigate_to's verifier
+    # a car that reaches the goal already heading within the tolerance does not spin, so it stops up to the
+    # tolerance off (0.197 rad at 0.25, 2026-11-22): 0.1 rad of the verifier's 0.3 stays for SLAM's error
+    assert goal["yaw_goal_tolerance"] <= 0.2
 
 
 def test_planner_allows_unknown_and_costmaps_use_the_body_footprint(built):

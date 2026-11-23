@@ -54,10 +54,13 @@ NAV2_NODES = ("bt_navigator", "controller_server", "local_costmap", "global_cost
 FILES = ("icp.yaml", "slam.yaml", "nav2.yaml", "pose.yaml")
 # Policies of ours (not car facts). The goal tolerances are tighter than navigate_to's verifier (0.2 m / 0.3 rad):
 # a pure spin at the floor turns about 0.73 rad/s on the emulated motors and the pose the goal checker sees is
-# ~0.17 s old (scan stamped at the start of its revolution + ICP), so the car stops ~0.12 rad past what it saw
-# and coasts ~0.1 rad (motor lag); the yaw tolerance is set so that the stop lands inside the verifier's bound.
+# ~0.17 s old (scan stamped at the start of its revolution + ICP), so the car turns on ~0.19 rad after the checker
+# accepts (pose lag + motor coast; collision_monitor's base_shift_correction off): at 0.25 rad the spin stopped
+# 0.06-0.07 rad short (3 gotos, emulator truth, 2026-11-22). A car that arrives already heading within the
+# tolerance does not spin and stops up to the tolerance off (0.197 rad at 0.25). 0.20 ~ the coast: a spin ends
+# near the goal heading, a no-spin arrival 0.2 rad at most, and 0.1 of the verifier's 0.3 rad stays for SLAM.
 XY_GOAL_TOLERANCE_M = 0.10
-YAW_GOAL_TOLERANCE_RAD = 0.25
+YAW_GOAL_TOLERANCE_RAD = 0.20
 CRUISE_FRACTION = 0.8           # RPP desired_linear_vel = this * v_max
 SPIN_MARGIN = 1.0               # rotate_to_heading_angular_vel = this * the pure spin at the floor (cap w_max):
                                 # the slowest spin the wheels make, so the least yaw passes during the pose's lag
@@ -253,8 +256,11 @@ def _nav2(base_frame, scan_topic, d, nav2_base):
                # 2026-11-21); the decel limit ends a ramp in about one smoother period instead
                "max_accel": [0.8, 0.0, 3.2], "max_decel": [-STOP_DECEL_MPS2, 0.0, -STOP_DECEL_RADPS2]})
     cmo = ros("collision_monitor")
+    # base_shift_correction off: with it, every velocity waits for a TF at "now", but the ICP odom TF is ~0.17 s
+    # old (scan stamped at the start of its revolution), so each command was held ~0.3 s and passed at 3.5 Hz
+    # (2026-11-22): the car turned ~0.24 rad past a stop. The polygons keep their margin for that scan age.
     cmo.update({"base_frame_id": base_frame, "odom_frame_id": ODOM_FRAME, "cmd_vel_out_topic": GUARD_NAV_TOPIC,
-                "transform_tolerance": 0.5})
+                "transform_tolerance": 0.5, "base_shift_correction": False})
     cmo["scan"].update({"topic": scan_topic, "min_height": -1.0, "max_height": 2.0})
     ros("docking_server").update({"base_frame": base_frame, "fixed_frame": ODOM_FRAME})
     return out
