@@ -1,0 +1,7 @@
+image: map_partial.pgm
+mode: trinary
+resolution: 0.050
+origin: [-0.042, -0.058, 0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196

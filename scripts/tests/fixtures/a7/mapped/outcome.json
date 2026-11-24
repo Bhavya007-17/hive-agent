@@ -1,0 +1,69 @@
+{
+ "label": "EMULATED (laptop emulator, not hardware)",
+ "robot_id": "lidar_01",
+ "profile": "laptop",
+ "skill": "map_area",
+ "params": {
+  "area_id": "arena"
+ },
+ "status": "succeeded",
+ "error_code": "",
+ "error_message": "",
+ "result": {
+  "area_id": "arena",
+  "coverage": 0.9742,
+  "map_ref": {
+   "id": "map_final",
+   "path": "runs/skill-goal-1795498413644/skill-goal-1795498413644-a1_maps/map_final.pgm",
+   "sha256": "1bdaf394a5586ae0f12d62ebdc8cca56e222ab9c4ec9495bf3fd332a1e6b8c9f"
+  },
+  "unknown_regions": [
+   {
+    "x_min": 2.51,
+    "y_min": 1.989,
+    "x_max": 3.16,
+    "y_max": 2.339,
+    "cells": 43
+   },
+   {
+    "x_min": 1.76,
+    "y_min": 2.439,
+    "x_max": 1.96,
+    "y_max": 2.939,
+    "cells": 38
+   },
+   {
+    "x_min": 0.36,
+    "y_min": 0.289,
+    "x_max": 0.66,
+    "y_max": 0.639,
+    "cells": 27
+   }
+  ],
+  "goals_sent": 4,
+  "failed_candidates": [
+   {
+    "id": "c0_1",
+    "x": 0.695,
+    "y": 1.472,
+    "code": "nav_failed"
+   }
+  ],
+  "observation": {
+   "kind": "area_mapped",
+   "entity_id": "map:arena",
+   "area_id": "arena",
+   "attrs": {
+    "coverage": 0.9742,
+    "map_ref": {
+     "id": "map_final",
+     "path": "runs/skill-goal-1795498413644/skill-goal-1795498413644-a1_maps/map_final.pgm",
+     "sha256": "1bdaf394a5586ae0f12d62ebdc8cca56e222ab9c4ec9495bf3fd332a1e6b8c9f"
+    }
+   }
+  },
+  "body_digest": "289f968178e4b2379dd572250b61e0c8607fcadc67097dd5693946812f8feee4"
+ },
+ "observations": [],
+ "seconds": 50.6
+}

@@ -73,3 +73,30 @@ def test_cancel_after_must_be_a_time_inside_the_timeout(argv, problem, capsys):
 ])
 def test_exit_status_is_the_expected_outcome(cancel_after, status, code):
     assert skill_goal.exit_code(status, cancel_after) == code
+
+
+def test_cancel_when_and_cancel_after_are_one_or_the_other(tmp_path, capsys):
+    code = skill_goal.main(["lidar_01", "map_area", '{"area_id": "arena"}', "--cancel-after", "5",
+                            "--cancel-when", str(tmp_path / "go")])
+    err = capsys.readouterr().err
+    print("REJECTED:", err.strip())
+    assert code == 2 and "not both" in err
+
+
+def test_cancel_when_refuses_a_trigger_file_that_already_exists(tmp_path, capsys):
+    trigger = tmp_path / "go"
+    trigger.write_text("")
+    code = skill_goal.main(["lidar_01", "map_area", '{"area_id": "arena"}', "--cancel-when", str(trigger)])
+    err = capsys.readouterr().err
+    print("REJECTED:", err.strip())
+    assert code == 2 and "already exists" in err
+
+
+def test_cancel_when_a_new_file_is_no_problem(tmp_path):
+    assert skill_goal.cancel_when_problem(str(tmp_path / "go"), None) is None
+    assert skill_goal.cancel_when_problem(None, 5.0) is None
+
+
+def test_cancel_when_expects_a_canceled_outcome():
+    assert skill_goal.exit_code("canceled", "/tmp/go") == 0
+    assert skill_goal.exit_code("succeeded", "/tmp/go") == 1

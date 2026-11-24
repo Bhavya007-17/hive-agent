@@ -1,0 +1,171 @@
+# HIVE arena, profile "laptop": the emulator's arena (evidence: emulated). It exists only inside
+# hive_car_emulator; no real floor is described here (that is arena/arena.desktop.yaml, never emulated).
+# Units: metres and radians; colours are 8-bit RGB. Frame "arena": origin at the south-west corner,
+# x east, y north, yaw counter-clockwise from +x.
+# Zone and route ids are Hive location ids (hive backend/hive_exec/sim/fake_world.py).
+#   check:  HIVE_FLEET=laptop python3 scripts/arena.py lint
+schema: hive.arena.v1
+profile: laptop
+evidence: emulated            # laptop arena exists only inside the emulator
+frame: {name: arena, origin: south-west corner, x: east, y: north, units: m, angles: rad}
+boundary: {x_min: 0.0, y_min: 0.0, x_max: 4.0, y_max: 3.0, wall_height_m: 0.30}
+surfaces: {floor_rgb: [120, 120, 118], background_rgb: [200, 205, 210], wall_rgb: [235, 235, 230], obstacle_rgb: [150, 110, 70]}
+colors: {red: [215, 30, 35], green: [40, 170, 70], blue: [35, 70, 210], yellow: [235, 205, 40]}
+walls:
+  - {id: divider, from: [1.2, 2.1], to: [1.2, 3.0], thickness_m: 0.04, height_m: 0.30}
+obstacles:
+  - {id: crate_1, shape: box, center: [2.6, 2.05], size: [0.30, 0.20], yaw: 0.0, height_m: 0.25}
+  - {id: post_1, shape: cylinder, center: [2.4, 1.0], radius_m: 0.06, height_m: 0.30}
+blocks:
+  - {id: red_block_1, label: red_block, color: red, center: [3.4, 2.4], yaw: 0.0, size_m: 0.05, mass_kg: 0.10}
+zones:        # ids are Hive location ids (hive backend/hive_exec/sim/fake_world.py); rect = [x_min, y_min, x_max, y_max]
+  - {id: dropoff_zone, rect: [0.2, 0.2, 0.9, 0.9]}
+  - {id: lidar_post, rect: [0.2, 1.2, 0.9, 1.8]}
+  - {id: camera_post, rect: [1.5, 2.2, 2.1, 2.8]}
+  - {id: pickup_zone, rect: [3.0, 2.0, 3.8, 2.8]}
+  - {id: work_area, rect: [2.4, 1.4, 3.9, 2.9]}
+routes:
+  - {id: pickup_corridor, from: dropoff_zone, to: pickup_zone, waypoints: [[0.55, 0.55], [3.4, 0.55], [3.4, 2.2]]}
+start_poses:
+  camera_01: {x: 1.8, y: 2.5, yaw: 0.0}
+  lidar_01: {x: 0.55, y: 1.5, yaw: 0.0}
+  gripper_01: {x: 0.55, y: 0.55, yaw: 0.0}
+# ---- The agent reads only the two sections below (hive_agent/hive_agent/teach/model.py); everything above is the
+# ---- emulator's world and is never an agent input.
+# perception: the thresholds of the skills on this profile, a policy of ours (not emulator truth, not car facts).
+#   freshness.periods         check_fresh / read / snapshot wait at most periods / the sensor's rate_hz (body) for
+#                             a new message (5: an emulated snapshot through AgenticROS took 446 ms at 5 Hz)
+#   scan_route                blocked = at least blocked_votes of `scans` scans each hold at least min_points
+#                             returns inside the taught region closer than the baseline by more than margin_m
+#   inspect_area              OpenCV HSV (hue 0..179); red is two hue bands OR'd. The crate's hue reaches 10 in
+#                             the emulated frames, so red stops at 6. min_blob_fraction is of the area polygon's
+#                             pixel area; morph_kernel_px the square open/close kernel
+#   capture_image             a frame whose grey levels have a smaller standard deviation is unusable (blackout)
+#   navigate_to               arrived = the map pose read after Nav2's success is within arrival_xy_m and
+#                             arrival_yaw_rad of the taught place (the phase's 0.2 m / 0.3 rad); path_timeout_ms
+#                             bounds path_check, nav_timeout_ms one nav_goal (the A6 proto took 9-17 s a goal)
+#   map_area                  areas the skill may map (each inside the boundary: scripts/arena.py checks it);
+#                             succeeded only when the saved map's known cells / area cells >= coverage_target (0.95:
+#                             the A7 pilot's 3-goal map reached 0.98; the crate's and post's insides stay unknown).
+#                             Candidates (skills/mapping/candidates.py): frontier clusters >= min_frontier_m cut into
+#                             segment_m tiles, a pose standoff_m toward free space; rejected outside the area minus
+#                             margin_m, within the footprint's half diagonal + clearance_m of an occupied cell, or
+#                             within failed_radius_m of a tried pose with < new_evidence_cells new known cells there.
+#                             max_probes get a path_check a round; sensing_range_m = slam_toolbox's max_laser_range
+#                             (scripts/nav_params.py); unknown regions >= region_min_m2 are reported; the 0.3 m
+#                             back-off runs at backoff_speed_mps (2 s, inside the guard's 3 s timed input)
+perception:
+  freshness: {periods: 5}
+  scan_route: {scans: 5, blocked_votes: 3, min_points: 3, margin_m: 0.10}
+  inspect_area:
+    hsv_profiles:
+      red: {hue: [[0, 6], [170, 179]], s_min: 100, v_min: 60}
+      green: {hue: [[50, 85]], s_min: 100, v_min: 60}
+      blue: {hue: [[100, 130]], s_min: 100, v_min: 60}
+    labels: {red_block: red, green_block: green, blue_block: blue}
+    morph_kernel_px: 3
+    min_blob_fraction: 0.002
+  capture_image: {min_pixel_std: 4.0}
+  navigate_to: {arrival_xy_m: 0.20, arrival_yaw_rad: 0.30, path_timeout_ms: 10000, nav_timeout_ms: 60000}
+  map_area:
+    areas:
+      arena: {x_min: 0.0, y_min: 0.0, x_max: 4.0, y_max: 3.0}
+    coverage_target: 0.95
+    time_budget_s: 300
+    min_frontier_m: 0.25
+    segment_m: 1.0
+    standoff_m: 0.5
+    margin_m: 0.2
+    clearance_m: 0.1
+    failed_radius_m: 0.3
+    new_evidence_cells: 10
+    max_probes: 10
+    region_min_m2: 0.05
+    sensing_range_m: 8.0
+    backoff_speed_mps: 0.15
+    path_timeout_ms: 10000
+    nav_timeout_ms: 60000
+# ---- teach: written by `hive-agent teach` (hive_agent/hive_agent/teach/cli.py); do not edit by hand.
+teach:
+  areas:
+    pickup_zone:
+      camera_01:
+        evidence: emulated
+        image: {height: 480, path: runs/teach/laptop/camera_01/pickup_zone_20261119T174243Z.png, sha256: 7d48335ce8ab5beb88ce5816e2dae56e6a2ed0dce8e780bd4e95f84b77831d38,
+          width: 640}
+        polygon_px:
+        - [531.0, 192.0]
+        - [443.0, 171.0]
+        - [245.0, 171.0]
+        - [193.0, 192.0]
+        profile: laptop
+        sensor: camera
+        taught_at: '2026-11-19T17:47:13+00:00'
+        topic: /camera/raw
+    work_area:
+      camera_01:
+        evidence: emulated
+        image: {height: 480, path: runs/teach/laptop/camera_01/work_area_20261119T174241Z.png, sha256: 05f26272e7767316709963f1f4e2fcfc3529a14511d81a624209f1f42b8f037a,
+          width: 640}
+        polygon_px:
+        - [0.0, 252.0]
+        - [639.0, 252.0]
+        - [639.0, 176.0]
+        - [578.0, 169.0]
+        - [225.0, 169.0]
+        - [0.0, 239.0]
+        profile: laptop
+        sensor: camera
+        taught_at: '2026-11-19T17:47:12+00:00'
+        topic: /camera/raw
+      sim_amr_01:
+        evidence: emulated
+        image: {height: 480, path: runs/teach/laptop/sim_amr_01/work_area_20261121T045827Z.png, sha256: 48def4ccbc61f396756b8896536e4a1d931280ab29252c1e47ac7820df937f88,
+          width: 640}
+        polygon_px:
+        - [0.0, 290.0]
+        - [639.0, 290.0]
+        - [639.0, 479.0]
+        - [0.0, 479.0]
+        profile: laptop
+        sensor: camera
+        taught_at: '2026-11-21T04:59:05+00:00'
+        topic: /camera/camera/color/image_raw
+  routes:
+    pickup_corridor:
+      lidar_01:
+        baseline_m: [1.5505, 1.5612, 1.5885, 1.5774, 1.5799, 1.5887, 1.6204, 1.6221, 1.6205, 1.655, 1.6336, 1.6892, 1.6692,
+          1.7065, 1.7195, 1.7381, 1.7692, 1.7705, 1.8078, 1.7894, 1.8466, 1.854, 1.8883, null, 1.9432, 1.9691, 1.9989, 2.0452,
+          2.0807, 2.0964, 2.1348, 2.1731, 2.2181, 2.2612, 2.3131, 2.3787, 2.4191, 2.4711, 2.5159, 2.5833, 2.6679, 2.7272,
+          2.7657, 2.8504, 2.9768, 3.0561, 3.1106, 3.227, 3.3627, 3.5065, 3.6499, 3.735, 3.7413, 3.7093, null]
+        baseline_scans: 5
+        beams: [285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306,
+          307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329,
+          330, 331, 332, 333, 334, 335, 336, 337, 338, 339]
+        bearing_deg: [105.0, 160.0]
+        distance_m: [0.5, 3.0]
+        evidence: emulated
+        profile: laptop
+        record: runs/teach/laptop/lidar_01/pickup_corridor_20261119T211014Z.record.json
+        record_sha256: 5de6b3737ec08173ed703008c322e6bdaada91f4189a353bd038ee875679c8a2
+        scan: {angle_increment_rad: 0.017501909285783768, angle_min_rad: -3.1415927410125732, beams: 360}
+        sensor: lidar
+        taught_at: '2026-11-19T21:10:16+00:00'
+        topic: /scan
+      sim_amr_01:
+        baseline_m: [6.2792, 6.2518, 6.2296, 6.201, 6.1413, 6.1258, 6.0953, 6.0756, 6.0592, 6.0258, 6.0037, 5.994, 2.3703,
+          2.2895, 2.2578, 2.224, 2.1752, 2.1604, 2.1539, 2.1476, 2.1511, 2.1504, 2.1537, 2.169, 2.218, 2.2466, 2.2982, 2.3673,
+          5.9877, 6.0042, 6.0185, 6.0515, 6.0731, 6.0951, 6.1268, 6.1446, 6.1946, 6.2265, 6.2418, 6.2882]
+        baseline_scans: 5
+        beams: [160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181,
+          182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199]
+        bearing_deg: [-20.0, 20.0]
+        distance_m: [0.5, 3.0]
+        evidence: emulated
+        profile: laptop
+        record: runs/teach/laptop/sim_amr_01/pickup_corridor_20261121T045821Z.record.json
+        record_sha256: 073331d1604e6f8a5c80cf703eea1982617ffc1e5688e13bfd2d2bbd4d6cf09e
+        scan: {angle_increment_rad: 0.017501894384622574, angle_min_rad: -3.141590118408203, beams: 360}
+        sensor: lidar
+        taught_at: '2026-11-21T04:58:24+00:00'
+        topic: /scan

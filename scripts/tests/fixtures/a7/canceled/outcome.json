@@ -1,0 +1,30 @@
+{
+ "label": "EMULATED (laptop emulator, not hardware)",
+ "robot_id": "lidar_01",
+ "profile": "laptop",
+ "skill": "map_area",
+ "params": {
+  "area_id": "arena"
+ },
+ "status": "canceled",
+ "error_code": "",
+ "error_message": "",
+ "result": {
+  "map_ref": {
+   "id": "map_partial",
+   "path": "runs/skill-goal-1795498628179/skill-goal-1795498628179-a1_maps/map_partial.pgm",
+   "sha256": "e3581449aadc6663977eb43e2a46902fd8220b6619f6ec0b37ae2aa835c105bb"
+  },
+  "coverage": 0.626,
+  "effect_committed": false,
+  "safety_stop": "estop sent; zero timed_move sent",
+  "body_digest": "289f968178e4b2379dd572250b61e0c8607fcadc67097dd5693946812f8feee4"
+ },
+ "observations": [],
+ "seconds": 16.65,
+ "cancel": {
+  "sent_ts": 1795498643.2305512,
+  "accepted": true,
+  "return_code": 0
+ }
+}

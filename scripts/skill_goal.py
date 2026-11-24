@@ -2,7 +2,8 @@
 """Send one skill goal straight to a robot's instance agent (Phase A5): an rclpy ExecuteSkill action client in the
 Hive domain, with no Executive and no planner in between.
 
-    python3 scripts/skill_goal.py <robot_id> <skill> '<params json>' [--timeout S] [--out FILE] [--cancel-after S]
+    python3 scripts/skill_goal.py <robot_id> <skill> '<params json>' [--timeout S] [--out FILE]
+                                  [--cancel-after S | --cancel-when FILE]
     e.g. python3 scripts/skill_goal.py sim_amr_01 scan_route '{"route_id": "pickup_corridor"}'
 
 First /hive/fleet_control reset opens a new run (an instance rejects a goal of an older run as stale_run), then one
@@ -10,9 +11,11 @@ hive.task-envelope.v1 goes to /<robot_id>/execute_skill; every feedback message 
 first line labels the robot from its fleet entry: SIM (sim: true) and EMULATED (emulated: true) are never hardware.
 --cancel-after S (Phase A6) cancels the goal S s after it was accepted, unless it ended first; the outcome's "cancel"
 records the wall time the cancel was sent and whether the action server accepted it (null: no cancel was sent).
+--cancel-when FILE (Phase A7) cancels it instead once FILE exists (polled every CANCEL_POLL_S; a test harness makes
+it when the moment comes, e.g. the car driving), at the latest after --timeout.
 The caller sets the Hive environment (scripts/ros_local_env.sh, ~/hive_ws/install/setup.bash, ROS_DOMAIN_ID = the
-Hive domain). Exit status: 0 the expected outcome (succeeded; canceled with --cancel-after), 1 any other outcome or
-no answer, 2 usage.
+Hive domain). Exit status: 0 the expected outcome (succeeded; canceled with --cancel-after or --cancel-when), 1 any
+other outcome or no answer, 2 usage.
 """
 import argparse
 import json
@@ -29,6 +32,7 @@ import fleet  # noqa: E402
 ROOT = HERE.parent
 ACTION_SUFFIX = "execute_skill"
 CANCEL_ANSWER_S = 5.0  # the action server answers a cancel request within this long
+CANCEL_POLL_S = 0.1  # --cancel-when looks for its file this often
 CANCEL_ERROR_NONE = 0  # action_msgs/CancelGoal.Response.return_code
 
 
@@ -65,8 +69,19 @@ def cancel_record(sent_ts, response):
     return {"sent_ts": sent_ts, "accepted": accepted, "return_code": response.return_code}
 
 
-def exit_code(status, cancel_after):
-    return 0 if status == ("canceled" if cancel_after is not None else "succeeded") else 1
+def exit_code(status, cancel):
+    """cancel: the --cancel-after seconds or the --cancel-when file, None without a cancel."""
+    return 0 if status == ("canceled" if cancel is not None else "succeeded") else 1
+
+
+def cancel_when_problem(cancel_when, cancel_after):
+    if cancel_when is None:
+        return None
+    if cancel_after is not None:
+        return "give --cancel-after or --cancel-when, not both"
+    if Path(cancel_when).exists():
+        return f"--cancel-when {cancel_when} already exists: the cancel would go at once"
+    return None
 
 
 def cancel_after_problem(cancel_after, timeout_s):
@@ -88,7 +103,7 @@ def _fleet_robot(robot_id):
     return profile, robot
 
 
-def run(robot_id, skill, params, timeout_s, cancel_after=None):
+def run(robot_id, skill, params, timeout_s, cancel_after=None, cancel_when=None):
     import rclpy
     from rclpy.action import ActionClient
     from hive_interfaces.action import ExecuteSkill
@@ -129,8 +144,13 @@ def run(robot_id, skill, params, timeout_s, cancel_after=None):
             return {"status": "rejected", "error": "the goal was not accepted"}
         result_future = handle.get_result_async()
         extra = {}
-        if cancel_after is not None:
-            rclpy.spin_until_future_complete(node, result_future, timeout_sec=cancel_after)
+        if cancel_after is not None or cancel_when is not None:
+            if cancel_when is None:
+                rclpy.spin_until_future_complete(node, result_future, timeout_sec=cancel_after)
+            else:
+                trigger = Path(cancel_when)
+                while not (result_future.done() or trigger.exists()) and time.monotonic() - started < timeout_s:
+                    rclpy.spin_until_future_complete(node, result_future, timeout_sec=CANCEL_POLL_S)
             extra["cancel"] = None
             if not result_future.done():
                 sent_ts = time.time()  # wall time: the a6_probe.py watch stamps its events with it
@@ -160,10 +180,12 @@ def main(argv=None):
     parser.add_argument("--timeout", type=float, default=60.0, help="the envelope's timeout_s (default 60)")
     parser.add_argument("--out", help="also write the outcome as JSON to this file")
     parser.add_argument("--cancel-after", type=float, help="cancel the goal this many seconds after it was accepted")
+    parser.add_argument("--cancel-when", help="cancel the goal once this file exists")
     args = parser.parse_args(argv)
     try:
         params = parse_params(args.params)
-        problem = cancel_after_problem(args.cancel_after, args.timeout)
+        problem = cancel_after_problem(args.cancel_after, args.timeout) or \
+            cancel_when_problem(args.cancel_when, args.cancel_after)
         if problem:
             raise ValueError(problem)
         profile, robot = _fleet_robot(args.robot_id)
@@ -173,12 +195,12 @@ def main(argv=None):
     label = evidence_label(robot)
     print(f"{label}: {args.robot_id} ({profile} profile), skill {args.skill}, params {json.dumps(params)}", flush=True)
     outcome = {"label": label, "robot_id": args.robot_id, "profile": profile, "skill": args.skill, "params": params,
-               **run(args.robot_id, args.skill, params, args.timeout, args.cancel_after)}
+               **run(args.robot_id, args.skill, params, args.timeout, args.cancel_after, args.cancel_when)}
     print(json.dumps(outcome, indent=1))
     if args.out:
         Path(args.out).write_text(json.dumps(outcome, indent=1) + "\n", encoding="utf-8")
     print(f"{label.split()[0]} {args.robot_id} {args.skill}: {outcome['status']}")
-    return exit_code(outcome["status"], args.cancel_after)
+    return exit_code(outcome["status"], args.cancel_when if args.cancel_after is None else args.cancel_after)
 
 
 if __name__ == "__main__":
