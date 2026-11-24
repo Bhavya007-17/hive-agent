@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The Phase A5 laptop self-check, items a to d, every judge first on a deliberately bad case.
-# sim_amr_01 is a SIM robot (synapse_sim's AMR in Gazebo, headless: not hardware); camera_01, lidar_01 and gripper_01
+# sim_amr_01 is a SIM robot (synapse_sim's AMR in Gazebo, headless: not hardware); camera_01, lidar_01 and gripper_01  (isolation-ok: the A5 gate names the emulated laptop fleet)
 # are emulated cars (not hardware). Starts and stops the simulation and the fleet itself; needs a clean tree, the
 # sim_amr_01 index (scripts/hive-agent index sim_amr_01) and its route and area taught (hive-agent teach).
 #
@@ -47,7 +47,7 @@ trap cleanup EXIT
 
 export HIVE_FLEET=laptop
 say "profile: $("$PY" "$HERE/fleet.py" profile)   commit: $(git rev-parse --short HEAD)   $(date -u +%FT%TZ)"
-say "SIM robot $ROBOT (Gazebo, not hardware); emulated cars camera_01 lidar_01 gripper_01 (not hardware)"
+say "SIM robot $ROBOT (Gazebo, not hardware); emulated cars camera_01 lidar_01 gripper_01 (not hardware)"  # isolation-ok: the A5 gate names the emulated laptop fleet
 dirty="$(git status --porcelain --untracked-files=no)"
 [ -z "$dirty" ] || { say "the tree is not clean:"; echo "$dirty"; say "commit or stash first"; echo "A5 SELF-CHECK: FAIL"; exit 1; }
 # shellcheck source=scripts/ros_local_env.sh
@@ -74,7 +74,7 @@ expect_fail "a core path and a root file among the changed paths" "$PY" "$HERE/a
 echo "\$ git diff --name-only $FIX..HEAD | a5_checks.py paths"; "$PY" "$HERE/a5_checks.py" paths "$OUT/paths_after_fix.txt" || ok=0
 [ "$(git rev-parse --short "$FIX^")" = "$(git rev-parse --short "$PHASE_START")" ] \
   || { say "the fix commit is not the first commit of the phase"; ok=0; }
-pattern="camera_01|lidar_01|gripper_01|$ROBOT"
+pattern="camera_01|lidar_01|gripper_01|$ROBOT"  # isolation-ok: the A5 gate names the emulated laptop fleet
 echo "\$ git grep -nE \"$pattern\" -- scripts/ (positive control: the grep finds the names where they are)"
 found="$(git grep -nE "$pattern" -- scripts/)"   # no pipe to head: under pipefail its SIGPIPE fails the test
 if [ -n "$found" ]; then say "$(wc -l <<<"$found") lines, e.g. $(head -n 1 <<<"$found")"; else say "the positive control found nothing"; ok=0; fi
@@ -151,7 +151,7 @@ run bash "$HERE/fleet_up.sh" --conformance | tail -2
 [ "${PIPESTATUS[0]}" -eq 0 ] || ok=0
 printf 'PASS  success\nFAIL  cancel isolation: concurrent goal on another robot unaffected\n7/8 checks passed\n' >"$OUT/check_real_bad.txt"
 expect_fail "a check_real run with one FAIL" "$PY" "$HERE/a5_checks.py" check-real "$OUT/check_real_bad.txt" || ok=0
-for roles in "$ROBOT,lidar_01,gripper_01" "camera_01,$ROBOT,gripper_01" "camera_01,lidar_01,$ROBOT"; do
+for roles in "$ROBOT,lidar_01,gripper_01" "camera_01,$ROBOT,gripper_01" "camera_01,lidar_01,$ROBOT"; do  # isolation-ok: the A5 gate names the emulated laptop fleet
   echo "\$ CHECK_ROBOTS=$roles node scripts/check_real.mjs --via core"
   CHECK_ROBOTS="$roles" timeout 300 node "$HERE/check_real.mjs" --via core >"$OUT/check_real_${roles//,/_}.txt" 2>&1
   grep -E '^(PASS|FAIL)|checks passed' "$OUT/check_real_${roles//,/_}.txt"

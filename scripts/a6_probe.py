@@ -34,7 +34,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 ROOT = HERE.parent
 EMU_CTL = HERE / "emu_ctl.py"
-CAR = "lidar_01"
+CAR = "lidar_01"  # isolation-ok: the A6 probes watch emulated lidar_01
 MAP, BASE = "map", "base_footprint"
 LASER = "laser"
 # the loop: (label, v m/s, w rad/s, seconds); from the start mark (0.55, 1.5) facing +x the guard's caps make

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The Phase A6 laptop self-check, items a to f, every judge first on a deliberately bad case.
-# lidar_01 is an emulated car (not hardware). Starts and stops the fleet and lidar_01's nav stack itself; needs a
+# lidar_01 is an emulated car (not hardware). Starts and stops the fleet and lidar_01's nav stack itself; needs a  (isolation-ok: the A6 gate runs on emulated lidar_01)
 # clean tree (tracked files). SLAM starts on the start mark at every run, so the places are taught inside the run
 # (the localization epoch is per session): a test-harness Nav2 goal puts the car there (scripts/a6_probe.py goto),
 # then `hive-agent teach place`. arena/arena.laptop.yaml is restored on exit.
@@ -23,7 +23,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$HERE")"
 PY="$ROOT/.venv/bin/python"
 OUT="$ROOT/runs/selfcheck/a6/$(date -u +%Y%m%dT%H%M%S)"
-CAR=lidar_01
+CAR=lidar_01  # isolation-ok: the A6 gate runs on emulated lidar_01
 HIVE_DOMAIN=77
 ARENA=arena/arena.laptop.yaml
 FAR=pickup_zone; FAR_POSE=(3.4 2.2 1.5708)   # the end of the pickup_corridor route, facing the block
@@ -62,7 +62,7 @@ verdict() {
 
 export HIVE_FLEET=laptop
 say "profile: $("$PY" "$HERE/fleet.py" profile)   commit: $(git rev-parse --short HEAD)   $(date -u +%FT%TZ)"
-say "emulated cars camera_01 lidar_01 gripper_01 (not hardware); the nav stack runs for $CAR"
+say "emulated cars camera_01 lidar_01 gripper_01 (not hardware); the nav stack runs for $CAR"  # isolation-ok: the A6 gate runs on emulated lidar_01
 dirty="$(git status --porcelain --untracked-files=no)"
 [ -z "$dirty" ] || { say "the tree is not clean:"; echo "$dirty"; say "commit or stash first"; echo "A6 SELF-CHECK: FAIL"; exit 1; }
 # shellcheck source=scripts/ros_local_env.sh
@@ -114,8 +114,8 @@ fi
 
 # the emulated cars only: sim_amr_01 (sim: true, the A5 Gazebo robot) needs scripts/sim_up.sh, which A6 does not
 # start (Gazebo's CPU load next to the emulator); fleet_up.sh refuses a name the fleet file does not have
-say "starting the fleet (camera_01 lidar_01 gripper_01; sim_amr_01 left out: it needs Gazebo, scripts/sim_up.sh)"
-run bash "$HERE/fleet_up.sh" --robot camera_01 --robot "$CAR" --robot gripper_01 | tail -4
+say "starting the fleet (camera_01 lidar_01 gripper_01; sim_amr_01 left out: it needs Gazebo, scripts/sim_up.sh)"  # isolation-ok: the A6 gate runs on emulated lidar_01
+run bash "$HERE/fleet_up.sh" --robot camera_01 --robot "$CAR" --robot gripper_01 | tail -4  # isolation-ok: the A6 gate runs on emulated lidar_01
 if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   say "the fleet did not come up: items a to f cannot run"
   verdict; exit 1
