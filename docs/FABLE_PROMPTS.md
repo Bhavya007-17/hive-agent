@@ -1,7 +1,7 @@
 # FABLE_PROMPTS — the phase plan
 
 This file holds the plan as it was pasted into the build sessions, verbatim. It is INCOMPLETE: only
-the preamble and the phases below (A0, A0E, A1, A2, A3, A4, A5, A6) have been pasted so far. Later phases are appended here,
+the preamble and the phases below (A0, A0E, A1, A2, A3, A4, A5, A6, A7) have been pasted so far. Later phases are appended here,
 unchanged, when they are pasted. Nothing in this file is written from memory, and no phase is invented.
 
 Phase ids: the pasted phase texts carry no id. The first is filed as "A0" because the preamble and
@@ -10,7 +10,7 @@ the phase refer to A0E (emulators), A1 (cmd guard) and D0 (desktop check); the s
 names the cmd guard "(A1)" and that phase builds it; the fourth is filed as "A2" because Phase A1 says the
 car params come "from the body file in A2" and that phase builds the body schema; the fifth is filed as "A3"
 because it says its search "becomes a read-only LLM context tool in A4" and it follows A2; the sixth is filed as
-"A4" because it builds that LLM context. The seventh is filed as "A5" because it follows A4 and names no id of its own. The eighth is filed as "A6" because the A1 guard input /hive/cmd_vel_nav reads "(Nav2, from A6)" and it follows A5. Those labels are inferred, not pasted.
+"A4" because it builds that LLM context. The seventh is filed as "A5" because it follows A4 and names no id of its own. The eighth is filed as "A6" because the A1 guard input /hive/cmd_vel_nav reads "(Nav2, from A6)" and it follows A5. The ninth is filed as "A7" because it follows A6 and says "the Executive learns this kind in A8". Those labels are inferred, not pasted.
 
 Missing from this file: Phase A0E tells the reader to load "Facts already established" in
 docs/FABLE_PROMPTS.md. That section has never been pasted. The facts A0E needed were read from the
@@ -614,4 +614,53 @@ j. e on the real car; I confirm the stop.
 
 NEVER: drive_base around the room and hope SLAM copes; run AMCL alongside SLAM; let Nav2 publish /cmd_vel
 directly; accept a map you haven't looked at; use emulator truth inside the agent.
+```
+
+## Phase A7 — map_area (id inferred, see top)
+
+```text
+TASK: Implement map_area — the first skill where the agent makes real choices. Our code produces and validates
+frontier candidates; the LLM picks the next one; Nav2 drives; we verify coverage and report.
+
+CONTEXT YOU MUST LOAD FIRST: $SYNAPSE/ros2_ws/src/synapse_explore/synapse_explore/frontiers.py (Apache-2.0
+helpers) and explore_node.py (reuse the helpers, NOT its autonomous loop); the A6 capabilities; the active
+arena's boundary; the LLM client.
+
+METHOD:
+1. Vendor frontiers.py into hive_agent/skills/mapping/ with its license header and a NOTICE line.
+2. CANDIDATES — pure functions, unit-tested on saved grids:
+     frontier clusters >= min size
+     -> observation pose (stand-off toward free space, facing the frontier)
+     -> reject if outside the boundary minus margin, in inflated obstacle space, or near a failed candidate
+        with no new map evidence
+     -> path_check for path length
+     -> top 6, each {id, x, y, yaw, est_gain (unknown cells within lidar range), path_len_m}
+3. CHOICE: llm.choose(candidates, context{coverage, elapsed, failures, body caps}) -> {option_id, rationale}.
+   It must be one of the ids. Fallback: maximise est_gain / (1 + path_len_m). Every choice becomes a step in
+   the attempt's plan, with its rationale.
+4. LOOP: read /map -> candidates -> choose -> nav_goal.
+   On a failure, mark the candidate failed and offer [next_candidate, back_off_0.3m_then_retry_once,
+   stop_and_report] (budget 2).
+   Repeat until coverage >= target, no valid candidates remain, or the time budget runs out.
+   coverage = known cells / cells inside the boundary.
+5. RESULT: save_map, then report {area_id, coverage, map_ref, unknown_regions[bbox], goals_sent,
+   failed_candidates}.
+     succeeded:    only if coverage >= target, verified from the saved map
+     below target: failed COVERAGE_INCOMPLETE, with the partial map_ref
+     cancel:       stop, save the partial map, canceled {effect_committed: false, map_ref}
+   Observation {kind: area_mapped, entity_id: "map:<area_id>", area_id, attrs{coverage, map_ref}} — the
+   Executive learns this kind in A8; until then it stays in result_json only.
+6. Run on the emulated lidar_01 first (an arena with walls + two obstacles); the real car comes in Phase D.
+
+SELF-CHECK — LAPTOP (paste output):
+a. Candidate unit tests on saved grids, including a planted candidate outside the boundary that gets rejected.
+b. map_area result; coverage over time; free-space agreement with the emulator's true map; the step plan with
+   every choice + rationale (EMULATED).
+c. LLM key removed: the fallback completes; the plan shows planner=template for its choices.
+d. Cancel mid-run: canceled; truth shows the car stopped; partial map saved.
+SELF-CHECK — DESKTOP (Phase D):
+e. map_area on the real car + saved map image + coverage. I watch the run.
+f. Cancel mid-run on the real car: canceled, stopped, partial map saved.
+
+NEVER: let synapse_explore's loop make choices; let any choice skip path_check; call partial coverage success.
 ```
