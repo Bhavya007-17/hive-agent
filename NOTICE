@@ -1,0 +1,8 @@
+HIVE instance agent
+
+This repository includes third-party code under its own license:
+
+- hive_agent/hive_agent/skills/mapping/frontiers.py: vendored from synapse (https://github.com/Corebrum/corebrum-synapse,
+  ros2_ws/src/synapse_explore/synapse_explore/frontiers.py, commit 6f7b7840e2b3345f66412a0fb800f294cb94667c),
+  Copyright 2025 PlaiPin, licensed under the Apache License, Version 2.0
+  (http://www.apache.org/licenses/LICENSE-2.0). Modified: a license header added; the code is unchanged.
