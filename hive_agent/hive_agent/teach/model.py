@@ -6,7 +6,8 @@ this module, so the agent and the lint judge them the same way.
 
 perception  the thresholds of the skills on this profile, a policy of ours (scan_route votes and margin, the HSV
             profiles of inspect_area, the freshness bound of check_fresh, the flat-frame floor of an image, the
-            arrival tolerance and nav timeouts of navigate_to).
+            arrival tolerance and nav timeouts of navigate_to, map_area's areas, coverage target and candidate
+            policy).
 teach       regions taught by `hive-agent teach` on this profile's sensors: routes.<route_id>.<robot_id> (a scan
             region and its empty-corridor baseline), areas.<area_id>.<robot_id> (an image polygon) and
             places.<location_id>.<robot_id> (a map pose, the SLAM epoch it holds in, the map it was taught on). An
@@ -124,12 +125,71 @@ class NavigateToParams(_Strict):
     nav_timeout_ms: StrictInt = Field(gt=0, le=MAX_NAV_TIMEOUT_MS)
 
 
+class MapAreaBox(_Strict):
+    """An axis-aligned map-frame area map_area may be asked to map (metres)."""
+
+    x_min: Number
+    y_min: Number
+    x_max: Number
+    y_max: Number
+
+    @model_validator(mode="after")
+    def _ordered(self):
+        if not (self.x_max > self.x_min and self.y_max > self.y_min):
+            raise ValueError(f"an area needs x_max > x_min and y_max > y_min, not {self.as_dict()}")
+        return self
+
+    def as_dict(self):
+        return {"x_min": self.x_min, "y_min": self.y_min, "x_max": self.x_max, "y_max": self.y_max}
+
+
+class MapAreaParams(_Strict):
+    """map_area's areas and policy: the coverage target and time budget, how frontier candidates are made and
+    rejected (skills/mapping/candidates.py), how many get a path_check per round, the back-off speed, the nav
+    timeouts. sensing_range_m is the range the map grows to from a pose (slam_toolbox's max_laser_range)."""
+
+    areas: dict[str, MapAreaBox] = Field(min_length=1)
+    coverage_target: Annotated[Number, Field(gt=0, le=1)]
+    time_budget_s: Annotated[Number, Field(gt=0, le=600)]
+    min_frontier_m: PositiveNumber
+    segment_m: PositiveNumber
+    standoff_m: PositiveNumber
+    margin_m: Annotated[Number, Field(ge=0)]
+    clearance_m: Annotated[Number, Field(ge=0)]
+    failed_radius_m: PositiveNumber
+    new_evidence_cells: StrictInt = Field(ge=1)
+    max_probes: StrictInt = Field(ge=1, le=24)
+    region_min_m2: PositiveNumber
+    sensing_range_m: PositiveNumber
+    backoff_speed_mps: PositiveNumber
+    path_timeout_ms: StrictInt = Field(gt=0, le=MAX_NAV_TIMEOUT_MS)
+    nav_timeout_ms: StrictInt = Field(gt=0, le=MAX_NAV_TIMEOUT_MS)
+
+    @field_validator("areas")
+    @classmethod
+    def _area_ids(cls, areas):
+        for area_id in areas:
+            _id(area_id, "area id")
+        return areas
+
+    @model_validator(mode="after")
+    def _room_inside_the_margin(self):
+        for area_id, box in self.areas.items():
+            if min(box.x_max - box.x_min, box.y_max - box.y_min) <= 2 * self.margin_m:
+                raise ValueError(f"area {area_id}: nothing is left inside margin_m {self.margin_m}")
+        return self
+
+    def area(self, area_id):
+        return self.areas.get(area_id)
+
+
 class Perception(_Strict):
     freshness: Freshness
     scan_route: ScanRouteParams
     inspect_area: InspectAreaParams
     capture_image: CaptureImageParams
     navigate_to: Optional[NavigateToParams] = None  # absent: navigate_to is not ready on this profile
+    map_area: Optional[MapAreaParams] = None  # absent: map_area is not ready on this profile
 
 
 # ------------------------------------------------------------------ teach

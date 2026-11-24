@@ -220,6 +220,17 @@ def place_entry(profile="laptop", evidence="emulated"):
             "map": {"id": "m_1", "path": "runs/teach/m_1.pgm", "sha256": "c" * 64}}
 
 
+MAP_AREA = {"areas": {"arena": {"x_min": 0.0, "y_min": 0.0, "x_max": 4.0, "y_max": 3.0}},
+            "coverage_target": 0.95, "time_budget_s": 300, "min_frontier_m": 0.25, "segment_m": 1.0,
+            "standoff_m": 0.5, "margin_m": 0.2, "clearance_m": 0.1, "failed_radius_m": 0.3, "new_evidence_cells": 10,
+            "max_probes": 10, "region_min_m2": 0.05, "sensing_range_m": 8.0, "backoff_speed_mps": 0.15,
+            "path_timeout_ms": 10000, "nav_timeout_ms": 60000}
+
+
+def with_map_area(**areas):
+    return {**PERCEPTION, "map_area": {**MAP_AREA, "areas": {**MAP_AREA["areas"], **areas}}}
+
+
 def with_teach(data, routes=None, areas=None, perception=PERCEPTION, places=None):
     teach = {"routes": routes or {}, "areas": areas or {}}
     if places is not None:
@@ -249,6 +260,12 @@ AGENT_REJECTED = [
                  "teach.places.dropoff_zone.lidar_09: not a robot of fleet.laptop.yaml", id="teach_place_robot"),
     pytest.param(with_teach(laptop_arena(), places={"dropoff_zone": {"lidar_01": place_entry("desktop", "observed")}}),
                  "laptop", "never copied between profiles", id="teach_place_other_profile"),
+    pytest.param(with_teach(laptop_arena(), perception=with_map_area(
+        yard={"x_min": 2.0, "y_min": 0.0, "x_max": 4.5, "y_max": 3.0})), "laptop",
+        "perception.map_area.areas.yard: not inside the boundary", id="map_area_outside_boundary"),
+    pytest.param(with_teach({k: v for k, v in laptop_arena().items() if k != "boundary"},
+                            perception=with_map_area()), "laptop",
+                 "perception.map_area.areas.arena: cannot check it against the boundary", id="map_area_no_boundary"),
 ]
 
 
@@ -264,6 +281,9 @@ def test_agent_sections_accepted():
     assert arena.validate_arena(good, "laptop", robot_ids=ROBOTS) == []
     desktop = with_teach(desktop_arena(), areas={"work_area": {"camera_01": area_entry("desktop", "observed")}})
     assert arena.validate_arena(desktop, "desktop", robot_ids=ROBOTS) == []
+    mapped = with_teach(laptop_arena(), perception=with_map_area(west={"x_min": 0.0, "y_min": 0.0, "x_max": 1.2,
+                                                                         "y_max": 3.0}))
+    assert arena.validate_arena(mapped, "laptop", robot_ids=ROBOTS) == []
 
 
 def test_teach_robot_ids_need_the_fleet_file(tmp_path, capsys):

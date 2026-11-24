@@ -19,6 +19,13 @@ PERCEPTION = {
     },
     "capture_image": {"min_pixel_std": 4.0},
     "navigate_to": {"arrival_xy_m": 0.2, "arrival_yaw_rad": 0.3, "path_timeout_ms": 10000, "nav_timeout_ms": 60000},
+    "map_area": {
+        "areas": {"arena": {"x_min": 0.0, "y_min": 0.0, "x_max": 4.0, "y_max": 3.0}},
+        "coverage_target": 0.95, "time_budget_s": 300, "min_frontier_m": 0.25, "segment_m": 1.0, "standoff_m": 0.5,
+        "margin_m": 0.2, "clearance_m": 0.1, "failed_radius_m": 0.3, "new_evidence_cells": 10, "max_probes": 10,
+        "region_min_m2": 0.05, "sensing_range_m": 8.0, "backoff_speed_mps": 0.15, "path_timeout_ms": 10000,
+        "nav_timeout_ms": 60000,
+    },
 }
 
 

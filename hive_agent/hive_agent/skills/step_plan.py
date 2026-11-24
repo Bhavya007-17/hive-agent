@@ -8,7 +8,9 @@ every primitive is in the body or a local step; args are exactly the primitive's
 topic and type, or the pose pseudo-sensors of the body's localization method); a check_fresh of a sensor precedes
 every step that consumes it (read, snapshot) and a check_fresh of localization precedes every nav step (nav_goal,
 path_check: a map-frame goal x, y, yaw; the goal's workspace bound is the AgenticROS fence's, not the plan's);
-commit_point names a step; robot_id and body_digest are the body's."""
+save_map names a map, never a path (the runner puts it under the attempt's run directory); commit_point names a
+step; robot_id and body_digest are the body's. The local step choose records a choice among options our code made
+(candidate id, source llm | fallback, rationale): it runs nothing."""
 import math
 import re
 from typing import Literal
@@ -19,7 +21,7 @@ from hive_agent.act.agenticros import GUARD_TIMED_MAX_S
 from hive_agent.body.schema import PRIMITIVES
 
 SCHEMA = "hive.step-plan.v1"
-LOCAL_STEPS = ("classify", "detect", "store_image", "report")
+LOCAL_STEPS = ("classify", "detect", "store_image", "report", "choose")
 SENSOR_STEPS = ("read", "snapshot")  # steps that consume a sensor: need an earlier check_fresh of it
 NAV_STEPS = ("nav_goal", "path_check")  # steps that use the map pose: need an earlier check_fresh of localization
 NAV_SENSOR = "localization"
@@ -116,6 +118,11 @@ def _arg_problems(where, step, body, sensors):
         return problems
     if p == "stop":
         return _keys(where, args, ())
+    if p == "save_map":
+        name = args.get("name")
+        good = "name" not in args or isinstance(name, str) and re.fullmatch(_STEP_ID, name)
+        bad = [] if good else [f"{where}: name {name!r} must match {_STEP_ID} (a map name, never a path)"]
+        return _keys(where, args, ("name",)) + bad
     if p == "gripper_set":
         bad = [] if isinstance(args.get("open"), bool) else [f"{where}: open must be true or false"]
         return _keys(where, args, ("open",)) + bad

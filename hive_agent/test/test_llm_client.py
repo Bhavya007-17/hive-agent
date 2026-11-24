@@ -128,3 +128,23 @@ def test_options_must_be_distinct_and_well_formed():
         lc.LlmClient(CFG, transport=Fake()).choose(OPTIONS + OPTIONS[:1], CONTEXT, fallback_id="report_failed")
     with pytest.raises(ValueError):
         lc.Option(option_id="Bad Id", description="x")
+
+
+def test_the_explore_prompt_is_its_own_and_logged_by_version():
+    fake = Fake(reply(json.dumps({"option_id": "report_failed", "rationale": "r"})),
+                reply(json.dumps({"option_id": "report_failed", "rationale": "r"})))
+    log = []
+    client = lc.LlmClient(CFG, transport=fake, log=log.append)
+    client.choose(OPTIONS, CONTEXT, fallback_id="report_failed", prompt="explore")
+    client.choose(OPTIONS, CONTEXT, fallback_id="report_failed")
+    explore, recovery = (body["messages"][0]["content"] for body in fake.bodies)
+    assert explore == lc.PROMPTS["explore"][1] and recovery == lc.SYSTEM_PROMPT and explore != recovery
+    assert [rec["prompt_version"] for rec in log] == ["hive-agent-explore-v1", lc.PROMPT_VERSION]
+    assert "never declare" in explore.lower() or "do not declare" in explore.lower()
+
+
+def test_an_unknown_prompt_is_refused_before_any_call():
+    fake = Fake()
+    with pytest.raises(ValueError, match="prompt"):
+        lc.LlmClient(CFG, transport=fake).choose(OPTIONS, CONTEXT, fallback_id="report_failed", prompt="drive")
+    assert fake.bodies == []

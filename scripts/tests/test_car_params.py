@@ -191,7 +191,8 @@ def test_unknown_wheel_base_refused(tmp_path):
     edit_yaml(body_path(root, "lidar_01"), lambda d: set_drive_fact(
         "wheel_base_m", {"value": None, "evidence": {"class": "unknown"}})({
             **d, "primitives": ["read", "check_fresh", "stop", "wait"],
-            "skills": {k: v for k, v in d["skills"].items() if k != "navigate_to"},  # A6: it needs the nav primitives
+            # A6 navigate_to, A7 map_area: they need the nav primitives
+            "skills": {k: v for k, v in d["skills"].items() if k not in ("navigate_to", "map_area")},
             "agenticros": {**d["agenticros"], "capabilities": ["list_topics", "subscribe_once"]},
             "localization": {"method": "none"}}))
     with pytest.raises(car_params.CarParamsError) as excinfo:

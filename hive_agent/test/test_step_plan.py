@@ -103,3 +103,31 @@ def test_camera_template_shape_passes(camera):
 def test_plan_json_round_trip(lidar):
     p = plan(lidar, scan_steps())
     assert sp.StepPlan.model_validate_json(p.model_dump_json()) == p
+
+
+@pytest.mark.parametrize("args, expect", [
+    ({}, "missing arg name"),
+    ({"name": "map_1", "path": "/tmp"}, "unknown arg path"),
+    ({"name": "../../etc/map"}, "name '../../etc/map' must match"),
+    ({"name": "/abs/map"}, "must match"),
+    ({"name": 3}, "name 3 must match"),
+])
+def test_save_map_takes_one_map_name_never_a_path(lidar, args, expect):
+    problems = sp.plan_problems(plan(lidar, [{"id": "save", "primitive": "save_map", "args": args}], commit="save"),
+                                lidar)
+    assert any(expect in p for p in problems), problems
+
+
+def test_save_map_with_a_name_passes(lidar):
+    good = plan(lidar, [{"id": "save", "primitive": "save_map", "args": {"name": "map_1"}}], commit="save")
+    assert sp.plan_problems(good, lidar) == []
+
+
+def test_choose_is_a_local_step_that_carries_the_choice(lidar):
+    choose = {"id": "choose_1", "primitive": "choose",
+              "args": {"candidate": "c1_0", "source": "llm", "est_gain": 3364, "path_len_m": 1.25,
+                       "rationale": "largest unknown region, short path"}}
+    assert "choose" in sp.LOCAL_STEPS
+    bad = plan(lidar, [{**choose, "args": {**choose["args"], "pose": {"x": 1.0}}}], commit="choose_1")
+    assert any("local step args must be short scalars" in p for p in sp.plan_problems(bad, lidar))
+    assert sp.plan_problems(plan(lidar, [choose], commit="choose_1"), lidar) == []

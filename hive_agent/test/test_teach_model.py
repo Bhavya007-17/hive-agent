@@ -49,6 +49,43 @@ def test_good_perception_parses_and_exposes_profiles():
     assert (p.navigate_to.arrival_xy_m, p.navigate_to.arrival_yaw_rad) == (0.2, 0.3)
 
 
+@pytest.mark.parametrize("changes", [
+    {"map_area__coverage_target": 0},
+    {"map_area__coverage_target": 1.01},                 # more than every cell
+    {"map_area__time_budget_s": 601},                    # longer than any envelope's timeout_s
+    {"map_area__areas": {}},
+    {"map_area__areas": {"Arena": {"x_min": 0, "y_min": 0, "x_max": 4, "y_max": 3}}},  # not an id
+    {"map_area__areas__arena__x_max": 0.0},              # empty area
+    {"map_area__areas__arena__y_min": 3.5},              # y_min above y_max
+    {"map_area__areas__arena__z_max": 1.0},
+    {"map_area__margin_m": 1.5},                         # nothing of the 3 m side is left inside the margin
+    {"map_area__margin_m": -0.1},
+    {"map_area__new_evidence_cells": 0},
+    {"map_area__max_probes": 0},
+    {"map_area__max_probes": 2.5},
+    {"map_area__nav_timeout_ms": 120001},
+    {"map_area__backoff_speed_mps": 0},
+    {"map_area__sensing_range_m": "8"},
+    {"map_area__extra": 1},
+])
+def test_bad_map_area_policy_is_refused(changes):
+    with pytest.raises(model.ArenaDataError):
+        model.parse_perception(perception(**changes))
+
+
+def test_good_map_area_policy_parses_with_its_areas():
+    m = model.parse_perception(perception()).map_area
+    assert m.coverage_target == 0.95 and m.max_probes == 10 and isinstance(m.time_budget_s, float)
+    assert m.area("arena").as_dict() == {"x_min": 0.0, "y_min": 0.0, "x_max": 4.0, "y_max": 3.0}
+    assert m.area("garage") is None
+
+
+def test_perception_without_map_area_parses_with_none():
+    data = perception()
+    del data["map_area"]
+    assert model.parse_perception(data).map_area is None
+
+
 def test_perception_without_navigate_to_parses_with_none():
     data = perception()
     del data["navigate_to"]

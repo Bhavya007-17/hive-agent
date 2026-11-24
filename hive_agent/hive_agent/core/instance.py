@@ -24,6 +24,7 @@ import signal
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from hive_agent.act import agenticros as ar
@@ -38,6 +39,7 @@ DESCRIBE_SCHEMA = "hive.agent-describe.v1"
 RESET_SETTLE_S = 5.0  # as fake_fleet.py's coordinated reset
 SAFETY_STOP_TIMEOUT_S = 8.0
 CANCEL_GRACE_S = 2.0
+FINALIZE_TIMEOUT_S = 45.0  # a skill's cancel finalizer (map_area: one save_map, SAVE_MAP_TIMEOUT_S 30, + margin)
 EXIT_GOAL_WAIT_S = 10.0
 SPIN_JOIN_TIMEOUT_S = 5.0
 
@@ -323,7 +325,7 @@ class Instance:
         progress = queue.SimpleQueue()
         ctx = SkillContext(progress=progress.put, client=self._client, attempt_id=env.attempt_id, run_id=env.run_id,
                            publish_plan=self._publish_plan, health=self._health_json, beliefs=self.state.beliefs,
-                           set_location=self.state.set_location)
+                           set_location=self.state.set_location, next_seq=self._seq.next)
         future = asyncio.run_coroutine_threadsafe(self._skill_fn(env.skill)(ctx, dict(env.params)), self._loop)
         reason, outcome = None, None
         while outcome is None and reason is None:
@@ -343,7 +345,31 @@ class Instance:
             outcome = self._after_cancel(future, reason, ctx)
         if reason is not None or outcome.status != "succeeded":
             outcome = oc.with_safety_stop(outcome, self._safety_stop_sync())
+        if reason == "cancel" and ctx.on_interrupt is not None:
+            outcome = self._finalize(ctx, reason, outcome, generation)
         return outcome
+
+    def _finalize(self, ctx, reason, outcome, generation):
+        """The skill's cancel finalizer, after the safety stop: its keys join the result and never replace one the
+        outcome has. It ends early on a reset or an exit (neither waits for it); an error is result.finalize_error."""
+        end = time.monotonic() + FINALIZE_TIMEOUT_S
+        try:
+            fut = asyncio.run_coroutine_threadsafe(ctx.on_interrupt(reason), self._loop)
+        except Exception as exc:  # noqa: BLE001 - no loop: nothing to finalize with
+            return replace(outcome, result={**outcome.result, "finalize_error": f"{type(exc).__name__}: {exc}"[:240]})
+        while not fut.done():
+            if self._exiting.is_set() or self.state.generation != generation or time.monotonic() > end:
+                fut.cancel()
+                extra = {"finalize_error": "the finalizer did not end in time (or a reset / exit came first)"}
+                return replace(outcome, result={**extra, **outcome.result})
+            concurrent.futures.wait([fut], timeout=0.05)
+        try:
+            extra = fut.result()
+            if not isinstance(extra, dict):
+                raise TypeError(f"the finalizer returned {type(extra).__name__}, not a dict")
+        except BaseException as exc:  # noqa: BLE001 - a finalizer error never changes the outcome's status
+            extra = {"finalize_error": f"{type(exc).__name__}: {exc}"[:240]}
+        return replace(outcome, result={**extra, **outcome.result})
 
     def _interruption(self, handle, generation, deadline):
         if handle.is_cancel_requested:

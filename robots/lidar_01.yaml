@@ -198,6 +198,10 @@ skills:
   # scripts/nav_params.py refuses to start it while one is unknown on the profile (desktop: until measured), and
   # without the stack localization is never ok, so navigate_to is refused LOCALIZATION_INVALID
   navigate_to: {requires: [check_fresh, read, nav_goal, path_check, stop, frames.base]}
+  # A7: the footprint (body.length_m, body.width_m) sizes map_area's obstacle clearance and back-off strip: precheck
+  # refuses not_ready while it is unknown on the profile; as a requires it would refuse the whole desktop body
+  map_area: {requires: [check_fresh, read, nav_goal, path_check, save_map, timed_move, stop, frames.base,
+                        lidar.range_max_m]}
 localization:
   method: slam
   note: >-

@@ -9,6 +9,8 @@ import math
 import threading
 from types import MappingProxyType
 
+from hive_agent.act.agenticros import SeqSource
+
 from .outcome import Outcome
 
 CONFORMANCE_SKILL = "conformance_hold"
@@ -26,10 +28,13 @@ class SkillContext:
     """What a running skill gets from the instance: progress reports, the cancel event, the effect flag.
 
     A skill calls mark_effect() BEFORE the first command that could change the world; an interruption or an error
-    after that is reported as uncertain, never as a clean failure."""
+    after that is reported as uncertain, never as a clean failure. next_seq gives the cmd guard's timed-input seq
+    (the instance's own source, which its safety stop also uses: one increasing sequence per car). A skill may set
+    on_interrupt to an async callable(reason) -> dict: on a cancel the instance awaits it after the safety stop
+    and adds the keys the outcome does not already have (map_area saves its partial map there)."""
 
     def __init__(self, progress, client=None, *, attempt_id="", run_id="", publish_plan=None, health=None,
-                 beliefs=None, set_location=None):
+                 beliefs=None, set_location=None, next_seq=None):
         self._progress = progress
         self.client = client
         self.attempt_id, self.run_id = attempt_id, run_id
@@ -38,6 +43,8 @@ class SkillContext:
         self.beliefs = beliefs or (lambda: {"carried_object": None, "location_id": None})  # the instance's beliefs
         # location_id -> the instance's location belief (None: unknown, e.g. once a nav goal may have moved the car)
         self.set_location = set_location or (lambda location_id: None)
+        self.next_seq = next_seq or SeqSource().next
+        self.on_interrupt = None
         self.cancel_event = threading.Event()
         self._effect = False
 

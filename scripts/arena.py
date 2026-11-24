@@ -336,15 +336,34 @@ def _start_pose_problems(poses, boundary, solids):
     return problems
 
 
-def _agent_section_problems(data, profile, ids, robot_ids):
+def _map_area_problems(perception, boundary):
+    """Every map_area area lies inside the boundary (coverage counts cells inside the area: none may be outside)."""
+    if perception.map_area is None:
+        return []
+    problems = []
+    for area_id, box in perception.map_area.areas.items():
+        where = f"perception.map_area.areas.{area_id}"
+        if boundary is None:
+            problems.append(f"{where}: cannot check it against the boundary (no usable boundary)")
+        elif not (boundary["x_min"] <= box.x_min and box.x_max <= boundary["x_max"]
+                  and boundary["y_min"] <= box.y_min and box.y_max <= boundary["y_max"]):
+            problems.append(f"{where}: not inside the boundary ({box.as_dict()} vs x {boundary['x_min']}.."
+                            f"{boundary['x_max']}, y {boundary['y_min']}..{boundary['y_max']})")
+    return problems
+
+
+def _agent_section_problems(data, profile, ids, robot_ids, boundary=None):
     """Problems of the optional perception / teach sections. ids: {"routes": route ids, "zones": zone ids};
-    robot_ids: the fleet's robot ids, or None when they cannot be checked (then entries are reported)."""
+    robot_ids: the fleet's robot ids, or None when they cannot be checked (then entries are reported); boundary:
+    the usable boundary or None."""
     problems = []
     if "perception" in data:
         try:
-            agent_sections.parse_perception(data["perception"])
+            perception = agent_sections.parse_perception(data["perception"])
         except agent_sections.ArenaDataError as exc:
             problems.append(str(exc))
+        else:
+            problems += _map_area_problems(perception, boundary)
     if "teach" not in data:
         return problems
     if "perception" not in data:
@@ -398,7 +417,7 @@ def validate_arena(data, profile, robot_ids=None):
     if "start_poses" in data:
         problems += _start_pose_problems(data["start_poses"], boundary, solids)
     ids = {"routes": {item["id"] for _, item in items["routes"]}, "zones": ctx["zones"]}
-    return problems + _agent_section_problems(data, profile, ids, robot_ids)
+    return problems + _agent_section_problems(data, profile, ids, robot_ids, boundary)
 
 
 def fleet_robot_ids(root, profile):

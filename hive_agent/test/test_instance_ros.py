@@ -304,3 +304,80 @@ def test_shutdown_returns_after_the_ros_thread_has_ended():
     assert not harness.inst.spinning()
     harness.inst.shutdown = lambda: None
     harness.close()
+
+
+# --------------------------------------------------------------------------- the cancel finalizer (A7)
+
+
+def finalizing(extra, seen):
+    """A skill that sets a finalizer (returning extra, or raising it) and hangs until cancelled."""
+    async def skill(ctx, params):
+        import asyncio
+        seen["seq"] = ctx.next_seq
+
+        async def finalize(reason):
+            ctx.client.calls.append(("finalize", reason))
+            if isinstance(extra, BaseException):
+                raise extra
+            return extra
+        ctx.on_interrupt = finalize
+        while True:
+            await asyncio.sleep(0.05)
+    return skill
+
+
+def finalizing_harness(extra, seen):
+    body = StubBody(ROBOT, skills={"hold_map": ["read"]})
+    return Harness(body, skills={"hold_map": (lambda params: None, finalizing(extra, seen))})
+
+
+def test_a_cancel_runs_the_finalizer_after_the_safety_stop_and_keeps_the_outcomes_keys():
+    seen = {}
+    harness = finalizing_harness({"map_ref": {"id": "partial"}, "effect_committed": True}, seen)
+    try:
+        harness.reset()
+        mark = len(harness.car.client.calls)
+        g = harness.goal(skill="hold_map", params={})
+        time.sleep(0.3)
+        g.cancel()
+        status, res = g.result()
+        assert status == GoalStatus.STATUS_CANCELED and res.status == "canceled"
+        out = json.loads(res.result_json)
+        assert out["map_ref"] == {"id": "partial"} and out["effect_committed"] is False  # never overridden
+        assert out["safety_stop"].startswith("estop sent")
+        calls = [c[0] if c[0] != "publish" else "zero" for c in harness.car.client.calls[mark:] if c[0] != "read"]
+        assert calls == ["estop", "zero", "finalize"]
+        assert seen["seq"] == harness.inst._seq.next  # one seq source per car: the skill's and the safety stop's
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("error, text", [(RuntimeError("no map"), "RuntimeError: no map"),
+                                         (TimeoutError("save_map"), "TimeoutError: save_map")])
+def test_a_finalizer_that_raises_is_reported_and_the_goal_still_ends_canceled(error, text):
+    harness = finalizing_harness(error, {})
+    try:
+        harness.reset()
+        g = harness.goal(skill="hold_map", params={})
+        time.sleep(0.3)
+        started = time.monotonic()
+        g.cancel()
+        status, res = g.result()
+        assert status == GoalStatus.STATUS_CANCELED
+        out = json.loads(res.result_json)
+        assert out["finalize_error"] == text and out["effect_committed"] is False
+        assert time.monotonic() - started < 10  # a TimeoutError of the finalizer is its end, not "not done yet"
+    finally:
+        harness.close()
+
+
+def test_a_timeout_never_runs_the_finalizer():
+    harness = finalizing_harness({"map_ref": {"id": "partial"}}, {})
+    try:
+        harness.reset()
+        status, res = harness.goal(skill="hold_map", params={}, timeout_s=0.4).result()
+        assert (res.status, res.error_code) == ("failed", "COMMAND_EXPIRED")
+        assert "map_ref" not in json.loads(res.result_json)
+        assert not [c for c in harness.car.client.calls if c[0] == "finalize"]
+    finally:
+        harness.close()

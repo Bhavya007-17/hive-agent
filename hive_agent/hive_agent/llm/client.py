@@ -39,6 +39,16 @@ SYSTEM_PROMPT = (
     "the context. You do not invent options, commands, topics, limits or objects, and you do not declare success. "
     "Reply with one JSON object and nothing else."
 )
+EXPLORE_PROMPT = (
+    "You are the exploration chooser of a robot agent that maps an area. The agent's code found frontier candidates "
+    "on the current map, validated each one (inside the area, clear of obstacles, a planned path) and measured it: "
+    "est_gain is the unknown area cells its lidar can reach from there, path_len_m the planned path. Pick exactly one "
+    "option_id from that list and give a short rationale from the context (coverage, elapsed time and budget, "
+    "earlier failures, the body's limits). You do not invent options, poses, commands, topics or limits, and you do "
+    "not declare the map complete: the agent's coverage check decides that. Reply with one JSON object and nothing "
+    "else."
+)
+PROMPTS = {"choose": (PROMPT_VERSION, SYSTEM_PROMPT), "explore": ("hive-agent-explore-v1", EXPLORE_PROMPT)}
 
 
 class LlmError(Exception):
@@ -205,9 +215,12 @@ class LlmClient:
     def configured(self):
         return self.config is not None
 
-    def choose(self, options, context, *, fallback_id):
+    def choose(self, options, context, *, fallback_id, prompt="choose"):
         """The Choice among options (Option list, distinct ids). fallback_id: the option taken when the model gives
-        no valid answer."""
+        no valid answer. prompt: a PROMPTS key (choose: failure recovery; explore: map_area's next frontier)."""
+        if prompt not in PROMPTS:
+            raise ValueError(f"prompt {prompt!r} is not one of {sorted(PROMPTS)}")
+        version, system = PROMPTS[prompt]
         options = [o if isinstance(o, Option) else Option.model_validate(o) for o in options]
         ids = [o.option_id for o in options]
         if not ids or len(set(ids)) != len(ids):
@@ -219,7 +232,7 @@ class LlmClient:
                                                    f"deterministic fallback"], None, None, None, None)
         secret = self.config.api_key
         answer_model = _answer_model(ids)
-        messages = [{"role": "system", "content": SYSTEM_PROMPT},
+        messages = [{"role": "system", "content": system},
                     {"role": "user", "content": json.dumps({"context": context,
                                                             "options": [o.model_dump() for o in options]},
                                                            sort_keys=True, default=str)}]
@@ -237,8 +250,8 @@ class LlmClient:
                 reply = self._transport(self.config, "/chat/completions", body, self._timeout)
             except LlmError as exc:
                 errors.append(redact(str(exc), secret))
-                self._record(attempt, prompt_sha, None, None, round((time.perf_counter() - started) * 1000, 1),
-                             None, errors[-1])
+                self._record(version, attempt, prompt_sha, None, None,
+                             round((time.perf_counter() - started) * 1000, 1), None, errors[-1])
                 return self._fallback(fallback_id, attempt, errors, model_id, prompt_sha, latency, usage)
             latency = round((time.perf_counter() - started) * 1000, 1)
             model_id = reply.get("model") if isinstance(reply, dict) else None
@@ -251,19 +264,19 @@ class LlmClient:
                 text = redact(f"attempt {attempt}: invalid answer {str(content)[:200]!r}: "
                               f"{' '.join(str(exc).split())[:300]}", secret)
                 errors.append(text)
-                self._record(attempt, prompt_sha, model_id, usage, latency, None, text)
+                self._record(version, attempt, prompt_sha, model_id, usage, latency, None, text)
                 messages = messages + [{"role": "assistant", "content": str(content)[:1000]},
                                        {"role": "user", "content": f"Your reply was invalid: {text}. Reply again with "
                                                                    f"one JSON object: option_id one of {ids}, and a "
                                                                    f"rationale."}]
                 continue
-            self._record(attempt, prompt_sha, model_id, usage, latency, parsed.option_id, None)
+            self._record(version, attempt, prompt_sha, model_id, usage, latency, parsed.option_id, None)
             return Choice(parsed.option_id, redact(parsed.rationale, secret), "llm", attempt, model_id, prompt_sha,
                           latency, usage, tuple(errors))
         return self._fallback(fallback_id, 2, errors, model_id, prompt_sha, latency, usage)
 
-    def _record(self, attempt, prompt_sha, model_id, usage, latency, option_id, error):
-        self._log({"kind": "llm_call", "prompt_version": PROMPT_VERSION, "attempt": attempt,
+    def _record(self, version, attempt, prompt_sha, model_id, usage, latency, option_id, error):
+        self._log({"kind": "llm_call", "prompt_version": version, "attempt": attempt,
                    "endpoint_model": self.config.model if self.config else None, "model": model_id,
                    "prompt_sha256": prompt_sha, "latency_ms": latency, "usage": usage, "option_id": option_id,
                    "error": error})

@@ -25,6 +25,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from hive_agent.act import agenticros as ar
 from hive_agent.act.agenticros import COMMAND_EXPIRED, SERVICE_UNAVAILABLE, AgenticRosError
 from hive_agent.core.outcome import Outcome
 from hive_agent.llm import client as llm
@@ -50,6 +51,9 @@ ROUTE_BLOCKED = "route_blocked"          # the controller gave up on the way (no
 UNREACHABLE = "unreachable"              # the goal is outside the AgenticROS workspaceLimits fence
 NAV_CANCELED = "nav_canceled"            # the nav goal was canceled by someone other than this attempt
 NAV_FAILED = "nav_failed"                # any other nav answer that is not an arrival
+# mapping (A7)
+MAP_NOT_SAVED = "MAP_NOT_SAVED"          # save_map answered anything but a clean save (no map file to judge)
+COVERAGE_INCOMPLETE = "COVERAGE_INCOMPLETE"  # the saved map covers less of the area than the target
 _LOCALIZATION_CODES = frozenset({102, 202, 203})  # FollowPath / ComputePathToPose TF_ERROR, START_OUTSIDE_MAP
 _NO_PATH_CODES = frozenset({204, 205, 206, 207, 208})  # GOAL_OUTSIDE_MAP .. NO_VALID_PATH (ComputePathToPose)
 _BLOCKED_CODES = frozenset({103, 104, 105, 106})  # FollowPath INVALID_PATH .. NO_VALID_CONTROL
@@ -58,6 +62,8 @@ _GOAL_SUCCEEDED, _GOAL_CANCELED = 4, 5  # action_msgs/GoalStatus
 REREAD, REPORT_FAILED = "reread_after_1s", "report_failed"
 REREAD_WAIT_S = 1.0
 LOCAL_STEP_S = 2.0       # allowance for the local steps of one plan in the elapsed bound
+SAVE_MAP_TIMEOUT_S = 30.0  # slam_toolbox runs map_saver_cli, which first waits for one /map message
+TIMED_MOVE_SETTLE_S = 0.2  # after a timed_move's duration: the guard's last command and the car's stop
 _SERVER_TIMEOUT = ("timeout waiting", "timed out waiting")
 
 
@@ -175,6 +181,12 @@ class RecordingClient:
         return await self._call("run_mission", {"mission_id": mission_id, "name": name, "timeout_s": timeout_s,
                                                 "steps": steps},
                                 self._client.mission(steps, name=name, timeout_s=timeout_s, mission_id=mission_id))
+
+    async def publish(self, topic, mtype, msg):
+        if self._client is None:
+            raise AgenticRosError(SERVICE_UNAVAILABLE, "ros2_publish", "no AgenticROS server")
+        return await self._call("ros2_publish", {"topic": topic, "type": mtype, "message": msg},
+                                self._client.publish(topic, mtype, msg))
 
 
 @dataclass
@@ -354,6 +366,40 @@ async def _run_nav(run, step):
     return {"poses": len(poses), "length_m": round(length, 3)}
 
 
+def map_dir(run):
+    """runs/<run_id>/<attempt_id>_maps: where this attempt's save_map steps write (the agent machine's disk)."""
+    return run.env.runs_dir / (run.run_id or "no_run") / f"{run.attempt_id}_maps"
+
+
+async def _save_map(run, step):
+    """save_map as one named AgenticROS mission; the map is <map_dir>/<name>.pgm / .yaml. {"name": that stem}."""
+    where = map_dir(run)
+    where.mkdir(parents=True, exist_ok=True)
+    name = str(where / step.args["name"])
+    mission_id = f"hive_{uuid.uuid4().hex}_{step.id}"
+    _, result = await run.client.mission([{"id": step.id, "capability": "save_map",
+                                           "inputs": {"request": {"name": {"data": name}}}}],
+                                         name=f"{run.env.robot_id} save_map", mission_id=mission_id,
+                                         timeout_s=SAVE_MAP_TIMEOUT_S)
+    mstep = next((s for s in result.steps if isinstance(s, dict) and s.get("id") == step.id), {})
+    outputs = mstep.get("outputs") if isinstance(mstep.get("outputs"), dict) else {}
+    code = outputs.get("result")
+    if not (result.status == "ok" and mstep.get("status") == "ok" and outputs.get("success") is True
+            and type(code) is int and code == 0):
+        raise StepFailure(MAP_NOT_SAVED, f"save_map: mission {result.status}, step {mstep.get('status')}, "
+                                         f"result {code!r} ({str(result.summary)[:200]})", step.id)
+    return {"name": name}
+
+
+async def _timed_move(run, step):
+    """The cmd guard's timed input (the guard applies the car's caps and floor), then its duration and a settle."""
+    args = step.args
+    msg = ar.timed_move_message(args["v"], args["w"], args["duration_s"], run.ctx.next_seq())
+    await run.client.publish(ar.GUARD_TIMED_TOPIC, ar.GUARD_TIMED_TYPE, msg)
+    await asyncio.sleep(float(args["duration_s"]) + TIMED_MOVE_SETTLE_S)
+    return True
+
+
 def _failure_of(exc, step):
     if isinstance(exc, AgenticRosError):
         text = (exc.message or "").lower()
@@ -395,12 +441,16 @@ async def run_primitive(run, step):
             if p == "nav_goal" and run.ctx is not None:
                 run.ctx.set_location(None)  # the goal may move the car: its location is unknown until verified
             return await _run_nav(run, step)
+        if p == "save_map":
+            return await _save_map(run, step)
+        if p == "timed_move":
+            return await _timed_move(run, step)
     except StepFailure:
         raise
     except asyncio.CancelledError:
         raise
     except AgenticRosError as exc:
-        if p in sp.NAV_STEPS:  # a nav mission's timeout is COMMAND_EXPIRED, never a stale sensor
+        if p in sp.NAV_STEPS or p == "save_map":  # a mission's timeout is COMMAND_EXPIRED, never a stale sensor
             raise StepFailure(exc.code, exc.message, step.id) from None
         raise _failure_of(exc, step) from None
     except Exception as exc:  # noqa: BLE001 - mapped to a failure code
