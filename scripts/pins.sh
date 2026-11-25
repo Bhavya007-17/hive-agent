@@ -2,8 +2,8 @@
 # Every value can be overridden from the environment (used to show the gates rejecting a wrong pin).
 HIVE_WS="${HIVE_WS:-$HOME/hive_ws}"
 HIVE_REPO="${HIVE_REPO:-https://github.com/eshaqam23/hive.git}"
-HIVE_BRANCH="${HIVE_BRANCH:-exec}"
-HIVE_COMMIT="${HIVE_COMMIT:-ec1df83}"
+HIVE_BRANCH="${HIVE_BRANCH:-feature/agent-integration}"
+HIVE_COMMIT="${HIVE_COMMIT:-b46e3252734c9b892b7fb4a040e640fbb18435e2}"
 SYNAPSE_REPO="${SYNAPSE_REPO:-https://github.com/Corebrum/corebrum-synapse.git}"
 SYNAPSE_COMMIT="${SYNAPSE_COMMIT:-6f7b7840e2b3345f66412a0fb800f294cb94667c}"
 AGENT="${AGENT:-$HIVE_WS/src/agent}"

@@ -1,7 +1,7 @@
 # FABLE_PROMPTS — the phase plan
 
 This file holds the plan as it was pasted into the build sessions, verbatim. It is INCOMPLETE: only
-the preamble and the phases below (A0, A0E, A1, A2, A3, A4, A5, A6, A7) have been pasted so far. Later phases are appended here,
+the preamble (v1 and v1.2) and the phases below (A0, A0E, A1, A2, A3, A4, A5, A6, A7, A9) have been pasted so far. Later phases are appended here,
 unchanged, when they are pasted. Nothing in this file is written from memory, and no phase is invented.
 
 Phase ids: the pasted phase texts carry no id. The first is filed as "A0" because the preamble and
@@ -663,4 +663,184 @@ e. map_area on the real car + saved map image + coverage. I watch the run.
 f. Cancel mid-run on the real car: canceled, stopped, partial map saved.
 
 NEVER: let synapse_explore's loop make choices; let any choice skip path_check; call partial coverage success.
+```
+
+## Preamble v1.2 (replaces the preamble above from phase A9 on; pasted with A9)
+
+```text
+PREAMBLE v1.2 (replaces the v1.1 preamble from phase A9 on)
+
+You are building the HIVE instance agent: one reusable agent core that embodies whatever robot it is given.
+Three instances — camera_01, lidar_01, gripper_01 — each control one RC car through that car's AgenticROS
+server. On the laptop the cars are emulators (A0E); with HIVE_FLEET=desktop they are the real cars. The plan is
+docs/FABLE_PROMPTS.md. Work ONLY on the phase I paste, and file its text there verbatim under the id on its
+first line ("PHASE A9" -> A9); file this preamble as "Preamble v1.2".
+
+MACHINE + PROFILE: HIVE_FLEET=laptop (Windows laptop, WSL2 Ubuntu 24.04, emulated cars) or HIVE_FLEET=desktop
+(the machine that drives the real cars: native Ubuntu 24.04, or Windows + WSL2 Ubuntu 24.04; Phase D0 records
+which). The profile selects fleet.<profile>.yaml, arena/arena.<profile>.yaml and the body evidence overlay.
+Print the active profile at the start of every session.
+
+PATHS (CLAUDE.md, scripts/pins.sh): AGENT = ~/hive_ws/src/agent (this repo). HIVE = ~/hive_ws/src/hive, a
+detached read-only checkout at the pin in scripts/pins.sh (exec @ ec1df83 until A9 moves it to
+feature/agent-integration). SYNAPSE = ~/hive_ws/ext/synapse (AgenticROS @ 6f7b7840e2b3345f66412a0fb800f294cb94667c).
+HIVE_DEV = ~/hive_ws/dev/hive is the Hive working clone that only phase A8 edits. Linux filesystem only —
+never /mnt/c, never OneDrive.
+
+SOURCES OF TRUTH (read them; don't work from memory):
+- $HIVE/ros/hive_interfaces (ExecuteSkill.action, FleetControl.srv)
+- $HIVE/docs/instance-agent-contract.md and $HIVE/docs/shared-map-contract.md (from A9's pin on)
+- $HIVE/backend/hive_exec/{contracts,catalog,executive,health}.py, sim/fake_world.py, $HIVE/bridge/server.mjs
+- $HIVE/ros/hive_fake_robots/hive_fake_robots/fake_fleet.py (the server our agents replace)
+- $SYNAPSE/docs/{missions,robot-profile,skills,mapping}.md, $SYNAPSE/packages/synapse-claude-code/src/tools.ts
+- this repo's CLAUDE.md, DECISIONS.md, KNOWN_FLAKES.md and docs/PROGRESS.md (its Open items first)
+- car repos under knowledge/cache/ (read-only)
+
+RULES FOR EVERY PHASE:
+1. Gates are evidence. At SELF-CHECK, stop and paste raw command output. "Should work" = failed phase.
+   Every SELF-CHECK has a LAPTOP part and a DESKTOP part: run only the part for the active profile, and
+   record the result in docs/PROGRESS.md (date, commit, profile).
+2. Falsification first: every validator, lint or gate you write is shown REJECTING a deliberately bad case
+   before it approves a real one. Never write a gate after the artifact it judges.
+3. Frozen: ExecuteSkill.action, FleetControl.srv, hive.task-envelope.v1, and every result/observation key in
+   fake_world.py. Match them exactly. Never edit them from this repo.
+4. Nothing is installed on, flashed to, or changed on the real cars. Car repos are parsed, never built or run.
+5. One writer of ours to each car's /cmd_vel: the cmd guard (A1). Nothing else of ours publishes /cmd_vel.
+6. The LLM picks among options our code generated and validated. It never publishes a command, never
+   invents a topic, limit, skill or object, and never declares success. Success = a verifier passed.
+7. No car-specific code in the core: `git grep -nE "camera_01|lidar_01|gripper_01" -- hive_agent/hive_agent`
+   stays empty, and nothing in hive_agent imports the emulator. Agents only ever see car topics. Car facts
+   live in robots/*.yaml, fleet.*.yaml, arena/*.yaml.
+8. Unknown never satisfies a precondition and never defaults to a number. Evidence classes stay distinct:
+   declared (in source, file:line), observed (live graph of a real car), measured (commissioning on a real
+   car), inferred (labelled), emulated (laptop emulator values — refused when HIVE_FLEET=desktop).
+9. MOTION: before any command that can move a REAL car, print
+   `MOTION REQUEST: <car> <what> <max speed> <max duration>` and wait for my "go". Emulated and sim robots
+   are exempt.
+10. Never run hive_fake_robots while agents run (duplicate /<id>/execute_skill servers).
+11. One line in DECISIONS.md per non-obvious choice; flaky results go in KNOWN_FLAKES.md. Fix commits
+    separate from chore commits. Never label emulated, sim, fake, mock or Baseline output as hardware or as
+    an LLM. Emulator truth (true poses, world state) is for test scripts only, never for agents.
+12. Code changes happen on the laptop. On the desktop, a code fix is allowed only with a matching emulator
+    regression test in the same commit, pushed before the session ends. Never leave the desktop with
+    uncommitted changes.
+13. Secrets only in .env (gitignored). Never print keys.
+14. The Hive repo changes only in phase A8 (HIVE_DEV, branch feature/agent-integration, pushed, no PR). From
+    this repo it is read-only: a Hive bug found here is a STOP, reported with evidence, fixed there first.
+15. Agent fleets never take simulator inputs: no world, seed or faults through /hive/fleet_control, no
+    prior-survey scenario. Emulator faults go through the emulator's own control channel (test scripts only).
+16. The Executive and its UI run from inside Linux (native or WSL), never from the Windows PowerShell
+    launcher, so they share the agents' filesystem (map files under runs/).
+
+ENV: Ubuntu 24.04, ROS 2 Jazzy, Python 3.12 (.venv with --system-site-packages so rclpy is visible), Node >= 20.19
++ pnpm, LF line endings everywhere. Hive domain 77, LOCALHOST discovery. Ports: 5173 Vite, 8787 car backend
+(Hive app), 8788 Executive, 8790 AgenticROS bridge, 9090 rosbridge (Hive domain), 9091-9093 rosbridge per car
+(same on both machines), 9094 sim robot. Car domains 91/92/93 until Phase D0 sets the real 42/43/44 in both
+fleet files. Emulator control: domain 99, test scripts only.
+```
+
+## Phase A9 — the agent on the current Executive (id pasted)
+
+Phase A8 changed the Hive repo and was run in that repo's own session; its text is not pasted here.
+
+```text
+PHASE A9 — The agent on the current Executive: re-pin, report, map the arena end to end
+
+TASK: Move the agent from Hive exec@ec1df83 to feature/agent-integration (A8). Prove the frozen contracts unchanged,
+report what each robot can do in A8's shape, put area_mapped where the Executive now reads it, prepare the desktop's
+car-facing ROS environment, and run "map the arena" from the Executive's chat through to the Map tab on the emulated
+cars.
+
+CONTEXT YOU MUST LOAD FIRST: docs/PROGRESS.md (Open items), DECISIONS.md, CLAUDE.md. At A8's commit:
+docs/instance-agent-contract.md (fleet report shape), docs/shared-map-contract.md, CHANGES.md
+"feature/agent-integration", DECISIONS.md and CONTEXT.md "A8 exceptions", backend/hive_exec/{contracts,catalog,
+executive}.py, bridge/server.mjs, README "Executive". This repo: scripts/{pins.sh,bootstrap_ws.sh,body.py,
+body_lint.py,exec_e2e.py,a2_selfcheck.sh,a4_selfcheck.sh,a7_selfcheck.sh,a7_checks.py,ros_local_env.sh,
+fleet_env.sh}, hive_agent/hive_agent/{hive_side/fleet_supervisor.py,core/instance.py,core/acceptance.py,
+skills/registry.py,skills/map_area.py}. Quote A8's fleet-report and capabilities shapes before coding.
+
+METHOD:
+1. RE-PIN: in pins.sh set HIVE_BRANCH feature/agent-integration and HIVE_COMMIT to A8's head. bootstrap never moves a
+   checkout, so move $HIVE explicitly (fetch + checkout --detach); `bootstrap_ws.sh --verify-only` is shown FAILING
+   on the old checkout first. Rebuild hive_interfaces. Rebuild the bridge core at ~/.hive-bridge/core with
+   `HIVE_CORE_PATCH=1 bash $HIVE/bridge/scripts/build-core.sh`: at the new pin that applies v1 and A8's v2, and the
+   stamp names the v2 patch. The agent's own AgenticROS server (~/.hive-agenticros: v1 by name + this repo's
+   hive-agent-external-actions.v2.patch) is not touched. Run `npm ci` in $HIVE (its launcher and UI run from
+   there).
+2. CONTRACT PROOF: scripts/contract_diff.py <old> <new> checks, between ec1df83 and the pin:
+   - ExecuteSkill.action and FleetControl.srv byte-identical;
+   - TaskEnvelope fields and types identical, apart from the enum value A8 added (SkillKind += map_area);
+   - every result and observation key of the six original skills in fake_world.py identical.
+   List everything else that changed (open-vocabulary ObjectLabel + aliases canonicalised upstream, the ObjectId
+   pattern, map_area, area_mapped, object_held, reset world/seed, the fleet report, the timeouts), with one DECISIONS
+   verdict line each. Example: inspect_area ids still match the new pattern; a label without an HSV profile stays
+   not_observable. Bad case: a copy with one renamed result key FAILs.
+3. RE-CITE: the 9 `hive:` citations in robots/*.yaml point at ec1df83 lines that now hold other code. The facts
+   did not change, only their lines: the robot presets moved to src/fleet/presets.jsx, and backend/server.py now
+   names CMD_VEL and GRIPPER_TOPIC as constants (confirm the lines in the code). Show body_lint FAILing at the new
+   pin, re-cite each fact to the code that states it now, update sources.hive.commit, then show body_lint OK for
+   every robot on both profiles. The new pin also has the Hive app publish /gripper/position (std_msgs/msg/Float32,
+   backend/server.py): add it to gripper_01's body as a declared interface with its citation, its units, range and
+   the car's response unknown. Nothing uses it; Phase D observes whether the car subscribes. gripper_set stays on
+   /gripper_open (Bool).
+4. FLEET REPORT (instances -> supervisor -> /hive/fleet_control status), exactly A8's shape:
+   - fleet: {schema, kind "hive_agent", profile, evidence (emulated on laptop, real on desktop), agent_commit}.
+   - per robot capabilities.skills = the skills its body serves (registry). ready false carries the acceptance code and
+     reason a goal would get now (cached health + the skill's param-free prechecks).
+   - areas / routes: taught on this profile for this robot.
+   - places: taught nav places valid in the current epoch.
+   - map_areas: perception.map_area.areas.
+   - place_locations: [] until A11.
+   - No battery_pct key. location_id null when unknown.
+   Unit tests per field; a robot with a stale sensor shows its skills ready false SENSOR_STALE.
+5. RESET: world "random", a non-null seed, or an unknown reset arg → ok=false "simulation-only ..." (tests first).
+   world "fixed" or absent is accepted.
+6. AREA_MAPPED: map_area reports its area_mapped observation in observations_json and no longer in result_json.
+   Result keys {area_id, coverage, map_ref, unknown_regions, goals_sent, failed_candidates}. The map's .yaml stays
+   beside its .pgm under runs/. a7_checks.py's rule flips (fix commit; shown refusing A7's old output first).
+7. TIMEOUTS GATE: scripts/timeouts_check.py checks, for every served skill, that the pinned catalog's timeout_s is
+   >= the agent's worst-case elapsed bound for that skill on each profile's arena (the A4 formula, plus each skill's
+   own loop for map_area), and prints the table. Bad case first: a catalog copy with map_area 60 s FAILs.
+8. EXECUTIVE HARNESS: exec_e2e.py takes terminal statuses from the pinned contracts (adds answered), resets with
+   {world: "fixed"}, and records gateway.fleet + the evidence label in the saved export. The self-checks that start
+   the Executive (A2 f, A4, A7) use the new pin, the rebuilt core and HIVE_AGENT_ROOT=<this repo>.
+9. DESKTOP ENV PLUMBING (no desktop needed): scripts/ros_env.sh <robot_id>.
+   - laptop: ros_local_env.sh exactly as now.
+   - desktop: the car-facing RMW from a new fleet.desktop.yaml key car_rmw (refused while unset), LOCALHOST discovery
+     + ROS_STATIC_PEERS=<car ip>, no loopback pin.
+   Every script that talks to a car domain goes through it. Unit-test the selection; Phase D0 measures and fills
+   car_rmw.
+10. CLAUDE.md: bring the repo map up to date. Its scripts table stops at A4: add the A5–A9 scripts, the new pin and
+    ports, ros_env.sh, the fleet report and the timeouts gate.
+11. END TO END on the emulated cars:
+    - Bring-up: agents via fleet_up.sh; lidar_01 nav stack via nav_up.sh on its start mark; then from $HIVE, inside
+      WSL: `HIVE_AGENT_ROOT=<repo> npm run hive -- --agents --no-open`.
+    - Run: in the Chat tab "map the arena" → plan T1 map_area(area_id="arena") on lidar_01 → approve → completes.
+    - Check: the Map tab shows the grid with EMULATED provenance, and known_fraction is within 0.01 of the reported
+      coverage. Fleet panels are tagged EMULATED and show "battery unknown"; no sim drawer.
+
+SELF-CHECK — LAPTOP (paste output):
+a. Pins: verify FAILs on the old checkout, then passes; the core's stamp names the v2 patch; hive_baseline.sh
+   passes at the new pin (check.mjs still 8 checks).
+b. contract_diff output and its bad case.
+c. body_lint FAILing at the new pin before the re-cite, then OK for every robot on both profiles.
+d. Fleet report: the status JSON for the three robots (+ a stale-sensor case); /api/exec/state showing gateway.fleet,
+   EMULATED and battery unknown. Narrowing: "bring the red block to the drop-off zone" runs its find stage, then its
+   transport stage is refused at validation with findings naming gripper_01's unserved skills, and no goal for them
+   reaches an agent (instance logs).
+e. Reset refusals through the Executive API (random world; known scenario) with the reason shown; a fixed-world reset
+   OK.
+f. The timeouts_check table and its bad case.
+g. "map the arena": the export (plan, result, area_mapped in observations, the map record), a GET /api/exec/map
+   summary (dims, known_fraction, provenance) and a Map tab screenshot. Then a second run with Stop current mid-drive:
+   canceled {effect_committed: false}, partial map saved, truth shows the car stopped. No false success anywhere.
+h. Regressions on the new pin: a2_selfcheck.sh, a4_selfcheck.sh, a7_selfcheck.sh pass.
+i. Isolation, the rule-7 grep, the full suite.
+SELF-CHECK — DESKTOP (Phase D):
+j. "map the arena" through the Executive on the real LiDAR car (MOTION REQUEST): Map tab with no tag, the operator
+   looks at the map; then Stop current mid-run.
+k. timeouts_check with the desktop arena.
+
+NEVER: edit the Hive repo (rule 14); accept world/seed; report a battery number; report a skill the body does not
+serve; let a stale index or an old pin pass bootstrap.
 ```
