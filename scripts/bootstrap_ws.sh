@@ -2,13 +2,14 @@
 # Create / verify the HIVE workspace layout. Identical on laptop and desktop.
 #
 #   ~/hive_ws/src/agent    this repo
-#   ~/hive_ws/src/hive     hive repo, branch exec, pinned commit
+#   ~/hive_ws/src/hive     hive repo, branch feature/agent-integration, pinned commit
 #   ~/hive_ws/ext/synapse  AgenticROS (Corebrum Synapse), pinned commit (outside src: colcon ignores it)
 #
 #   scripts/bootstrap_ws.sh                 clone what is missing, then verify the pins
 #   scripts/bootstrap_ws.sh --verify-only   verify only; never clones, never checks out
 #
-# It never moves an existing checkout to another commit: a pin mismatch is reported and fails.
+# It never moves an existing checkout to another commit: a pin mismatch is reported and fails. Every robot's
+# knowledge index must also be present and fresh against each fleet file's pins (scripts/index_check.py).
 set -euo pipefail
 
 # shellcheck source=scripts/pins.sh
@@ -67,6 +68,17 @@ fi
 verify_pin "$HIVE_WS/src/hive" "$HIVE_COMMIT" "hive ($HIVE_BRANCH)"
 verify_pin "$HIVE_WS/ext/synapse" "$SYNAPSE_COMMIT" "synapse"
 if [ -d "$HIVE_WS/src/agent/.git" ]; then good "agent repo at $HIVE_WS/src/agent"; else bad "agent repo missing at $HIVE_WS/src/agent"; fi
+
+# No stale or missing knowledge index passes (A9).
+AGENT="$HIVE_WS/src/agent"
+PY="$AGENT/.venv/bin/python"; [ -x "$PY" ] || PY=python3
+if [ -f "$AGENT/scripts/index_check.py" ]; then
+  if index_out="$("$PY" "$AGENT/scripts/index_check.py" --root "$AGENT")"; then
+    echo "$index_out" | grep -v '^INDEX:'
+  else
+    echo "$index_out" | grep -v '^INDEX:'; bad "knowledge index missing or stale (scripts/index_check.py)"
+  fi
+fi
 
 if [ "$fail" -ne 0 ]; then echo "BOOTSTRAP: FAIL"; exit 1; fi
 echo "BOOTSTRAP: OK"
