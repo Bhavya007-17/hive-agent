@@ -186,4 +186,5 @@ PY
 fi
 
 if [ "$fail" -ne 0 ]; then verdict "FAIL"; exit 1; fi
-verdict "PASS (fake fleet, core patch v1; evidence in $OUT)"
+patch_used="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("patch"))' "$OUT/check.json")"
+verdict "PASS (fake fleet, core patch $patch_used; evidence in $OUT)"
