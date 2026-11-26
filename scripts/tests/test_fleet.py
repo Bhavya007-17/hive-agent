@@ -935,13 +935,14 @@ def test_emulated_cars_returns_new_dicts():
 
 def test_real_laptop_fleet_gives_camera_01_the_hive_preset_camera_keys():
     cars = {car["id"]: car for car in fleet.emulated_cars(fleet.load_fleet(REAL_LAPTOP))}
-    assert [cars["camera_01"]["camera_topic"], cars["camera_01"]["camera_type"]] == list(CAMERA_KEYS.values())
+    assert [cars["camera_01"]["camera_topic"], cars["camera_01"]["camera_type"]] == [
+        "/camera/camera/color/image_raw", "sensor_msgs/msg/Image"]  # hive src/fleet/presets.jsx:28
     assert [cars[rid]["camera_topic"] for rid in ("lidar_01", "gripper_01")] == [None, None]
 
 
 def test_real_laptop_fleet_camera_comment_names_the_preset_and_phase_d0():
     text = REAL_LAPTOP.read_text()
-    assert "src/App.jsx:30" in text
+    assert "src/fleet/presets.jsx:28" in text
     assert "D0" in text
 
 

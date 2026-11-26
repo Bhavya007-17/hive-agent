@@ -549,7 +549,7 @@ def test_cast_reads_the_roles_from_the_fleet_and_the_body_facts():
     cars = a1.cast(REPO, "laptop")
     lidar, camera, gripper = (a1.role(cars, f) for f in ("lidar", "camera", "gripper"))
     assert lidar.sensors == (("/scan", a1.LASER),) and lidar.gripper is None and lidar.camera_size is None
-    assert camera.sensors == (("/camera/raw", a1.IMAGE),) and camera.camera_size == (640, 480)
+    assert camera.sensors == (("/camera/camera/color/image_raw", a1.IMAGE),) and camera.camera_size == (640, 480)
     assert gripper.gripper == ("/gripper_open", "std_msgs/msg/Bool") and gripper.facts["gripper.actuation_s"] == 0.4
     assert a1.role(cars, "no_such_feature") is None
 
@@ -964,9 +964,10 @@ def test_cli_reports_an_error_with_exit_3_when_a_call_fails(monkeypatch):
 
 def test_cli_cars_runs_item_b_for_every_car(monkeypatch, tmp_path):
     world = FakeWorld(capability_ids=("list_topics", "subscribe_once", "timed_move"))
+    camera_topic = a1.role(a1.cast(REPO, "laptop"), "camera").sensors[0][0]  # the real camera car's body topic
     reads = {"/scan": types.SimpleNamespace(truncated=False, original_size=None, message=a1.example_read().message),
-             "/camera/raw": types.SimpleNamespace(truncated=True, original_size=1228867, message=None)}
-    shot = types.SimpleNamespace(topic="/camera/raw", mime_type="image/png", width=640, height=480,
+             camera_topic: types.SimpleNamespace(truncated=True, original_size=1228867, message=None)}
+    shot = types.SimpleNamespace(topic=camera_topic, mime_type="image/png", width=640, height=480,
                                  data=a1.png_header(640, 480))
     code, text, seam = run_cli(["cars", "--evidence", str(tmp_path)], world, monkeypatch,
                                client=AsyncFakeClient(world, reads, shot))

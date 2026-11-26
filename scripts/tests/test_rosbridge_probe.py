@@ -269,7 +269,7 @@ def test_cli_passes_when_every_robot_delivers(tmp_path, capsys):
     print("\n".join(out))
     assert status == 0 and out[-1] == "ROSBRIDGE PROBE: PASS"
     assert sorted(p.name for p in tmp_path.glob("*.png")) == [
-        "camera_01_camera_raw.png", "sim_amr_01_camera_camera_color_image_raw.png"]
+        "camera_01_camera_camera_color_image_raw.png", "sim_amr_01_camera_camera_color_image_raw.png"]
 
 
 def test_cli_refuses_a_placeholder_robot_of_the_desktop_fleet(tmp_path, capsys):

@@ -84,8 +84,9 @@ def root(tmp_path):
     geom = {"angle_min_rad": -math.pi, "angle_increment_rad": 2 * math.pi / N, "beams": N}
     store.write_entry(r, "laptop", "routes", "pickup_corridor", LIDAR,
                       route_entry(beams=BEAMS, baseline=[1.5] * len(BEAMS), scan=geom, distance_m=[0.5, 2.0]))
+    topic = env_of(r, CAMERA).sensor("camera")[1]
     for aid, poly in (("work_area", WORK), ("pickup_zone", PICKUP)):
-        store.write_entry(r, "laptop", "areas", aid, CAMERA, area_entry(polygon=poly))
+        store.write_entry(r, "laptop", "areas", aid, CAMERA, area_entry(polygon=poly, topic=topic))
     return r
 
 

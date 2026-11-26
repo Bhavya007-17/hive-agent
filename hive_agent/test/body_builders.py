@@ -28,8 +28,8 @@ CAMERA_FIELDS = (
     "mount_x_m", "mount_z_m", "pitch_down_deg", "noise_sigma",
 )
 GRIPPER_FIELDS = (
-    "topic", "type", "open_value", "node", "qos_depth", "starts_open", "actuation_s", "jaw_x_min_m", "jaw_x_max_m",
-    "jaw_half_width_m",
+    "topic", "type", "open_value", "position_topic", "position_type", "node", "qos_depth", "starts_open",
+    "actuation_s", "jaw_x_min_m", "jaw_x_max_m", "jaw_half_width_m",
 )
 DEADBAND_FIELDS = ("v_start_mps", "w_start_radps", "wheel_start_mps")
 # Every fact key in registry order (scripts/body.py FACT_TYPES plus frames.base and places.parked_at).

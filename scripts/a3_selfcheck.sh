@@ -111,7 +111,7 @@ run python3 "$HERE/body.py" lint | tail -1
 say "== item c: gap report, all three cars"
 cfail=0
 BADCAM="$(tmp_root badcam)"
-run "$PY" "$HERE/a3_checks.py" set-value "$BADCAM/robots/$CAM.yaml" topic /camera/raw /camera/nope || cfail=1
+run "$PY" "$HERE/a3_checks.py" set-value "$BADCAM/robots/$CAM.yaml" topic /camera/camera/color/image_raw /camera/nope || cfail=1
 "$PY" "$HERE/body_lint.py" --root "$BADCAM" --profile laptop "$CAM" >"$OUT/c_bad.txt" 2>&1
 code=$?; grep -vE "^GAP" "$OUT/c_bad.txt"
 if [ "$code" != 0 ] && grep -E "^FAIL" "$OUT/c_bad.txt" | grep -q "/camera/nope"; then

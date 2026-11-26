@@ -110,7 +110,7 @@ publisher on the car itself. The emulator shows a second publisher only through 
 | Direction | Topic | Type | Source |
 |---|---|---|---|
 | subscribes | `/cmd_vel` | `geometry_msgs/msg/Twist` | hive `src/App.jsx:29` |
-| publishes | `/camera/raw` | `sensor_msgs/msg/Image` | hive `src/App.jsx:30` (the "Camera RC Car" preset); `fleet.laptop.yaml` can name another topic |
+| publishes | `/camera/camera/color/image_raw` | `sensor_msgs/msg/Image` | hive `src/fleet/presets.jsx:28` (the "Camera RC Car" preset; `/camera/raw` before Phase A9); `fleet.laptop.yaml` can name another topic |
 
 Everything else is ASSUMED: 640x480 at about 5 Hz (plan), `rgb8`, frame id `camera`, node name,
 QoS (reliable, depth 10), field of view 69 degrees, camera 12 cm above the floor, 10 cm ahead of the

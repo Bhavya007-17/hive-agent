@@ -335,7 +335,7 @@ EXPECTED = {
     "camera_01": {
         "schema": "hive.car-params.v1", "robot_id": "camera_01", "profile": "laptop", "emulated": True,
         "kind": "rover", "domain_id": 91, "rosbridge_url": "ws://127.0.0.1:9091", "features": ["base", "camera"],
-        "topics": {"cmd_vel": "/cmd_vel", "lidar": None, "camera": "/camera/raw", "gripper": None},
+        "topics": {"cmd_vel": "/cmd_vel", "lidar": None, "camera": "/camera/camera/color/image_raw", "gripper": None},
         "types": {"cmd_vel": "geometry_msgs/msg/Twist", "lidar": None, "camera": "sensor_msgs/msg/Image",
                   "gripper": None},
         "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "inferred"}, "wheel_start_mps": COMMISSIONED_FLOOR,

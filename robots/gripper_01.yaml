@@ -5,7 +5,7 @@ schema: hive.body.v1
 sources:
   hive:
     url: https://github.com/eshaqam23/hive
-    commit: "ec1df838c47f4ae346affc40d6fc918bc648efb3"
+    commit: "b46e3252734c9b892b7fb4a040e640fbb18435e2"
 identity: {robot_id: gripper_01, name: gripper RC car}
 morphology: wheeled_ground
 body:
@@ -21,12 +21,12 @@ actuators:
       value: /cmd_vel
       evidence:
         class: declared
-        source: "hive:src/App.jsx:55"
+        source: "hive:src/fleet/presets.jsx:53"
         contains: 'name: "/cmd_vel"'
         note: topic list of the Hive app's Gripper RC Car preset
     cmd_type:
       value: geometry_msgs/msg/Twist
-      evidence: {class: declared, source: "hive:src/App.jsx:55", contains: 'type: "geometry_msgs/msg/Twist"'}
+      evidence: {class: declared, source: "hive:src/fleet/presets.jsx:53", contains: 'type: "geometry_msgs/msg/Twist"'}
     cmd_qos_depth:
       value: 10
       evidence:
@@ -56,21 +56,42 @@ actuators:
       value: /gripper_open
       evidence:
         class: declared
-        source: "hive:backend/server.py:32-33"
-        contains: "/gripper_open std_msgs/msg/Bool"
+        source: "hive:src/fleet/presets.jsx:54"
+        contains: 'name: "/gripper_open"'
         note: >-
-          hive src/App.jsx:56 lists /gripper_command (std_msgs/msg/String) in the Gripper RC Car preset, but
-          the backend publishes /gripper_open Bool; the plan (A0E) names /gripper_open
+          topic list of the Hive app's Gripper RC Car preset, the topic the backend's bool interface publishes
+          (backend/server.py:61, :866); ec1df83 src/App.jsx:56 listed /gripper_command (std_msgs/msg/String)
+          there instead. Hive picks the car's gripper interface at connect (backend/robot_link.py:95-102: the
+          /gripper/grab + /gripper/release services, else /gripper/position, else /gripper_open, each only when
+          the car serves or subscribes it); which one this car serves is unknown until Phase D0
     type:
       value: std_msgs/msg/Bool
-      evidence: {class: declared, source: "hive:backend/server.py:32-33", contains: "std_msgs/msg/Bool"}
+      evidence: {class: declared, source: "hive:src/fleet/presets.jsx:54", contains: 'type: "std_msgs/msg/Bool"'}
     open_value:
       value: true
       evidence:
         class: declared
-        source: "hive:backend/server.py:32-33"
-        contains: '"gripper_open": ''ros2 topic pub --once -w 1 /gripper_open std_msgs/msg/Bool "{data: true}"'
-        note: the backend's gripper_open command publishes data true, gripper_close publishes data false (:33)
+        source: "hive:backend/server.py:1206"
+        contains: 'topic, value = GRIPPER_TOPIC, action == "open"'
+        note: the backend's bool interface publishes data true for open and data false for close
+    position_topic:
+      value: /gripper/position
+      evidence:
+        class: declared
+        source: "hive:backend/server.py:90"
+        contains: 'GRIPPER_POSITION_TOPIC = "/gripper/position"'
+        note: >-
+          the Hive backend's position interface, used only when the car subscribes it
+          (backend/robot_link.py:95-102); the backend sends 0.0 for open and 1.0 for close (:1204) and takes a
+          value from 0 to 1 from its API (:606-610), but the units, range and the car's response are unknown;
+          no agent skill or primitive uses it (gripper_set publishes gripper.topic); Phase D0 observes whether
+          the car subscribes it
+    position_type:
+      value: std_msgs/msg/Float32
+      evidence:
+        class: declared
+        source: "hive:backend/server.py:867"
+        contains: "create_publisher(Float32, GRIPPER_POSITION_TOPIC"
     node: {value: null, evidence: {class: unknown}}
     qos_depth: {value: null, evidence: {class: unknown}}
     starts_open: {value: null, evidence: {class: unknown}}

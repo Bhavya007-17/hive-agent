@@ -5,7 +5,7 @@ schema: hive.body.v1
 sources:
   hive:
     url: https://github.com/eshaqam23/hive
-    commit: "ec1df838c47f4ae346affc40d6fc918bc648efb3"
+    commit: "b46e3252734c9b892b7fb4a040e640fbb18435e2"
 identity: {robot_id: camera_01, name: camera RC car}
 morphology: wheeled_ground
 body:
@@ -17,17 +17,19 @@ sensors:
   - id: camera
     kind: camera
     topic:
-      value: /camera/raw
+      value: /camera/camera/color/image_raw
       evidence:
         class: declared
-        source: "hive:src/App.jsx:30"
-        contains: 'name: "/camera/raw"'
+        source: "hive:src/fleet/presets.jsx:28"
+        contains: 'name: "/camera/camera/color/image_raw"'
         note: >-
-          topic list of the Hive app's Camera RC Car preset; fleet.laptop.yaml camera_topic is the topic the
-          emulator publishes; Phase D0 replaces both with the topic observed on the car
+          topic list of the Hive app's Camera RC Car preset, whose camera is a "Realsense camera"
+          (src/fleet/presets.jsx:24); Hive bcf5eee changed it from /camera/raw, which ec1df83 src/App.jsx:30
+          still listed; fleet.laptop.yaml camera_topic is the topic the emulator publishes; Phase D0 replaces
+          both with the topic observed on the car
     type:
       value: sensor_msgs/msg/Image
-      evidence: {class: declared, source: "hive:src/App.jsx:30", contains: 'type: "sensor_msgs/msg/Image"'}
+      evidence: {class: declared, source: "hive:src/fleet/presets.jsx:28", contains: 'type: "sensor_msgs/msg/Image"'}
     node: {value: null, evidence: {class: unknown}}
     frame_id: {value: null, evidence: {class: unknown}}
     qos_depth: {value: null, evidence: {class: unknown}}
@@ -47,12 +49,12 @@ actuators:
       value: /cmd_vel
       evidence:
         class: declared
-        source: "hive:src/App.jsx:29"
+        source: "hive:src/fleet/presets.jsx:27"
         contains: 'name: "/cmd_vel"'
         note: topic list of the Hive app's Camera RC Car preset
     cmd_type:
       value: geometry_msgs/msg/Twist
-      evidence: {class: declared, source: "hive:src/App.jsx:29", contains: 'type: "geometry_msgs/msg/Twist"'}
+      evidence: {class: declared, source: "hive:src/fleet/presets.jsx:27", contains: 'type: "geometry_msgs/msg/Twist"'}
     cmd_qos_depth:
       value: 10
       evidence:

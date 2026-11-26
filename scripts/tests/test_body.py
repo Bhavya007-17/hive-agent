@@ -736,7 +736,7 @@ def test_validators_accept_the_builders():
 
 
 def test_registry_matches_common_contract_2():
-    assert len(body.FACT_TYPES) == 69  # 19 drive/body + 21 lidar + 14 camera + 10 gripper + 3 deadband + 2
+    assert len(body.FACT_TYPES) == 71  # 19 drive/body + 21 lidar + 14 camera + 12 gripper + 3 deadband + 2
     assert {body.fact_group(k) for k in body.FACT_TYPES} == {"drive", "lidar", "camera", "gripper", "deadband",
                                                              "frames", "places"}
     assert body.group_keys("drive")[-4:] == ("body.length_m", "body.width_m", "body.height_m", "body.color_rgb")
@@ -1184,7 +1184,7 @@ SPEC_BODY = {
     },
     "camera_01": {
         **{k: ("declared", v) for k, v in {
-            **TWIST, "camera.topic": "/camera/raw", "camera.type": "sensor_msgs/msg/Image"}.items()},
+            **TWIST, "camera.topic": "/camera/camera/color/image_raw", "camera.type": "sensor_msgs/msg/Image"}.items()},
         **{k: ("inferred", v) for k, v in SAME_BRIDGE_INFERRED.items()},
         **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + DEADBAND + NEW_GROUPS_UNKNOWN + (
             "camera.node", "camera.frame_id", "camera.qos_depth", "camera.width", "camera.height", "camera.encoding",
@@ -1195,7 +1195,8 @@ SPEC_BODY = {
     "gripper_01": {
         **{k: ("declared", v) for k, v in {
             **TWIST, "gripper.topic": "/gripper_open", "gripper.type": "std_msgs/msg/Bool",
-            "gripper.open_value": True}.items()},
+            "gripper.open_value": True, "gripper.position_topic": "/gripper/position",
+            "gripper.position_type": "std_msgs/msg/Float32"}.items()},
         **{k: ("inferred", v) for k, v in SAME_BRIDGE_INFERRED.items()},
         **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + DEADBAND + NEW_GROUPS_UNKNOWN + (
             "gripper.node", "gripper.qos_depth", "gripper.starts_open", "gripper.actuation_s", "gripper.jaw_x_min_m",
@@ -1318,7 +1319,8 @@ def test_real_body_sources_are_the_specified_checkouts(robot_id):
     sources = body.load_body(REAL_ROBOTS, robot_id)["sources"]
     assert set(sources) == SPEC_SOURCES[robot_id]
     expected = {"lid-bot-ws": "87ba556ebeef13a058d1f2f0b5998de6a105ece0",
-                "sllidar_ros2": "34300099fadfc772965962dec837bf436706188f", "hive": "ec1df83"}
+                "sllidar_ros2": "34300099fadfc772965962dec837bf436706188f",
+                "hive": "b46e3252734c9b892b7fb4a040e640fbb18435e2"}  # A9: Hive feature/agent-integration
     assert all(sources[name]["commit"].startswith(expected[name]) for name in sources)
 
 
@@ -1328,8 +1330,16 @@ def test_real_notes_record_the_open_conflicts():
         lidar["sources"]["sllidar_ros2"]["note"])
     assert "CONFLICT" in body.file_facts(lidar)["lidar.range_min_m"]["evidence"]["note"]
     assert "start_rc.launch.py:38" in json.dumps(lidar)
-    gripper = body.load_body(REAL_ROBOTS, "gripper_01")
-    assert "/gripper_command" in body.file_facts(gripper)["gripper.topic"]["evidence"]["note"]
+    gripper = body.file_facts(body.load_body(REAL_ROBOTS, "gripper_01"))
+    # A9: at Hive b46e325 the preset and the backend agree on /gripper_open; the note keeps ec1df83's /gripper_command
+    assert "/gripper_command" in gripper["gripper.topic"]["evidence"]["note"]
+    assert "robot_link.py:95-102" in gripper["gripper.topic"]["evidence"]["note"]
+    position = gripper["gripper.position_topic"]["evidence"]["note"]
+    assert "units, range and the car's response are unknown" in position and "Phase D0" in position
+    assert "no agent skill or primitive uses it" in position
+    camera = body.file_facts(body.load_body(REAL_ROBOTS, "camera_01"))["camera.topic"]["evidence"]
+    assert camera["source"] == "hive:src/fleet/presets.jsx:28"
+    assert "ec1df83" in camera["note"] and "/camera/raw" in camera["note"] and "Phase D0" in camera["note"]
 
 
 def test_real_body_files_match_the_laptop_fleet_ids():

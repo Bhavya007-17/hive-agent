@@ -53,7 +53,8 @@ def expected(robot_id, port, features, bindings, camera="", nav=False):
 
 EXPECTED = {
     "camera_01": expected("camera_01", 9091, ["base", "camera"],
-                          {"camera.rgb": "/camera/raw", "cmd_vel": "/hive/cmd_vel_in"}, camera="/camera/raw"),
+                          {"camera.rgb": "/camera/camera/color/image_raw", "cmd_vel": "/hive/cmd_vel_in"},
+                          camera="/camera/camera/color/image_raw"),
     "lidar_01": expected("lidar_01", 9092, ["base", "lidar"], {"cmd_vel": "/hive/cmd_vel_in", "lidar": "/scan"},
                          nav=True),
     "gripper_01": expected("gripper_01", 9093, ["base", "gripper"], {"cmd_vel": "/hive/cmd_vel_in"}),

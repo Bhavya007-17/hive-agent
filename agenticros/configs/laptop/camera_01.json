@@ -1,12 +1,12 @@
 {
   "robot": {
-    "cameraTopic": "/camera/raw",
+    "cameraTopic": "/camera/camera/color/image_raw",
     "name": "camera_01",
     "namespace": ""
   },
   "robots": [
     {
-      "cameraTopic": "/camera/raw",
+      "cameraTopic": "/camera/camera/color/image_raw",
       "capabilities": [
         "gripper_set",
         "list_topics",
@@ -21,7 +21,7 @@
       "namespace": "",
       "profile": {
         "bindings": {
-          "camera.rgb": "/camera/raw",
+          "camera.rgb": "/camera/camera/color/image_raw",
           "cmd_vel": "/hive/cmd_vel_in"
         },
         "features": [

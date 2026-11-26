@@ -24,9 +24,9 @@ robots:
     domain_id: 91
     rosbridge_port: 9091
     emulated: true
-    # The camera stream the emulator publishes: the Hive preset (hive src/App.jsx:30). Set it to the
-    # real car's topic and type once Phase D0 has observed them.
-    camera_topic: /camera/raw
+    # The camera stream the emulator publishes: the Hive preset (hive src/fleet/presets.jsx:28 at the pinned
+    # commit). Set it to the real car's topic and type once Phase D0 has observed them.
+    camera_topic: /camera/camera/color/image_raw
     camera_type: sensor_msgs/msg/Image
     repos: []
   - id: lidar_01

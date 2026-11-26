@@ -352,6 +352,8 @@ class GripperActuator(_Model):
     topic: StrFact
     type: StrFact
     open_value: BoolFact
+    position_topic: StrFact  # A9: the Hive backend's second gripper interface; no skill or primitive uses it
+    position_type: StrFact
     node: StrFact
     qos_depth: IntFact
     starts_open: BoolFact

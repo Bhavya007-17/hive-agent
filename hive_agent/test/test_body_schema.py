@@ -15,6 +15,11 @@ from body_builders import (
 from hive_agent.body import schema
 
 
+def with_gripper():
+    """The builder body with a gripper beside its drive (valid: test_gripper_position_facts_load)."""
+    return with_top(body(), actuators=[drive(), gripper()])
+
+
 def problems_of(data, kind="body", robot_id=ROBOT):
     model, problems = schema.validate_file(data, kind, robot_id)
     assert (model is None) == bool(problems), "a model must come back exactly when there are no problems"
@@ -75,6 +80,11 @@ TOP_REJECTED = [
                  id="sensor_twice"),
     pytest.param(lambda: without_fact(body(), "camera.hfov_deg"), "fact 'camera.hfov_deg': missing",
                  id="sensor_fact_missing"),
+    # A9: a gripper names its position interface or says it is unknown; a missing key is not an unknown
+    pytest.param(lambda: without_fact(with_gripper(), "gripper.position_topic"),
+                 "fact 'gripper.position_topic': missing", id="gripper_position_topic_missing"),
+    pytest.param(lambda: without_fact(with_gripper(), "gripper.position_type"),
+                 "fact 'gripper.position_type': missing", id="gripper_position_type_missing"),
     pytest.param(lambda: with_fact(body(), "camera.zoom", unknown()), "fact 'camera.zoom': not a registered fact key",
                  id="sensor_fact_unregistered"),
     pytest.param(lambda: with_top(body(), sensors=["camera"]), "sensors[0] must be a mapping", id="sensor_string"),
@@ -445,6 +455,19 @@ def test_other_valid_bodies(make):
     assert problems_of(make()) == []
 
 
+def test_gripper_position_facts_load():
+    """A9: declared like any interface fact, required by nothing (no skill or primitive binding names them)."""
+    data = with_top(body(), actuators=[drive(), gripper(
+        position_topic=declared("/gripper/position", contains="GRIPPER_POSITION_TOPIC"),
+        position_type=declared("std_msgs/msg/Float32", contains="Float32"))])
+    assert problems_of(with_gripper()) == [] and problems_of(data) == []
+    model, _ = schema.validate_file(data, "body", ROBOT)
+    facts = schema.flatten(model)
+    assert facts["gripper.position_topic"].value == "/gripper/position"
+    assert facts["gripper.position_type"].value == "std_msgs/msg/Float32"
+    assert not {"gripper.position_topic", "gripper.position_type"} & set(schema.required_facts(model))
+
+
 def test_an_integer_cap_reads_as_a_float():
     model, _ = schema.validate_file(with_in(body(), "safety", w_max_radps=2), "body", ROBOT)
     assert model.safety.w_max_radps == 2.0 and isinstance(model.safety.w_max_radps, float)
@@ -452,11 +475,13 @@ def test_an_integer_cap_reads_as_a_float():
 
 def test_fact_keys_are_the_registry_in_its_order():
     assert schema.fact_keys() == ALL_KEYS
-    assert len(ALL_KEYS) == 69 and len(set(ALL_KEYS)) == 69
+    assert len(ALL_KEYS) == 71 and len(set(ALL_KEYS)) == 71
     assert tuple(schema.FACT_TYPES) == ALL_KEYS
     assert schema.FACT_TYPES["body.color_rgb"] == "rgb" and schema.FACT_TYPES["lidar.services"] == "list[str]"
     assert schema.FACT_TYPES["frames.base"] == "str" and schema.FACT_TYPES["places.parked_at"] == "str"
     assert schema.FACT_TYPES["drive.pwm_max"] == "int" and schema.FACT_TYPES["gripper.open_value"] == "bool"
+    # A9: the Hive backend's /gripper/position interface (std_msgs/msg/Float32), declared beside /gripper_open
+    assert schema.FACT_TYPES["gripper.position_topic"] == schema.FACT_TYPES["gripper.position_type"] == "str"
     assert set(schema.FACT_TYPES.values()) == {"int", "float", "str", "bool", "list[str]", "rgb"}
 
 
