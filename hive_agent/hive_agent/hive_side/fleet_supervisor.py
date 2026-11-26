@@ -7,7 +7,8 @@ It replaces the control surface of hive fake_fleet.py for real (or emulated) car
                report block (core/report.py: kind hive_agent, the profile's evidence class, the agent commit), each
                instance status carries its capabilities. An instance that does not answer is reported with
                available false, health "unreachable: ..." and capabilities that offer nothing
-    reset      {run_id, faults}: faults must be empty (else ok=false, simulation-only). Every instance cancels,
+    reset      {run_id, faults, world, seed}: faults empty, world "fixed" or absent, seed null or absent, no other
+               arg (else ok=false, simulation-only, before any instance is asked). Every instance cancels,
                stops, adopts run_id and forgets attempts and rejections; physical beliefs stay. -> {run_id, settled}
     rejection  {attempt_id} -> {code, message} of the instance that rejected it, {} when none did
     inject_fault, truth -> ok=false, simulation-only (emulator faults go through the emulator's own channel)
@@ -23,6 +24,7 @@ from hive_agent.core import report
 SIM_ONLY = ("simulation-only: {command} exists only in the fake fleet; emulator faults go through the "
             "emulator's own channel (test scripts only), never through fleet_control")
 CALL_TIMEOUT_S = {"status": 1.0, "rejection": 1.0, "reset": 15.0}
+RESET_ARGS = frozenset({"run_id", "faults", "world", "seed"})  # the synapse gateway's reset payload
 POLL_PERIOD_S = 2.0
 SPIN_JOIN_TIMEOUT_S = 5.0
 
@@ -68,10 +70,22 @@ class Aggregator:
 
     @staticmethod
     def check_reset(args):
+        """The run_id of a reset an agent fleet can do, else ControlError. Its cars are in one physical (or
+        emulated) arena: world fixed or absent, seed null or absent, no faults, no other arg (scenario, ...)."""
         faults = args.get("faults") or []
         if faults:
             raise ControlError(f"simulation-only: faults {faults} exist only in the fake fleet; inject emulator "
                                "faults through the emulator's own control channel")
+        extra = sorted(set(args) - RESET_ARGS)
+        if extra:
+            raise ControlError(f"simulation-only: reset arg {extra[0]} exists only in the fake fleet; an agent fleet "
+                               f"takes {', '.join(sorted(RESET_ARGS))} (world fixed, seed null)")
+        if "world" in args and args["world"] != "fixed":
+            raise ControlError(f"simulation-only: world {args['world']!r} exists only in the fake fleet; an agent "
+                               "fleet runs the fixed world, the arena its cars are in")
+        if args.get("seed") is not None:
+            raise ControlError(f"simulation-only: seed {args['seed']!r} exists only in the fake fleet; an agent "
+                               "fleet's world is not generated")
         run_id = args.get("run_id")
         if not isinstance(run_id, str) or not run_id:
             raise ControlError("reset needs a non-empty run_id")

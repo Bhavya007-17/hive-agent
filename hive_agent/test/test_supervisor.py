@@ -44,6 +44,26 @@ def test_reset_refuses_faults_and_needs_a_run_id():
     assert Aggregator.check_reset({"run_id": "r", "faults": []}) == "r"
 
 
+@pytest.mark.parametrize("args, words", [
+    ({"world": "random"}, "world 'random'"),
+    ({"world": None}, "world None"),
+    ({"world": "fixed", "seed": 7}, "seed 7"),
+    ({"seed": 0}, "seed 0"),
+    ({"scenario": "known"}, "reset arg scenario"),
+    ({"world": "fixed", "seed": None, "speed": 2}, "reset arg speed"),
+])
+def test_reset_refuses_world_seed_and_unknown_args_as_simulation_only(args, words):
+    """A9: an agent fleet runs the one physical arena: world fixed (or none), seed null, nothing else."""
+    with pytest.raises(ControlError, match="^simulation-only") as err:
+        Aggregator.check_reset({"run_id": "r", "faults": [], **args})
+    assert words in str(err.value)
+
+
+@pytest.mark.parametrize("args", [{}, {"world": "fixed"}, {"world": "fixed", "seed": None}, {"seed": None}])
+def test_reset_accepts_the_fixed_world_or_none(args):
+    assert Aggregator.check_reset({"run_id": "r", "faults": [], **args}) == "r"
+
+
 def test_reset_is_settled_only_when_every_instance_settled():
     agg = Aggregator([A, B])
     assert agg.reset("r", {A: {"settled": True}, B: {"settled": True}}) == {"run_id": "r", "settled": True}
@@ -135,7 +155,12 @@ def test_node_refusals_and_reset(fleet):
         assert not ok and res["error"].startswith("simulation-only")
     ok, res = call("selfdestruct")
     assert not ok and "unknown command" in res["error"]
-    assert call("reset", run_id="run-y", faults=[]) == (True, {"run_id": "run-y", "settled": True})
+    for bad in ({"world": "random"}, {"seed": 3}, {"scenario": "known"}):  # A9: never reaches an instance
+        ok, res = call("reset", run_id="run-z", faults=[], **bad)
+        assert not ok and res["error"].startswith("simulation-only")
+    assert all(inst.state.run_id != "run-z" for inst in insts.values())
+    assert call("reset", run_id="run-y", faults=[], world="fixed", seed=None) == (True, {"run_id": "run-y",
+                                                                                          "settled": True})
     assert call("status")[1]["run_id"] == "run-y"
     assert all(inst.state.run_id == "run-y" for inst in insts.values())
 
