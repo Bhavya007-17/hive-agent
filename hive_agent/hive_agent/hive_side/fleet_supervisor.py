@@ -1,10 +1,12 @@
 """The fleet supervisor: /hive/fleet_control (hive_interfaces/srv/FleetControl) over the instance agents.
 
-    ros2 run hive_agent fleet_supervisor --robot <id> [--robot <id>]...
+    ros2 run hive_agent fleet_supervisor --profile laptop|desktop --agent-commit <sha> --robot <id> [--robot <id>]...
 
 It replaces the control surface of hive fake_fleet.py for real (or emulated) cars, with the same shapes:
-    status     {run_id, active: {robot: attempt}, robots: {robot: instance status}}; an instance that does not
-               answer is reported with available false and health "unreachable: ..."
+    status     {run_id, active: {robot: attempt}, robots: {robot: instance status}, fleet}; fleet is the A9 fleet
+               report block (core/report.py: kind hive_agent, the profile's evidence class, the agent commit), each
+               instance status carries its capabilities. An instance that does not answer is reported with
+               available false, health "unreachable: ..." and capabilities that offer nothing
     reset      {run_id, faults}: faults must be empty (else ok=false, simulation-only). Every instance cancels,
                stops, adopts run_id and forgets attempts and rejections; physical beliefs stay. -> {run_id, settled}
     rejection  {attempt_id} -> {code, message} of the instance that rejected it, {} when none did
@@ -15,6 +17,8 @@ import json
 import sys
 import threading
 import time
+
+from hive_agent.core import report
 
 SIM_ONLY = ("simulation-only: {command} exists only in the fake fleet; emulator faults go through the "
             "emulator's own channel (test scripts only), never through fleet_control")
@@ -28,22 +32,25 @@ class ControlError(Exception):
 
 
 def unreachable_status(robot_id, last, reason):
-    """The status of an instance that did not answer: its last physical beliefs, never available."""
+    """The status of an instance that did not answer: its last physical beliefs, never available, offering nothing."""
     base = dict(last or {"robot_id": robot_id, "location_id": None, "carried_object": None})
     base.update({"robot_id": robot_id, "health": f"unreachable: {reason}", "available": False,
-                 "current_attempt_id": None, "battery_measured": False})
+                 "current_attempt_id": None, "battery_measured": False,
+                 "capabilities": report.unreachable(base.get("capabilities"), reason)})
     base.pop("battery_pct", None)
     return base
 
 
 class Aggregator:
-    """The pure part: what fleet_control answers, given the instances' replies (dict, or an Exception)."""
+    """The pure part: what fleet_control answers, given the instances' replies (dict, or an Exception).
+    fleet: the fleet report block every status carries (None: none, the fake-fleet shape)."""
 
-    def __init__(self, robot_ids):
+    def __init__(self, robot_ids, fleet=None):
         if not robot_ids or len(set(robot_ids)) != len(robot_ids):
             raise ValueError("robot ids must be given, each once")
         self.robot_ids = tuple(robot_ids)
         self.run_id = ""
+        self._fleet = None if fleet is None else dict(fleet)
         self._last = {}
 
     def status(self, replies):
@@ -56,7 +63,8 @@ class Aggregator:
             else:
                 robots[rid] = unreachable_status(rid, self._last.get(rid), _reason(reply))
         active = {rid: r["current_attempt_id"] for rid, r in robots.items() if r.get("current_attempt_id")}
-        return {"run_id": self.run_id, "active": active, "robots": robots}
+        out = {"run_id": self.run_id, "active": active, "robots": robots}
+        return out if self._fleet is None else {**out, "fleet": dict(self._fleet)}
 
     @staticmethod
     def check_reset(args):
@@ -92,8 +100,8 @@ def _reason(reply):
 class Supervisor:
     """The rclpy node: /hive/fleet_control, one control client per instance, a background status poll."""
 
-    def __init__(self, robot_ids, *, context=None, logger=None):
-        self.agg = Aggregator(robot_ids)
+    def __init__(self, robot_ids, *, fleet=None, context=None, logger=None):
+        self.agg = Aggregator(robot_ids, fleet=fleet)
         self._context = context
         self._log = logger
         self._stop = threading.Event()
@@ -216,7 +224,15 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(prog="fleet_supervisor", description="HIVE /hive/fleet_control over instances.")
     parser.add_argument("--robot", action="append", required=True, help="an instance's robot id (repeat)")
+    parser.add_argument("--profile", required=True, choices=sorted(report.EVIDENCE),
+                        help="the fleet profile: its evidence class goes in the fleet report")
+    parser.add_argument("--agent-commit", required=True, help="the agent repo commit the fleet runs")
     args = parser.parse_args(argv)
+    try:
+        fleet = report.fleet_block(args.profile, args.agent_commit)
+    except ValueError as exc:
+        print(f"fleet_supervisor: {exc}", file=sys.stderr)
+        return 2
     if not os.environ.get("ROS_DOMAIN_ID", "").isdigit():
         print("fleet_supervisor: ROS_DOMAIN_ID must be set to the Hive domain", file=sys.stderr)
         return 2
@@ -224,7 +240,7 @@ def main(argv=None):
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
     rclpy.init(args=None, signal_handler_options=SignalHandlerOptions.NO)
-    sup = Supervisor(args.robot)
+    sup = Supervisor(args.robot, fleet=fleet)
     try:
         sup.start()
         while not stop.wait(0.2) and sup.spinning():

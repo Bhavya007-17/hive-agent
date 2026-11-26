@@ -232,12 +232,9 @@ class Skill:
 
     def precheck(self, env, params, health):
         """(code, message) to reject at acceptance, else None. Cached health only, never MCP."""
-        for kind in self.requires:
-            sensor = env.sensor(kind)
-            if sensor is None:
-                return "not_ready", f"{self.name} needs a {kind} sensor with a known topic and type"
-            if sensor[3] is None:
-                return "not_ready", f"{self.name} needs {sensor[0]}.rate_hz (unknown): no freshness bound"
+        problem = self._sensor_setup_problem(env)
+        if problem is not None:
+            return problem
         try:
             view = env.view()
         except teach_model.ArenaDataError as exc:
@@ -245,11 +242,58 @@ class Skill:
         problem = self.taught_problem(env, view, params)
         if problem is not None:
             return problem
+        return self._stale_problem(env, health)
+
+    def _sensor_setup_problem(self, env):
+        for kind in self.requires:
+            sensor = env.sensor(kind)
+            if sensor is None:
+                return "not_ready", f"{self.name} needs a {kind} sensor with a known topic and type"
+            if sensor[3] is None:
+                return "not_ready", f"{self.name} needs {sensor[0]}.rate_hz (unknown): no freshness bound"
+        return None
+
+    def _stale_problem(self, env, health):
         for kind in self.requires:
             sid = env.sensor(kind)[0]
             if sid not in health.sensors_ok:
                 return SENSOR_STALE, f"{sid}: no fresh message in the cached health snapshot"
         return None
+
+    # ------------------------------------------------------------------ the A9 fleet report
+    report_list = None     # the fleet report list (core/report.py REPORT_LISTS) of the ids a goal of it names
+
+    def report(self, env, health):
+        """(the precheck every goal of this skill fails now whatever its params, else None; {report_list: the ids a
+        goal of it may name now}). The fleet report's view of precheck: same rules, same order, without the
+        param-bound ones. Cached health only, never MCP. Lists come from the arena alone: a stale sensor or lost
+        pose makes the skill not ready, it never hides what is taught (places need the pose's epoch)."""
+        try:
+            view, error = env.view(), None
+        except teach_model.ArenaDataError as exc:
+            view, error = None, exc
+        problem = self.ready_problem(env, view, error, health)
+        if self.report_list is None:
+            return problem, {}
+        return problem, {self.report_list: [] if view is None else sorted(self.listed(env, view, health))}
+
+    def ready_problem(self, env, view, error, health):
+        """precheck without its param-bound rules: (code, message) or None. error: the arena's, view None then."""
+        problem = self._sensor_setup_problem(env)
+        if problem is not None:
+            return problem
+        if error is not None:
+            return "not_ready", f"arena: {error}"
+        return self._stale_problem(env, health)
+
+    def listed(self, env, view, health):
+        """The ids of report_list a goal of this skill may name now (taught for this robot on this profile)."""
+        return ()
+
+    @staticmethod
+    def _taught_ids(env, section, problem_of):
+        """The ids of a teach section taught for this robot whose entry fits the body now (problem_of(id) None)."""
+        return [i for i, robots in section.items() if env.robot_id in robots and problem_of(i) is None]
 
     def plan(self, run, planner, rationale):
         raise NotImplementedError

@@ -32,12 +32,23 @@ def _id_problem(params, key):
 
 class _CameraSkill(Skill):
     requires = ("camera",)
+    report_list = "areas"
+
+    def listed(self, env, view, health):
+        if env.sensor("camera") is None:
+            return ()
+        return self._taught_ids(env, view.teach.areas, lambda area_id: self._area_problem(env, view, area_id))
 
     def taught_problem(self, env, view, params):
-        area = view.teach.area(params["area_id"], env.robot_id)
+        return self._area_problem(env, view, params["area_id"])
+
+    @staticmethod
+    def _area_problem(env, view, area_id):
+        """The area half of taught_problem (no other param): taught for this robot, on the body's camera."""
+        area = view.teach.area(area_id, env.robot_id)
         if area is None:
-            return AREA_NOT_TAUGHT, (f"area {params['area_id']} is not taught for {env.robot_id} on profile "
-                                     f"{env.profile}: hive-agent teach area {env.robot_id} {params['area_id']}")
+            return AREA_NOT_TAUGHT, (f"area {area_id} is not taught for {env.robot_id} on profile "
+                                     f"{env.profile}: hive-agent teach area {env.robot_id} {area_id}")
         sid, topic = env.sensor("camera")[:2]
         if (area.sensor, area.topic) != (sid, topic):
             return AREA_NOT_TAUGHT, f"area taught on {area.sensor} {area.topic}, the body's camera is {sid} {topic}"

@@ -19,6 +19,13 @@ _ID = re.compile(r"[a-z][a-z0-9_]*")
 class ScanRoute(Skill):
     name = "scan_route"
     requires = ("lidar",)
+    report_list = "routes"
+
+    def listed(self, env, view, health):
+        if env.sensor("lidar") is None:
+            return ()
+        return self._taught_ids(env, view.teach.routes,
+                                lambda route_id: self.taught_problem(env, view, {"route_id": route_id}))
 
     def params_problem(self, params):
         if set(params) != {"route_id"}:

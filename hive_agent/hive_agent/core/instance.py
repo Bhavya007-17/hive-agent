@@ -29,7 +29,7 @@ from pathlib import Path
 
 from hive_agent.act import agenticros as ar
 
-from . import acceptance, health as hl, outcome as oc
+from . import acceptance, health as hl, outcome as oc, report
 from .envelope import parse_envelope
 from .runstate import RunState
 from .skills import CONFORMANCE_SKILL, REGISTRY, Catalog, SkillContext, conformance_hold
@@ -104,11 +104,13 @@ class Instance:
         self.body = body
         self.profile = profile
         self.conformance = bool(conformance)
-        # name -> (params check, coroutine function[, precheck (params, health) -> (code, message) | None])
+        # name -> (params check, coroutine function[, precheck (params, health) -> (code, message) | None
+        #          [, report (health) -> (param-free precheck, {fleet report list: ids})]])
         self._skills = dict(REGISTRY if skills is None else skills)
         self.catalog = Catalog(body, conformance=self.conformance,
                                implemented={name: entry[0] for name, entry in self._skills.items()},
-                               prechecks={name: entry[2] for name, entry in self._skills.items() if len(entry) > 2})
+                               prechecks={name: entry[2] for name, entry in self._skills.items() if len(entry) > 2},
+                               reports={name: entry[3] for name, entry in self._skills.items() if len(entry) > 3})
         self._plan_pub = None
         self.state = RunState(location_id=body.parked_at)
         self._car_factory = car_factory
@@ -409,6 +411,15 @@ class Instance:
         return res
 
     # ------------------------------------------------------------------ services
+    def served_skills(self):
+        """The body's skills this core implements (the fleet report's skills): never conformance_hold."""
+        return sorted(name for name in self.body.skills if self.catalog.implemented(name))
+
+    def capabilities(self, view=None):
+        """The A9 fleet report block of this robot (core/report.py), judged on the cached health (view)."""
+        return report.capabilities(self.served_skills(), catalog=self.catalog,
+                                   health=self.health_view() if view is None else view)
+
     def status(self):
         view = self.health_view()
         beliefs = self.state.beliefs()
@@ -416,7 +427,8 @@ class Instance:
         detail = "ok" if view.ok else "not_ready: " + "; ".join(view.problems)
         return {"robot_id": self.robot_id, "location_id": beliefs["location_id"], "health": detail,
                 "available": healthy, "carried_object": beliefs["carried_object"],
-                "current_attempt_id": self.state.active, "battery_measured": False}
+                "current_attempt_id": self.state.active, "battery_measured": False,
+                "capabilities": self.capabilities(view)}
 
     def reset(self, run_id):
         if not isinstance(run_id, str) or not run_id:

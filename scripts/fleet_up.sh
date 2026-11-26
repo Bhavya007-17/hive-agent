@@ -156,8 +156,12 @@ setsid ros2 launch rosbridge_server rosbridge_websocket_launch.xml port:=9090 ad
 STARTED="$!:rosbridge"
 robot_args=()
 for rid in $FLEET_ROBOTS; do robot_args+=(--robot "$rid"); done
-say "starting the fleet supervisor"
-setsid "$LIB/fleet_supervisor" "${robot_args[@]}" >"$RUN_DIR/supervisor.log" 2>&1 &
+# the fleet report's agent_commit: HEAD, marked -dirty when a tracked file differs from it
+AGENT_COMMIT="$(git -C "$ROOT" rev-parse --short=7 HEAD 2>/dev/null)" || fail "no git HEAD in $ROOT for agent_commit"
+[ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ] || AGENT_COMMIT="$AGENT_COMMIT-dirty"
+say "starting the fleet supervisor (profile $FLEET_PROFILE, agent commit $AGENT_COMMIT)"
+setsid "$LIB/fleet_supervisor" --profile "$FLEET_PROFILE" --agent-commit "$AGENT_COMMIT" "${robot_args[@]}" \
+  >"$RUN_DIR/supervisor.log" 2>&1 &
 STARTED="$STARTED $!:supervisor"
 PIDS=""
 for rid in $FLEET_ROBOTS; do

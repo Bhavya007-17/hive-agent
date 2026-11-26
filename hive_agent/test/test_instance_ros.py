@@ -259,7 +259,8 @@ def test_status_shape_has_no_battery_pct(h):
     ok, st = h.call("status")
     assert ok
     assert set(st) == {"robot_id", "location_id", "health", "available", "carried_object", "current_attempt_id",
-                       "battery_measured"}
+                       "battery_measured", "capabilities"}
+    assert st["capabilities"]["schema"] == "hive.capabilities.v1"  # the A9 fleet report (test_fleet_report.py)
     assert (st["robot_id"], st["location_id"], st["health"], st["available"]) == (ROBOT, "dock", "ok", True)
     assert st["battery_measured"] is False and st["current_attempt_id"] is None
 

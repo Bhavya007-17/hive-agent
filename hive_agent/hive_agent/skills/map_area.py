@@ -118,14 +118,27 @@ def _body_setup(env):
 def setup_of(env, view, area_id):
     """The attempt's Setup, or StepFailure(not_ready) when the body or the profile cannot run it."""
     loc, pose, length, width, range_m = _body_setup(env)
-    policy = view.perception.map_area
-    if policy is None:
-        raise StepFailure("not_ready", f"arena.{env.profile}.yaml has no perception.map_area (areas, coverage "
-                                       f"target, candidate policy): map_area is not set up on this profile")
+    policy = _policy_of(env, view)
     box = policy.area(area_id)
     if box is None:
         raise StepFailure("not_ready", f"area {area_id} is not in perception.map_area.areas "
                                        f"({', '.join(sorted(policy.areas))})")
+    v_max, w_max = _speeds(env, policy)
+    area = gd.Area(float(box.x_min), float(box.y_min), float(box.x_max), float(box.y_max))
+    return Setup(area_id, area, policy, loc, pose, length, width, range_m, v_max, w_max)
+
+
+def _policy_of(env, view):
+    """perception.map_area of the profile, or StepFailure(not_ready) when the profile has none."""
+    policy = view.perception.map_area
+    if policy is None:
+        raise StepFailure("not_ready", f"arena.{env.profile}.yaml has no perception.map_area (areas, coverage "
+                                       f"target, candidate policy): map_area is not set up on this profile")
+    return policy
+
+
+def _speeds(env, policy):
+    """(v_max, w_max) of the body, or StepFailure(not_ready) when the policy's back-off cannot run on it."""
     v_max, w_max = float(env.body.safety["v_max_mps"]), float(env.body.safety["w_max_radps"])
     speed = policy.backoff_speed_mps
     if speed > v_max:
@@ -134,8 +147,18 @@ def setup_of(env, view, area_id):
         raise StepFailure("not_ready", f"the {BACKOFF_M:g} m back-off at {speed:g} m/s takes "
                                        f"{BACKOFF_M / speed:.2f} s, over the guard's timed maximum "
                                        f"{GUARD_TIMED_MAX_S:g} s")
-    area = gd.Area(float(box.x_min), float(box.y_min), float(box.x_max), float(box.y_max))
-    return Setup(area_id, area, policy, loc, pose, length, width, range_m, v_max, w_max)
+    return v_max, w_max
+
+
+def _located(health):
+    """(LOCALIZATION_INVALID, message) unless the cached localization is ok (any epoch: map_area makes the map)."""
+    state = health.localization
+    if state is None:
+        return LOCALIZATION_INVALID, f"no localization: {health.localization_error or 'no localization state'}"
+    if not state.ok:
+        return LOCALIZATION_INVALID, (f"localization is not ok (epoch {state.epoch}, pose age {state.age_s}): is "
+                                      f"the nav stack up with SLAM running?")
+    return None
 
 
 class MapArea(Skill):
@@ -161,13 +184,28 @@ class MapArea(Skill):
             return "not_ready", f"arena: {exc}"
         except StepFailure as failure:
             return failure.code, failure.message
-        state = health.localization
-        if state is None:
-            return LOCALIZATION_INVALID, f"no localization: {health.localization_error or 'no localization state'}"
-        if not state.ok:
-            return LOCALIZATION_INVALID, (f"localization is not ok (epoch {state.epoch}, pose age {state.age_s}): is "
-                                          f"the nav stack up with SLAM running?")
-        return None
+        return _located(health)
+
+    # the A9 fleet report: precheck without the area; map_areas are perception.map_area.areas when the body can run
+    report_list = "map_areas"
+
+    def ready_problem(self, env, view, error, health):
+        try:
+            _body_setup(env)
+            if error is not None:
+                return "not_ready", f"arena: {error}"
+            _speeds(env, _policy_of(env, view))
+        except StepFailure as failure:
+            return failure.code, failure.message
+        return _located(health)
+
+    def listed(self, env, view, health):
+        try:
+            _body_setup(env)
+            _speeds(env, _policy_of(env, view))
+        except StepFailure:
+            return ()
+        return list(view.perception.map_area.areas)
 
 
 async def run_map_area(skill, env, ctx, params):

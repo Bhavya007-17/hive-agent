@@ -103,14 +103,45 @@ class NavigateTo(Skill):
             view = env.view()
         except teach_model.ArenaDataError as exc:
             return "not_ready", f"arena: {exc}"
-        if view.perception.navigate_to is None:
-            return "not_ready", (f"arena.{env.profile}.yaml has no perception.navigate_to (arrival tolerance, nav "
-                                 f"timeouts): navigate_to is not set up on this profile")
+        problem = self._profile_problem(env, view)
+        if problem is not None:
+            return problem
         problem = self.taught_problem(env, view, params)
         if problem is not None:
             return problem
         place = view.teach.place(params["location_id"], env.robot_id)
         return _localization_problem(health.localization, place.epoch, health.localization_error)
+
+    @staticmethod
+    def _profile_problem(env, view):
+        if view.perception.navigate_to is None:
+            return "not_ready", (f"arena.{env.profile}.yaml has no perception.navigate_to (arrival tolerance, nav "
+                                 f"timeouts): navigate_to is not set up on this profile")
+        return None
+
+    # the A9 fleet report: precheck without the place; places are the taught ones of the pose's current epoch
+    report_list = "places"
+
+    def ready_problem(self, env, view, error, health):
+        problem = self._body_problem(env)
+        if problem is not None:
+            return problem
+        if error is not None:
+            return "not_ready", f"arena: {error}"
+        problem = self._profile_problem(env, view)
+        if problem is not None:
+            return problem
+        state = health.localization  # any ok epoch: a place of another epoch is not listed, it is not "not ready"
+        return _localization_problem(state, getattr(state, "epoch", None), health.localization_error)
+
+    def listed(self, env, view, health):
+        state = health.localization
+        if self._body_problem(env) is not None or self._profile_problem(env, view) is not None \
+                or state is None or not state.ok:
+            return ()
+        taught = self._taught_ids(env, view.teach.places, lambda place_id: self.taught_problem(
+            env, view, {"location_id": place_id, "route_id": None}))
+        return [p for p in taught if view.teach.place(p, env.robot_id).epoch == state.epoch]
 
     def _place(self, run):
         """The taught place and navigate_to's thresholds of this run's arena view; StepFailure when either is gone."""

@@ -95,3 +95,24 @@ def _skill_rejection(env, catalog, health):
     if health.problems:
         return Rejection("not_ready", "health: " + "; ".join(health.problems))
     return None
+
+
+def readiness(skill, *, catalog, health, precheck=None):
+    """The Rejection every goal of skill gets now whatever its params, else None (the A9 fleet report's ready).
+
+    _skill_rejection's rules in its order, without bad_params; precheck is the skill's param-free precheck result
+    ((code, message) or None, from Catalog.report). Keep the two in step."""
+    if not catalog.has(skill):
+        return Rejection("unsupported_skill", f"{skill} is not a skill of this body")
+    if not catalog.implemented(skill):
+        return Rejection("unsupported_skill", f"{skill} is declared by the body but not implemented in this core yet")
+    if health.guard_mode == "override":
+        return Rejection("manual_override", "the cmd guard reports a manual override (another /cmd_vel publisher)")
+    unknown = catalog.unknown_evidence(skill)
+    if unknown:
+        return Rejection("not_ready", f"{skill} needs evidence that is unknown: {', '.join(unknown)}")
+    if precheck is not None:
+        return Rejection(*precheck)
+    if health.problems:
+        return Rejection("not_ready", "health: " + "; ".join(health.problems))
+    return None

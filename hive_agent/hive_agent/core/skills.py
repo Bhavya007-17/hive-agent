@@ -62,11 +62,23 @@ class SkillContext:
 class Catalog:
     """The skills of one instance: the body's declared skills, plus conformance_hold when enabled."""
 
-    def __init__(self, body, *, conformance, implemented=None, prechecks=None):
+    def __init__(self, body, *, conformance, implemented=None, prechecks=None, reports=None):
         self._body = body
         self._conformance = bool(conformance)
         self._implemented = IMPLEMENTED if implemented is None else MappingProxyType(dict(implemented))
         self._prechecks = MappingProxyType(dict(prechecks or {}))
+        self._reports = MappingProxyType(dict(reports or {}))
+
+    def report(self, skill, health):
+        """(param-free precheck (code, message) or None, {report list: ids}) for the A9 fleet report. Cached health
+        only, never MCP; a report that cannot judge is not ready."""
+        check = None if self._is_conformance(skill) else self._reports.get(skill)
+        if check is None:
+            return None, {}
+        try:
+            return check(health)
+        except Exception as exc:  # noqa: BLE001 - a report that cannot judge is not a pass
+            return ("not_ready", f"{skill} readiness failed: {type(exc).__name__}: {str(exc)[:120]}"), {}
 
     def precheck(self, skill, params, health):
         """(code, message) of the skill's own precheck (taught? sensor fresh?), else None. Cached health only."""
