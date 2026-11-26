@@ -155,7 +155,7 @@ ok=1
 if up; then
   map_area mapped
   mutate "$OUT/mapped.json" "$OUT/mapped_bad_coverage.json" \
-    'r = doc["result"]; r["coverage"] = 0.99; r["observation"]["attrs"]["coverage"] = 0.99'
+    'doc["result"]["coverage"] = 0.99; doc["observations"][0]["attrs"]["coverage"] = 0.99'
   expect_fail "a result claiming coverage 0.99" "$PY" "$HERE/a7_checks.py" mapped "$OUT/mapped_bad_coverage.json" \
     "$LOG" --truth "$OUT/mapped_truth.json" || ok=0
   mutate_log "$LOG" "$OUT/mapped_bad_nopath.jsonl" '

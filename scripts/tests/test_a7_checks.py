@@ -4,7 +4,8 @@ before it passes the real one.
 fixtures/a7/mapped is the live map_area on EMULATED lidar_01 of 2026-11-24 (run skill-goal-1795498413644, choices by
 the LLM, coverage 0.9742); fixtures/a7/canceled is the live cancel 15 s in (run skill-goal-1795498628179, partial
 map 0.626). Their maps sit under runs/ as the outcome's map_ref paths name them; arena.laptop.yaml is the arena of
-those runs. The cancel's watch is made by hand here (that live run had no a6_probe watch).
+those runs. The cancel's watch is made by hand here (that live run had no a6_probe watch). The mapped outcome is A7's
+shape (area_mapped in result_json); load() gives it A9's (area_mapped in observations_json), and A7's own is refused.
 """
 import copy
 import json
@@ -21,9 +22,11 @@ ARENA = FIX / "arena.laptop.yaml"
 MAPS = Path(__file__).resolve().parents[2] / "hive_agent" / "test" / "data" / "a7_maps"
 
 
-def load(name):
+def load(name, a7_shape=False):
     folder = FIX / name
     outcome = json.loads((folder / "outcome.json").read_text())
+    if name == "mapped" and not a7_shape:  # A9: area_mapped moves from result_json to observations_json
+        outcome["observations"] = [outcome["result"].pop("observation")]
     events = [json.loads(line) for line in (folder / "attempt.jsonl").read_text().splitlines() if line.strip()]
     truth = json.loads((folder / "truth.json").read_text())
     return outcome, events, truth
@@ -111,7 +114,7 @@ def test_a_coverage_the_saved_map_does_not_have_is_refused():
     outcome, events, truth = load("mapped")
     bad = copy.deepcopy(outcome)
     bad["result"]["coverage"] = 0.99
-    bad["result"]["observation"]["attrs"]["coverage"] = 0.99
+    bad["observations"][0]["attrs"]["coverage"] = 0.99
     assert any("the saved map's own" in p for p in refused(mapped(bad, events, truth)))
 
 
@@ -147,14 +150,26 @@ def test_result_keys_must_be_exact():
     assert any("result keys" in p for p in refused(mapped(missing, events, truth)))
 
 
+def test_a7s_own_output_with_area_mapped_in_result_json_is_refused():
+    """The A9 flip: the live A7 outcome (passed by A7's rule) carries area_mapped in result_json and none in
+    observations_json, which the A8 Executive would read second; refused on both counts."""
+    outcome, events, truth = load("mapped", a7_shape=True)
+    found = refused(mapped(outcome, events, truth))
+    assert any("result keys" in p for p in found)
+    assert any("area_mapped is in result_json" in p for p in found)
+    assert any("observations_json has []" in p for p in found)
+
+
 def test_a_wrong_observation_is_refused():
     outcome, events, truth = load("mapped")
     bad = copy.deepcopy(outcome)
-    bad["result"]["observation"]["entity_id"] = "area:arena"
-    assert any("observation" in p for p in refused(mapped(bad, events, truth)))
-    sent = copy.deepcopy(outcome)
-    sent["observations"] = [outcome["result"]["observation"]]
-    assert any("result_json only" in p for p in refused(mapped(sent, events, truth)))
+    bad["observations"][0]["entity_id"] = "area:arena"
+    assert any("observations_json has" in p for p in refused(mapped(bad, events, truth)))
+    twice = copy.deepcopy(outcome)
+    twice["observations"] = outcome["observations"] * 2
+    assert any("observations_json has" in p for p in refused(mapped(twice, events, truth)))
+    none = {**copy.deepcopy(outcome), "observations": []}
+    assert any("observations_json has []" in p for p in refused(mapped(none, events, truth)))
 
 
 def test_a_go_plan_without_its_path_check_is_refused():

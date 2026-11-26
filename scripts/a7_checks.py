@@ -10,11 +10,12 @@ PASS or FAIL with the reasons; the self-check shows every judge refusing a delib
         candidate past the skill's filter, which the re-check must refuse
     a7_checks.py mapped OUTCOME LOG --truth TRUTH
         skill_goal.py's map_area outcome, the attempt log and emulator truth after the run: succeeded with exactly
-        the A7 result keys; the saved map file is the one named (sha256) and its own coverage (recomputed here) is
-        the reported one and at least the arena's coverage_target; the area_mapped observation stays in
-        result_json; every goal is a drive plan whose nav_goal comes right after a path_check of the same pose and
-        whose choose step names a recorded choice among the offered, path-checked candidates with a rationale (or
-        a recorded back_off choice); every failed goal got a recovery choice; at least one choice by the LLM; the
+        the result keys; the saved map file is the one named (sha256) and its own coverage (recomputed here) is
+        the reported one and at least the arena's coverage_target; the area_mapped observation is the one entry of
+        its kind in observations_json and absent from result_json (A9: where the A8 Executive reads it); every
+        goal is a drive plan whose nav_goal comes right after a path_check of the same pose and whose choose step
+        names a recorded choice among the offered, path-checked candidates with a rationale (or a recorded back_off
+        choice); every failed goal got a recovery choice; at least one choice by the LLM; the
         map's free and occupied cells agree with the true arena (walls, obstacles, blocks; other cars kept out)
     a7_checks.py fallback OUTCOME LOG --truth TRUTH
         as mapped, for a run with the LLM key removed: no LLM answer, every choice by the fallback (the best
@@ -50,7 +51,7 @@ from hive_agent.skills.mapping import grid as gd  # noqa: E402
 
 ARENA = ROOT / "arena" / "arena.laptop.yaml"
 UNKNOWN, FREE, OCCUPIED = -1, 0, 100
-RESULT_KEYS = {"area_id", "coverage", "map_ref", "unknown_regions", "goals_sent", "failed_candidates", "observation"}
+RESULT_KEYS = {"area_id", "coverage", "map_ref", "unknown_regions", "goals_sent", "failed_candidates"}
 CANCEL_KEYS = {"effect_committed", "map_ref", "coverage"}
 FINAL_MAP, PARTIAL_MAP = "map_final", "map_partial"
 COVERAGE_ABS = 1e-3  # the result rounds coverage to 4 places
@@ -508,11 +509,12 @@ def mapped_problems(outcome, events, arena, truth, root=ROOT, chooser="llm"):
                         f"coverage")
     expected = {"kind": "area_mapped", "entity_id": f"map:{area_id}", "area_id": area_id,
                 "attrs": {"coverage": result.get("coverage"), "map_ref": result.get("map_ref")}}
-    if result.get("observation") != expected:
-        problems.append(f"observation {result.get('observation')!r}, expected {expected!r}")
-    if any(isinstance(o, dict) and o.get("kind") == "area_mapped" for o in outcome.get("observations") or []):
-        problems.append("an area_mapped observation is in the outcome's observations: the Executive learns that kind "
-                        "in A8, so it stays in result_json only")
+    if "observation" in result:
+        problems.append("area_mapped is in result_json: A9 reports it in observations_json, which the Executive reads "
+                        "first, and never in result_json")
+    sent = [o for o in outcome.get("observations") or [] if isinstance(o, dict) and o.get("kind") == "area_mapped"]
+    if sent != [expected]:
+        problems.append(f"observations_json has {sent!r} of kind area_mapped, expected exactly [{expected!r}]")
     problems += _regions_problems(result.get("unknown_regions"), area)
     found, facts = log_problems(events, chooser)
     problems += found
