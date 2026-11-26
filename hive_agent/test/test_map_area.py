@@ -3,7 +3,8 @@ robot_pose, path_check / nav_goal missions, and save_map missions that write the
 laptop lidar_01 body and a temp arena (the real perception section). Refusals first: params, prechecks, a lost or
 changed localization, a map that is not saved, a candidate whose path_check fails, an LLM id we did not offer, a
 failed goal and its recovery (budget 2), coverage that stays below the target, the time budget; then the mapped
-area with its result and observation, and the cancel finalizer's partial map."""
+area with its result and its area_mapped observation (observations_json, A9), and the cancel
+finalizer's partial map."""
 import asyncio
 import dataclasses
 import json
@@ -482,15 +483,17 @@ def test_map_area_maps_the_arena_and_verifies_the_coverage_from_the_saved_map(ro
     r = run(env, car)
     assert r.out.status == "succeeded" and r.out.error is None, r.out
     res = r.out.result
-    assert set(res) == {"area_id", "coverage", "map_ref", "unknown_regions", "goals_sent", "failed_candidates",
-                        "observation"}
+    assert set(res) == {"area_id", "coverage", "map_ref", "unknown_regions", "goals_sent", "failed_candidates"}
     final = map_area.map_dir_of(env, "run-test", "1.t1.a1-test") / "map_final"
     assert res["coverage"] == round(gd.coverage(gd.load_map(final), ARENA), 4) and res["coverage"] >= 0.95
     assert res["map_ref"] == gd.map_ref(final, root) and res["map_ref"]["path"].startswith("runs/run-test/")
+    meta = final.parent / "map_final.yaml"  # the map's .yaml stays beside its .pgm, both under runs/
+    assert meta.is_file() and "image: map_final.pgm" in meta.read_text(encoding="utf-8")
+    assert (root / res["map_ref"]["path"]).parent == meta.parent and res["map_ref"]["path"].endswith(".pgm")
     assert res["goals_sent"] == 1 and res["failed_candidates"] == [] and res["area_id"] == "arena"
-    assert res["observation"] == {"kind": "area_mapped", "entity_id": "map:arena", "area_id": "arena",
-                                  "attrs": {"coverage": res["coverage"], "map_ref": res["map_ref"]}}
-    assert r.out.observations == []  # the Executive learns area_mapped in A8: result_json only until then
+    # A9: the Executive reads area_mapped from observations_json (A8 contract); result_json no longer carries it
+    assert r.out.observations == [{"kind": "area_mapped", "entity_id": "map:arena", "area_id": "arena",
+                                   "attrs": {"coverage": res["coverage"], "map_ref": res["map_ref"]}}]
     assert car.saved == [("map_0", "m0"), ("map_1", "m3"), ("map_final", "m3")]
     assert [round(c["coverage"], 3) for c in kinds(r, "coverage")] == [0.177, 0.981]
     assert all("elapsed_s" in c for c in kinds(r, "coverage")) and r.progress[-1] == 1.0
@@ -504,7 +507,7 @@ def test_the_rule_never_calls_partial_coverage_success(root):
     car = MapWorld(maps=("m0", "m3", "m0"))
     r = run(env_of(root), car)
     assert r.out.status == "failed" and r.out.error["code"] == "COVERAGE_INCOMPLETE"
-    assert r.out.result["coverage"] < 0.95 and "observation" not in r.out.result
+    assert r.out.result["coverage"] < 0.95 and "observation" not in r.out.result and r.out.observations == []
 
 
 # ------------------------------------------------------------------ cancel

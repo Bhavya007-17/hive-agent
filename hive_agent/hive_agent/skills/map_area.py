@@ -21,8 +21,8 @@ end       coverage reaches the target, no valid candidates remain, the time budg
           goal), the budget is spent or stop_and_report: save_map map_final, and succeeded only when that saved map
           covers the target; below it is failed COVERAGE_INCOMPLETE with the partial map_ref. Result {area_id,
           coverage, map_ref, unknown_regions, goals_sent, failed_candidates}; on success also the observation
-          {kind area_mapped, entity_id map:<area_id>, area_id, attrs {coverage, map_ref}} in result_json only (the
-          Executive learns the kind in A8)
+          {kind area_mapped, entity_id map:<area_id>, area_id, attrs {coverage, map_ref}} in observations_json
+          (A9: where the A8 Executive reads it first), never in result_json. The map's .yaml stays beside its .pgm
 cancel    ctx.on_interrupt saves map_partial after the instance's safety stop: canceled {effect_committed: false,
           map_ref, coverage}. No effect is marked: mapping moves the car but changes nothing in the world"""
 import asyncio
@@ -550,7 +550,7 @@ class _Attempt:
         observation = {"kind": "area_mapped", "entity_id": f"map:{setup.area_id}", "area_id": setup.area_id,
                        "attrs": {"coverage": result["coverage"], "map_ref": result["map_ref"]}}
         self.ctx.progress(1.0)
-        return self._end(Outcome("succeeded", {**result, "observation": observation}))
+        return self._end(Outcome("succeeded", result, observations=[observation]))
 
     def _end(self, out):
         self.log.write("outcome", status=out.status, result=out.result, error=out.error,
