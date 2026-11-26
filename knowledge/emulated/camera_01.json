@@ -4,7 +4,7 @@
   "evidence": "emulated",
   "profile": "laptop",
   "domain_id": 91,
-  "captured_at": "2026-11-16T17:59:07Z",
+  "captured_at": "2026-11-26T02:15:30Z",
   "capture": {
     "tool": "scripts/interface_manifest.py",
     "seconds": 6.0,
@@ -22,7 +22,7 @@
   ],
   "topics": [
     {
-      "name": "/camera/raw",
+      "name": "/camera/camera/color/image_raw",
       "type": "sensor_msgs/msg/Image",
       "publishers": [
         {

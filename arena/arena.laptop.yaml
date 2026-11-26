@@ -91,7 +91,7 @@ teach:
     pickup_zone:
       camera_01:
         evidence: emulated
-        image: {height: 480, path: runs/teach/laptop/camera_01/pickup_zone_20261119T174243Z.png, sha256: 7d48335ce8ab5beb88ce5816e2dae56e6a2ed0dce8e780bd4e95f84b77831d38,
+        image: {height: 480, path: runs/teach/laptop/camera_01/pickup_zone_20261126T021531Z.png, sha256: e3f7cd6a117914dfc8f4e8ce27e6957d233f2b2901829c7c004ed328443d51f8,
           width: 640}
         polygon_px:
         - [531.0, 192.0]
@@ -100,12 +100,12 @@ teach:
         - [193.0, 192.0]
         profile: laptop
         sensor: camera
-        taught_at: '2026-11-19T17:47:13+00:00'
-        topic: /camera/raw
+        taught_at: '2026-11-26T02:15:33+00:00'
+        topic: /camera/camera/color/image_raw
     work_area:
       camera_01:
         evidence: emulated
-        image: {height: 480, path: runs/teach/laptop/camera_01/work_area_20261119T174241Z.png, sha256: 05f26272e7767316709963f1f4e2fcfc3529a14511d81a624209f1f42b8f037a,
+        image: {height: 480, path: runs/teach/laptop/camera_01/work_area_20261126T021534Z.png, sha256: d64b4d525342a99615e249d9e8caa5bf0c14b9754106da1be8d386b11712b02b,
           width: 640}
         polygon_px:
         - [0.0, 252.0]
@@ -116,8 +116,8 @@ teach:
         - [0.0, 239.0]
         profile: laptop
         sensor: camera
-        taught_at: '2026-11-19T17:47:12+00:00'
-        topic: /camera/raw
+        taught_at: '2026-11-26T02:15:36+00:00'
+        topic: /camera/camera/color/image_raw
       sim_amr_01:
         evidence: emulated
         image: {height: 480, path: runs/teach/laptop/sim_amr_01/work_area_20261121T045827Z.png, sha256: 48def4ccbc61f396756b8896536e4a1d931280ab29252c1e47ac7820df937f88,
@@ -131,6 +131,7 @@ teach:
         sensor: camera
         taught_at: '2026-11-21T04:59:05+00:00'
         topic: /camera/camera/color/image_raw
+  places: {}
   routes:
     pickup_corridor:
       lidar_01:
