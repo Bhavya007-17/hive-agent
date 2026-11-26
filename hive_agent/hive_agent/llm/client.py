@@ -205,11 +205,13 @@ def _content(reply):
 
 
 class LlmClient:
-    def __init__(self, config, *, transport=http_json, timeout_s=DEFAULT_TIMEOUT_S, log=None):
+    def __init__(self, config, *, transport=http_json, timeout_s=DEFAULT_TIMEOUT_S, log=None, clock=time.monotonic):
+        """timeout_s bounds one choice: its repair attempt gets only the time the first attempt left."""
         self.config = config
         self._transport = transport
         self._timeout = timeout_s
         self._log = log or (lambda record: None)
+        self._clock = clock
 
     @property
     def configured(self):
@@ -238,7 +240,12 @@ class LlmClient:
                                                            sort_keys=True, default=str)}]
         prompt_sha = hashlib.sha256(json.dumps(messages, sort_keys=True).encode("utf-8")).hexdigest()
         errors, model_id, usage, latency = [], None, None, None
+        deadline = self._clock() + self._timeout
         for attempt in (1, 2):
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                errors.append(f"the choice's {self._timeout:g} s ran out before attempt {attempt}")
+                return self._fallback(fallback_id, attempt - 1, errors, model_id, prompt_sha, latency, usage)
             body = {"model": self.config.model, "temperature": 0, "max_tokens": MAX_TOKENS, "stream": False,
                     "messages": messages,
                     "response_format": {"type": "json_schema",
@@ -247,7 +254,7 @@ class LlmClient:
                     **self.config.extra_body}
             started = time.perf_counter()
             try:
-                reply = self._transport(self.config, "/chat/completions", body, self._timeout)
+                reply = self._transport(self.config, "/chat/completions", body, remaining)
             except LlmError as exc:
                 errors.append(redact(str(exc), secret))
                 self._record(version, attempt, prompt_sha, None, None,

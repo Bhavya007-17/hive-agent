@@ -70,6 +70,49 @@ def test_two_bad_replies_give_the_deterministic_fallback():
     assert "drive_forward" in " ".join(choice.errors)
 
 
+class Clock:
+    """A monotonic clock each transport call advances by its own `spent` seconds."""
+
+    def __init__(self, *spent):
+        self.now, self.spent = 100.0, list(spent)
+
+    def __call__(self):
+        return self.now
+
+
+class TimedFake(Fake):
+    def __init__(self, clock, *answers):
+        super().__init__(*answers)
+        self.clock, self.timeouts = clock, []
+
+    def __call__(self, cfg, path, body, timeout):
+        self.timeouts.append(timeout)
+        self.clock.now += self.clock.spent.pop(0)
+        return super().__call__(cfg, path, body, timeout)
+
+
+def test_the_repair_attempt_gets_only_the_time_the_first_left():
+    """One choice takes at most the client's timeout (the A4 elapsed bound counts one LLM timeout per choice)."""
+    clock = Clock(25.0, 1.0)
+    fake = TimedFake(clock, reply("not json"), reply(json.dumps({"option_id": "report_failed", "rationale": "x"})))
+    choice = lc.LlmClient(CFG, transport=fake, timeout_s=30.0, clock=clock).choose(
+        OPTIONS, CONTEXT, fallback_id="reread_after_1s")
+    assert (choice.option_id, choice.source, choice.attempts) == ("report_failed", "llm", 2)
+    assert fake.timeouts == [30.0, 5.0]
+
+
+def test_no_repair_attempt_once_the_choice_time_is_spent():
+    clock = Clock(30.0)
+    fake = TimedFake(clock, reply("not json"))
+    log = []
+    choice = lc.LlmClient(CFG, transport=fake, timeout_s=30.0, clock=clock, log=log.append).choose(
+        OPTIONS, CONTEXT, fallback_id="report_failed")
+    assert (choice.option_id, choice.source, choice.attempts) == ("report_failed", "fallback", 1)
+    assert len(fake.timeouts) == 1
+    assert "30 s" in choice.errors[-1] and "attempt 2" in choice.errors[-1]
+    assert [r["attempt"] for r in log] == [1]
+
+
 def test_transport_error_gives_the_fallback_without_the_key():
     fake = Fake(lc.LlmError("POST /chat/completions returned HTTP 401: bad key sk-secret-123"))
     choice, log = choose(fake)
