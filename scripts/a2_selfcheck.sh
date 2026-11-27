@@ -59,11 +59,14 @@ export ROS_DOMAIN_ID=77
 export PATH="$ROOT/.venv/bin:$PATH"
 command -v node >/dev/null 2>&1 || source "$HOME/.nvm/nvm.sh" >/dev/null
 # robot ids and roles come from the fleet file and the bodies, never from literals here
-ROBOTS="$(python3 "$HERE/fleet_probe.py" plan | sed -n 's/^FLEET_ROBOTS="\(.*\)"$/\1/p')"
 echo "\$ python scripts/a1_checks.py roles"
 "$PY" "$HERE/a1_checks.py" roles | tee "$OUT/roles.txt"
 role() { sed -n "s/^role $1 \([a-z0-9_]*\)$/\1/p" "$OUT/roles.txt"; }
 CAM="$(role camera)"; LIDAR="$(role lidar)"; GRIP="$(role gripper)"
+# the three role cars only, as a6/a7 start them: the Executive's robot vocabulary has no sim robot (PROGRESS A5)
+# and fleet_up.sh fails a sim robot without its Gazebo
+ROBOTS="$(python3 "$HERE/fleet_probe.py" plan --robots "$CAM" "$LIDAR" "$GRIP" | sed -n 's/^FLEET_ROBOTS="\(.*\)"$/\1/p')"
+FLEET_ARGS=(--robot "$CAM" --robot "$LIDAR" --robot "$GRIP")
 [ -n "$ROBOTS" ] && [ -n "$CAM" ] && [ -n "$LIDAR" ] && [ -n "$GRIP" ] \
   || { say "robots or roles not resolved"; echo "A2 SELF-CHECK: FAIL"; exit 1; }
 export CHECK_ROBOTS="$CAM,$LIDAR,$GRIP"
@@ -106,7 +109,7 @@ if bash "$HERE/a2_mutants.sh" "$OUT/mutants"; then pass a; else fail a "see the 
 say "===== b. one execute_skill server per robot in domain 77"
 bfail=0
 expect_fail "no fleet: 0 servers" action_info "$OUT/b_before" || bfail=1
-run bash "$HERE/fleet_up.sh" || { fail b "fleet_up (no --conformance)"; bfail=2; }
+run bash "$HERE/fleet_up.sh" "${FLEET_ARGS[@]}" || { fail b "fleet_up (no --conformance)"; bfail=2; }
 if [ $bfail -ne 2 ]; then
   action_info "$OUT/b_up" || bfail=1
   [ $bfail -eq 0 ] && pass b || fail b "server counts"
@@ -122,7 +125,7 @@ if [ $bfail -ne 2 ]; then
   stop_bg
 fi
 run bash "$HERE/fleet_down.sh"
-run bash "$HERE/fleet_up.sh" --conformance || { cfail=2; dfail=2; }
+run bash "$HERE/fleet_up.sh" --conformance "${FLEET_ARGS[@]}" || { cfail=2; dfail=2; }
 
 # ---------------------------------------------------------------------------------------------- c
 say "===== c. check_real.mjs through the AgenticROS bridge"
@@ -180,7 +183,7 @@ exec_state() {  # label
 }
 # the Executive and the bridge run from the pinned Hive checkout on the v2-patched core (A9), or not at all
 if HIVE="$HIVE" run "$PY" "$HERE/hive_pin_check.py"; then
-  run bash "$HERE/fleet_up.sh" --conformance || ffail=2
+  run bash "$HERE/fleet_up.sh" --conformance "${FLEET_ARGS[@]}" || ffail=2
 else
   ffail=2
 fi
