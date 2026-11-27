@@ -6,16 +6,20 @@
                  --remove-block ID] [--fault NAME --fault-car ID --fault-duration S] [--clear-faults-after]
                 [--timeout S]
 
-Steps: GET /api/exec/health; POST /api/exec/reset (one mission per run; the agents adopt the new run id); the
-scene through the emulator control channel (laptop only: emulator truth is set up here, never shown to an agent);
-POST /api/exec/missions {command, planner}; wait for revision 1 awaiting approval; --fault (laptop) is started
-right before the approval, so the agent accepts with a fresh cached health and meets the fault in its own steps;
-POST /api/exec/revisions/1/approve {proposal_hash}; poll GET /api/exec/state until the mission is terminal or a
-later revision waits for approval (recoveries are never approved here); GET /api/exec/export -> --out.
+Steps: the mission's terminal statuses from the pinned Hive commit (backend/hive_exec/executive.py TERMINAL_MISSION,
+read with git show: answered included); GET /api/exec/health; POST /api/exec/reset {world: "fixed"} (one mission per
+run; the agents adopt the new run id; never a random world or a seed); GET /api/exec/state until gateway.fleet
+carries the fleet report, whose evidence must be the profile's (laptop emulated, desktop real) or the run is refused
+before any mission; the scene through the emulator control channel (laptop only: emulator truth is set up here,
+never shown to an agent); POST /api/exec/missions {command, planner}; wait for revision 1 awaiting approval; --fault
+(laptop) is started right before the approval, so the agent accepts with a fresh cached health and meets the fault
+in its own steps; POST /api/exec/revisions/1/approve {proposal_hash}; poll GET /api/exec/state until the mission is
+terminal or a later revision waits for approval (recoveries are never approved here); GET /api/exec/export -> --out.
 
 Every run is labelled with the profile (EMULATED on the laptop, REAL on the desktop) and BASELINE, in the first
-printed line and in the saved file. Exit status: 0 the mission ended (whatever its outcome), 1 a step failed,
-2 usage."""
+printed line and in the saved file, which also records the export's gateway.fleet and its evidence (as the
+Executive tags maps: simulated unless a hive_agent report says emulated or real). Exit status: 0 the mission
+ended (whatever its outcome), 1 a step failed, 2 usage."""
 import argparse
 import json
 import os
@@ -25,12 +29,15 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import contract_diff as cd
 import fleet
 
 DEFAULT_EXEC = "http://127.0.0.1:8788"
-TERMINAL = ("completed", "blocked", "rejected", "canceled", "planner_error")
 HTTP_TIMEOUT_S = 20.0
 POLL_S = 0.25
+FLEET_WAIT_S = 15.0  # the gateway's fleet report after a reset (it comes with a status reply)
+PROFILE_EVIDENCE = {"laptop": "emulated", "desktop": "real"}
+AGENT_KIND = "hive_agent"  # backend/hive_exec/fleet_report.py AGENT_KIND
 
 
 class E2EError(Exception):
@@ -49,6 +56,25 @@ def http(method, url, payload=None, timeout=HTTP_TIMEOUT_S):
         raise E2EError(f"{method} {url}: HTTP {exc.code}: {body}") from None
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise E2EError(f"{method} {url}: {type(exc).__name__}: {getattr(exc, 'reason', exc)}") from None
+
+
+def terminal_statuses(source=None):
+    """The mission statuses that end a mission, from the pinned Hive commit's executive.py TERMINAL_MISSION."""
+    try:
+        src = source or cd.pinned_source()
+    except cd.SourceError as exc:
+        raise E2EError(f"the pinned Hive commit: {exc}") from None
+    values = cd.set_values(src.read(cd.EXECUTIVE), "TERMINAL_MISSION")
+    if not values:
+        raise E2EError(f"no TERMINAL_MISSION in {cd.EXECUTIVE} of {src.label}")
+    return frozenset(values)
+
+
+def evidence_of(fleet_block):
+    """The evidence the Executive gives this fleet's results (shared_map.map_evidence): fail safe simulated."""
+    if fleet_block and fleet_block.get("kind") == AGENT_KIND and fleet_block.get("evidence") in ("emulated", "real"):
+        return fleet_block["evidence"]
+    return "simulated"
 
 
 def label_of(profile, planner):
@@ -119,6 +145,8 @@ def run(args, root, out):
     ops = scene_ops(args)
     if (ops or args.fault) and profile != "laptop":
         raise E2EError("scene and fault options need the emulator (laptop); on the desktop set the scene by hand")
+    terminal = terminal_statuses()
+    say(f"terminal mission statuses (pinned executive): {sorted(terminal)}")
     base = args.exec.rstrip("/") + "/api/exec"
     get_state = lambda: http("GET", base + "/state")  # noqa: E731
     health = http("GET", base + "/health")
@@ -126,10 +154,20 @@ def run(args, root, out):
     for op in ops:
         emu(op, root)
         say(f"scene: emu_ctl {' '.join(op)}")
-    state = http("POST", base + "/reset", {"scenario": "unknown", "faults": []})
-    say(f"reset: run {state['run_id']}, gateway {json.dumps(state['gateway'])}")
+    state = http("POST", base + "/reset", {"world": "fixed"})
+    say(f"reset: run {state['run_id']}, gateway {json.dumps(state['gateway'], sort_keys=True)}")
+    try:
+        state = wait_for(get_state, lambda s: (s.get("gateway") or {}).get("fleet"), FLEET_WAIT_S, "gateway.fleet")
+    except E2EError:
+        raise E2EError(f"no gateway.fleet after {FLEET_WAIT_S:g} s: no agent fleet report, refusing to label the "
+                       f"run {label}") from None
+    evidence = evidence_of(state["gateway"]["fleet"])
+    say(f"fleet: {json.dumps(state['gateway']['fleet'], sort_keys=True)} -> evidence {evidence}")
+    if evidence != PROFILE_EVIDENCE[profile]:
+        raise E2EError(f"gateway.fleet evidence {evidence}, but profile {profile} runs are "
+                       f"{PROFILE_EVIDENCE[profile]}: refusing to label the run {label}")
     http("POST", base + "/missions", {"command": args.command, "planner": args.planner})
-    state = wait_for(get_state, lambda s: mission_of(s)["status"] in TERMINAL + ("awaiting_approval",),
+    state = wait_for(get_state, lambda s: mission_of(s)["status"] in terminal | {"awaiting_approval"},
                      args.timeout, "the proposal")
     m = mission_of(state)
     say(f"mission {m['mission_id']}: {m['status']}")
@@ -152,7 +190,7 @@ def run(args, root, out):
         def settled(s):
             mm = mission_of(s)
             later_wait = mm["status"] == "awaiting_approval" and mm["revisions"][-1]["revision"] > first
-            return mm["status"] in TERMINAL or later_wait
+            return mm["status"] in terminal or later_wait
         state = wait_for(get_state, settled, args.timeout, "the mission to end")
         m = mission_of(state)
         say(f"mission {m['mission_id']}: {m['status']}" + (" (a recovery revision waits; not approved here)"
@@ -161,7 +199,9 @@ def run(args, root, out):
         emu(["clear-faults"], root)
         say("faults cleared")
     export = http("GET", base + "/export")
+    fleet_block = (export.get("gateway") or {}).get("fleet")
     doc = {"label": label, "profile": profile, "planner": args.planner, "command": args.command,
+           "fleet": fleet_block, "evidence": evidence_of(fleet_block),
            "scene": [" ".join(op) for op in ops], "fault": args.fault, "timing": timing, "export": export}
     path = Path(args.out) if args.out else root / "runs" / "e2e" / f"{time.strftime('%Y%m%dT%H%M%S')}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -169,7 +209,9 @@ def run(args, root, out):
     say(f"--- export excerpt ({label}) ---")
     for line in excerpt(export):
         say(line)
-    say(f"export: {path}")
+    say(f"export: {path} (gateway.fleet evidence {doc['evidence']})")
+    if doc["evidence"] != PROFILE_EVIDENCE[profile]:
+        raise E2EError(f"the export's gateway.fleet evidence is {doc['evidence']}, not {PROFILE_EVIDENCE[profile]}")
     return 0
 
 

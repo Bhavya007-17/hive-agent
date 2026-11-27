@@ -20,8 +20,6 @@ does not load, the skill cannot run on the profile (its precheck's reason) or ti
 Exit 0 only when every row is PASS; 2 when the catalog cannot be read."""
 import argparse
 import dataclasses
-import os
-import re
 import sys
 from pathlib import Path
 
@@ -43,7 +41,6 @@ PROBE_PARAMS = {"navigate_to": {"location_id": PROBE, "route_id": None},
                 "inspect_area": {"area_id": PROBE, "object_query": {"label": PROBE}},
                 "capture_image": {"area_id": PROBE},
                 "scan_route": {"route_id": PROBE}}
-_PIN = re.compile(r'^HIVE_COMMIT="\$\{HIVE_COMMIT:-([0-9a-f]{40})\}"', re.M)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -175,18 +172,6 @@ def table(rows):
     return "\n".join(lines)
 
 
-def _pinned_commit():
-    text = (ROOT / "scripts" / "pins.sh").read_text(encoding="utf-8")
-    found = _PIN.search(text)
-    return os.environ.get("HIVE_COMMIT") or (found.group(1) if found else None)
-
-
-def _hive_repo():
-    if os.environ.get("HIVE"):
-        return os.environ["HIVE"]
-    return str(Path(os.environ.get("HIVE_WS") or Path.home() / "hive_ws") / "src" / "hive")
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="timeouts_check", description=__doc__.split("\n")[0])
     parser.add_argument("--profile", action="append", choices=PROFILES, help="a profile to check (repeat; "
@@ -201,7 +186,7 @@ def main(argv=None):
         text, label = Path(args.catalog).read_text(encoding="utf-8"), f"copy {args.catalog}"
     else:
         try:
-            src = cd.Source(args.commit or _pinned_commit(), repo=args.hive_repo or _hive_repo())
+            src = cd.pinned_source(args.commit, args.hive_repo)
         except cd.SourceError as exc:
             print(f"timeouts_check: {exc}", file=sys.stderr)
             return 2

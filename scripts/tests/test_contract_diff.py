@@ -346,3 +346,33 @@ def test_main_exit_codes(tmp_path, capsys):
     assert cd.main([str(old), str(new), "--decisions", str(dec)]) == 1
     assert "CONTRACT_DIFF: FAIL" in capsys.readouterr().out
     assert cd.main([str(tmp_path / "nope"), str(new), "--decisions", str(dec), "--repo", str(tmp_path)]) == 2
+
+
+def test_pinned_source_is_the_pins_sh_commit(tmp_path, monkeypatch):
+    monkeypatch.delenv("HIVE_COMMIT", raising=False)
+    pins = tmp_path / "pins.sh"
+    pins.write_text('HIVE_WS="${HIVE_WS:-$HOME/hive_ws}"\n', encoding="utf-8")
+    monkeypatch.setattr(cd, "PINS", pins)
+    with pytest.raises(cd.SourceError, match="no HIVE_COMMIT pin"):
+        cd.pinned_source(repo=str(tmp_path))
+    repo = tmp_path / "hive"
+    git = ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t"]
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "f").write_text("x", encoding="utf-8")
+    subprocess.run(git + ["add", "f"], check=True)
+    subprocess.run(git + ["commit", "-qm", "x"], check=True)
+    sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    pins.write_text(f'HIVE_COMMIT="${{HIVE_COMMIT:-{sha}}}"\n', encoding="utf-8")
+    monkeypatch.setenv("HIVE", str(repo))
+    src = cd.pinned_source()
+    assert src.commit == sha and src.read("f") == "x"
+    monkeypatch.setenv("HIVE_COMMIT", "no_such_rev")
+    with pytest.raises(cd.SourceError, match="no_such_rev"):
+        cd.pinned_source()
+
+
+def test_set_values():
+    assert cd.set_values("A = {'x', 'y'}\nB = ('z',)\n", "A") == ["x", "y"]
+    assert cd.set_values("A = {'x', 'y'}\nB = ('z',)\n", "B") == ["z"]
+    assert cd.set_values("A = frozenset()\n", "A") is None and cd.set_values("", "A") is None

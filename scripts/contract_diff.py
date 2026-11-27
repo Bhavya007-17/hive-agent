@@ -34,6 +34,7 @@ ACTION_FILE = "ros/hive_interfaces/action/ExecuteSkill.action"
 SRV_FILE = "ros/hive_interfaces/srv/FleetControl.srv"
 CONTRACTS = "backend/hive_exec/contracts.py"
 CATALOG = "backend/hive_exec/catalog.py"
+EXECUTIVE = "backend/hive_exec/executive.py"
 FAKE_WORLD = "backend/hive_exec/sim/fake_world.py"
 FLEET_REPORT = "backend/hive_exec/fleet_report.py"
 ENVELOPE_SCHEMA = "backend/hive_exec/schemas/task_envelope.v1.json"
@@ -118,6 +119,33 @@ class Source:
         return None if data is None else data.decode("utf-8")
 
 
+PINS = Path(__file__).resolve().parent / "pins.sh"
+
+
+def pin(name):
+    """A pinned commit as scripts/pins.sh resolves it: $name, else the file's `name="${name:-<sha>}"` default.
+    SourceError when there is neither."""
+    value = os.environ.get(name)
+    if value:
+        return value
+    found = re.search("^" + re.escape(name) + r'="\$\{' + re.escape(name) + r':-([0-9a-f]{40})\}"',
+                      PINS.read_text(encoding="utf-8"), re.M)
+    if found is None:
+        raise SourceError(f"{PINS.name}: no {name} pin")
+    return found.group(1)
+
+
+def hive_checkout():
+    """The Hive checkout as scripts/pins.sh resolves it: $HIVE, else $HIVE_WS/src/hive, else ~/hive_ws/src/hive."""
+    ws = Path(os.environ.get("HIVE_WS") or Path.home() / "hive_ws")
+    return os.environ.get("HIVE") or str(ws / "src" / "hive")
+
+
+def pinned_source(commit=None, repo=None):
+    """The pinned Hive commit (pin HIVE_COMMIT) as a Source in the Hive checkout. SourceError when there is no pin."""
+    return Source(commit or pin("HIVE_COMMIT"), repo=repo or hive_checkout())
+
+
 # --- python structure ---------------------------------------------------------------------------------------------
 
 def top_level(src):
@@ -159,6 +187,15 @@ def literal_values(src, name):
             value = node.value
         if isinstance(value, ast.Subscript):
             return [c.value for c in ast.walk(value.slice) if isinstance(c, ast.Constant) and isinstance(c.value, str)]
+    return None
+
+
+def set_values(src, name):
+    """The string values of a module-level `name = {...}` (a set, tuple or list display), or None when absent."""
+    for node in ast.parse(src or "").body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets) \
+                and isinstance(node.value, (ast.Set, ast.Tuple, ast.List)):
+            return [e.value for e in node.value.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
     return None
 
 

@@ -7,9 +7,13 @@ import json
 import pytest
 
 import a4_checks
+import contract_diff as cd
 import exec_e2e
 
 ROBOT = "rover_l"
+FLEET = {"schema": "hive_agent.fleet.v1", "kind": "hive_agent", "profile": "laptop", "evidence": "emulated",
+         "agent_commit": "abc1234"}
+PINNED_TERMINAL = frozenset({"completed", "blocked", "rejected", "canceled", "planner_error", "answered"})
 
 
 def scan_export(status="succeeded", result_status="clear", world_status=None, observations=None, error=None,
@@ -29,12 +33,13 @@ def scan_export(status="succeeded", result_status="clear", world_status=None, ob
 class FakeExec:
     """Answers exec_e2e.http like the Executive: one mission, revision 1 awaiting approval, then completed."""
 
-    def __init__(self, final="completed", proposal_status="awaiting_approval"):
+    def __init__(self, final="completed", proposal_status="awaiting_approval", fleet=FLEET):
         self.calls, self.final, self.proposal_status, self.approved = [], final, proposal_status, False
+        self.gateway = {"kind": "synapse", "fleet": fleet}
 
     def state(self):
         if not any(c[1].endswith("/missions") for c in self.calls):
-            return {"run_id": "run-x", "gateway": {"kind": "synapse"}, "mission": None}
+            return {"run_id": "run-x", "gateway": self.gateway, "mission": None}
         status = self.final if self.approved else self.proposal_status
         rev = {"revision": 1, "kind": "initial", "status": "approved" if self.approved else "awaiting_approval",
                "proposal_hash": "h" * 16, "proposal": {"summary": "Observe the pickup corridor."},
@@ -42,7 +47,7 @@ class FakeExec:
                "tasks": [{"task_id": "t1", "robot_id": ROBOT, "skill": "scan_route",
                           "action": {"skill": "scan_route", "route_id": "pickup_corridor"}}],
                "runtime": {"t1": {"state": "succeeded", "result": {"status": "clear"}, "error": None}}}
-        return {"run_id": "run-x", "gateway": {"kind": "synapse"},
+        return {"run_id": "run-x", "gateway": self.gateway,
                 "mission": {"mission_id": "m1", "status": status, "outcome": {"ok": True}, "revisions": [rev]}}
 
     def __call__(self, method, url, payload=None, timeout=None):
@@ -53,7 +58,7 @@ class FakeExec:
             assert payload == {"proposal_hash": "h" * 16}
             self.approved = True
         if url.endswith("/export"):
-            return dict(scan_export(), mission=self.state()["mission"])
+            return dict(scan_export(), mission=self.state()["mission"], gateway=self.gateway)
         return self.state()
 
 
@@ -63,6 +68,8 @@ def fake(monkeypatch, tmp_path):
     monkeypatch.setattr(exec_e2e, "http", ex)
     monkeypatch.setattr(exec_e2e, "emu", lambda argv, root: ops.append(argv))
     monkeypatch.setattr(exec_e2e, "POLL_S", 0.0)
+    monkeypatch.setattr(exec_e2e, "FLEET_WAIT_S", 0.05)
+    monkeypatch.setattr(exec_e2e, "terminal_statuses", lambda: PINNED_TERMINAL)
     monkeypatch.setenv("HIVE_FLEET", "laptop")
     return ex, ops, tmp_path
 
@@ -77,12 +84,58 @@ def test_one_mission_end_to_end(fake):
     assert text.splitlines()[0].startswith("EMULATED BASELINE | command 'check the corridor'")
     assert ops == [["reset"], ["add-obstacle", '{"id": "box"}']]
     posts = [(c[1].rsplit("/api/exec", 1)[1], c[2]) for c in ex.calls if c[0] == "POST"]
-    assert posts == [("/reset", {"scenario": "unknown", "faults": []}),
+    assert posts == [("/reset", {"world": "fixed"}),
                      ("/missions", {"command": "check the corridor", "planner": "baseline"}),
                      ("/revisions/1/approve", {"proposal_hash": "h" * 16})]
     doc = json.loads((tmp / "e.json").read_text(encoding="utf-8"))
     assert doc["label"] == "EMULATED BASELINE" and doc["planner"] == "baseline" and doc["export"]["run_id"] == "run-x"
+    assert doc["fleet"] == FLEET and doc["evidence"] == "emulated"
     assert "observation {" in text and "mission m1 completed" in text
+    assert "evidence emulated" in text
+
+
+def test_a_fleet_whose_evidence_is_not_the_profiles_is_refused_before_any_mission(fake):
+    ex, ops, tmp = fake
+    ex.gateway = {"kind": "synapse", "fleet": dict(FLEET, evidence="real")}
+    out = io.StringIO()
+    assert exec_e2e.main(["--command", "x", "--root", str(tmp), "--out", str(tmp / "e.json")], out=out) == 1
+    assert "evidence real" in out.getvalue() and "refusing" in out.getvalue()
+    assert not any(c[1].endswith("/missions") for c in ex.calls) and not (tmp / "e.json").exists()
+
+
+@pytest.mark.parametrize("fleet, said", [(None, "no gateway.fleet"),
+                                         ({"kind": "fake", "evidence": "emulated"}, "evidence simulated")])
+def test_no_agent_fleet_report_is_refused(fake, fleet, said):
+    ex, ops, tmp = fake
+    ex.gateway = {"kind": "synapse", "fleet": fleet}
+    out = io.StringIO()
+    assert exec_e2e.main(["--command", "x", "--root", str(tmp)], out=out) == 1
+    assert said in out.getvalue(), out.getvalue()
+    assert not any(c[1].endswith("/missions") for c in ex.calls)
+
+
+def test_an_answered_mission_is_terminal(fake):
+    ex, ops, tmp = fake
+    ex.proposal_status = "answered"
+    out = io.StringIO()
+    assert exec_e2e.main(["--command", "which robots can map", "--root", str(tmp), "--out", str(tmp / "e.json"),
+                          "--timeout", "2"], out=out) == 0, out.getvalue()
+    assert not any(c[1].endswith("/approve") for c in ex.calls) and "mission m1: answered" in out.getvalue()
+
+
+def test_the_terminal_statuses_are_the_pinned_executives():
+    statuses = exec_e2e.terminal_statuses()
+    assert "answered" in statuses and statuses == PINNED_TERMINAL
+
+
+def test_terminal_statuses_refuse_a_tree_without_them(tmp_path):
+    exe = tmp_path / "backend" / "hive_exec" / "executive.py"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("OTHER = {'completed'}\n", encoding="utf-8")
+    with pytest.raises(exec_e2e.E2EError, match="TERMINAL_MISSION"):
+        exec_e2e.terminal_statuses(cd.Source(str(tmp_path)))
+    exe.write_text("TERMINAL_MISSION = {'completed', 'answered'}\n", encoding="utf-8")
+    assert exec_e2e.terminal_statuses(cd.Source(str(tmp_path))) == {"completed", "answered"}
 
 
 def test_the_fault_starts_right_before_the_approval(fake):
