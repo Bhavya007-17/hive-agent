@@ -122,7 +122,7 @@ start_bridge() {
 exec_up() {
   port_listening 8788 && { say "port 8788 already listens"; return 1; }
   # shellcheck disable=SC2016
-  HIVE_GATEWAY=synapse HIVE_DEFAULT_PLANNER=baseline HIVE_EXEC_PORT=8788 \
+  HIVE_AGENT_ROOT="$ROOT" HIVE_GATEWAY=synapse HIVE_DEFAULT_PLANNER=baseline HIVE_EXEC_PORT=8788 \
     setsid bash -c 'cd "$1" && exec "$2" -m hive_exec' _ "$HIVE/backend" "$PY" >"$OUT/executive_$1.log" 2>&1 &
   BG="$BG $!"
   for _ in $(seq 1 120); do
@@ -130,7 +130,8 @@ exec_up() {
   done
   say "the Executive did not answer"; return 1
 }
-hive_up() {  # label
+hive_up() {  # label: the pinned Hive checkout on the v2-patched core (A9), the fleet, the bridge, the Executive
+  HIVE="$HIVE" run "$PY" "$HERE/hive_pin_check.py" || return 1
   run bash "$HERE/fleet_up.sh" || return 1
   start_bridge "$1" && exec_up "$1"
 }

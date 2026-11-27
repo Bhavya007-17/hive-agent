@@ -69,6 +69,9 @@ say "profile: $("$PY" "$HERE/fleet.py" profile)   commit: $(git rev-parse --shor
 say "emulated cars $CAR ${OTHER_CARS[*]} (not hardware); the nav stack and map_area run on $CAR"
 dirty="$(git status --porcelain --untracked-files=no)"
 [ -z "$dirty" ] || { say "the tree is not clean:"; echo "$dirty"; say "commit or stash first"; echo "A7 SELF-CHECK: FAIL"; exit 1; }
+# the pinned Hive checkout (A9); this self-check starts no Executive and no bridge, so no core is checked
+echo "\$ python scripts/hive_pin_check.py --no-core"
+"$PY" "$HERE/hive_pin_check.py" --no-core || { echo "A7 SELF-CHECK: FAIL"; exit 1; }
 # shellcheck source=scripts/ros_local_env.sh
 source "$HERE/ros_local_env.sh"
 set +u; source "$HOME/hive_ws/install/setup.bash"; set -u

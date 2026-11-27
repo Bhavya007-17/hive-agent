@@ -165,7 +165,7 @@ ffail=0
 exec_up() {  # gateway, label
   port_listening 8788 && { say "port 8788 already listens"; return 1; }
   # shellcheck disable=SC2016
-  HIVE_GATEWAY="$1" HIVE_DEFAULT_PLANNER=baseline HIVE_EXEC_PORT=8788 \
+  HIVE_AGENT_ROOT="$ROOT" HIVE_GATEWAY="$1" HIVE_DEFAULT_PLANNER=baseline HIVE_EXEC_PORT=8788 \
     setsid bash -c 'cd "$1" && exec "$2" -m hive_exec' _ "$HIVE/backend" "$PY" >"$OUT/executive_$2.log" 2>&1 &
   BG="$BG $!"
   for _ in $(seq 1 120); do
@@ -178,7 +178,12 @@ exec_state() {  # label
   python3 "$HERE/fleet_probe.py" status >"$OUT/fleet_status_$1.json"
   "$PY" -c 'import json,sys; s=json.load(open(sys.argv[1])); print(json.dumps({"run_id": s["run_id"], "gateway": s["gateway"], "robots": [r["state"] for r in s["robots"]]}, indent=1))' "$OUT/state_$1.json"
 }
-run bash "$HERE/fleet_up.sh" --conformance || ffail=2
+# the Executive and the bridge run from the pinned Hive checkout on the v2-patched core (A9), or not at all
+if HIVE="$HIVE" run "$PY" "$HERE/hive_pin_check.py"; then
+  run bash "$HERE/fleet_up.sh" --conformance || ffail=2
+else
+  ffail=2
+fi
 if [ $ffail -ne 2 ]; then
   exec_up fake fake || ffail=1
   exec_state fake
