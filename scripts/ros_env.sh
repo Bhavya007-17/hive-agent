@@ -4,7 +4,7 @@
 #   source scripts/ros_env.sh <robot_id>    set it in the current shell
 #   scripts/ros_env.sh <robot_id>           print it as env(1) arguments, one per line: every --unset=NAME
 #                                           first (env takes no option after a NAME=value), then NAME=value
-#     out="$(scripts/ros_env.sh lidar_01)" && mapfile -t args <<<"$out" && env "${args[@]}" <command>
+#     out="$(scripts/ros_env.sh <robot_id>)" && mapfile -t args <<<"$out" && env "${args[@]}" <command>
 #
 # The profile is HIVE_FLEET, else the HIVE_FLEET= line in the repo's .env (scripts/fleet.py profile).
 #   laptop   scripts/ros_local_env.sh exactly (rmw_cyclonedds_cpp pinned to the loopback interface, LOCALHOST
