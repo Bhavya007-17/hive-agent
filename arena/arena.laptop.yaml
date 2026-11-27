@@ -71,7 +71,7 @@ perception:
     areas:
       arena: {x_min: 0.0, y_min: 0.0, x_max: 4.0, y_max: 3.0}
     coverage_target: 0.95
-    time_budget_s: 300
+    time_budget_s: 150
     min_frontier_m: 0.25
     segment_m: 1.0
     standoff_m: 0.5
