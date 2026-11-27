@@ -53,7 +53,10 @@ mutant body_no_binding_check "$B/loader.py" \
 # item a, second line: a skill whose required evidence is unknown is rejected not_ready
 mutant body_unknown_never_reported "$B/loader.py" \
   'return tuple(key for key in self.skills[skill] if key in self.facts and not self.facts[key].known)' 'return ()'
-mutant accept_ignores_unknown_evidence "$C/acceptance.py" 'if unknown:' 'if False:'
+# _skill_rejection's rules: acceptance.readiness (the A9 fleet report) repeats them, so each of these anchors
+# carries a line only _skill_rejection has
+UNK=$'if unknown:\n        return Rejection("not_ready", f"{skill} needs evidence that is unknown: {\', \'.join(unknown)}")\n    pre = catalog.precheck('
+mutant accept_ignores_unknown_evidence "$C/acceptance.py" "$UNK" "if False:${UNK#if unknown:}"
 # item h (desktop rule, tested here on fixtures): a body that would need an emulated value fails to load
 mutant body_desktop_takes_emulated "$B/loader.py" 'needed = [key for key in unknown if key in offered]' 'needed = []'
 # the instance and the acceptance rules
@@ -62,8 +65,10 @@ mutant always_succeed "$C/instance.py" 'getattr(handle, call)()' 'handle.succeed
 mutant no_busy "$C/acceptance.py" 'if run.active is not None:' 'if False:'
 mutant no_stale_run "$C/acceptance.py" 'if env.run_id != run.run_id or goal.run_id != run.run_id:' 'if False:'
 mutant no_duplicate "$C/acceptance.py" 'if env.attempt_id in run.seen:' 'if False:'
-mutant no_override "$C/acceptance.py" 'if health.guard_mode == "override":' 'if False:'
-mutant no_health "$C/acceptance.py" 'if health.problems:' 'if False:'
+OVR=$'Rejection("bad_params", f"{skill}: {problem}")\n    if health.guard_mode == "override":'
+mutant no_override "$C/acceptance.py" "$OVR" "${OVR%if health*}if False:"
+HLT=$'return Rejection(*pre)\n    if health.problems:'
+mutant no_health "$C/acceptance.py" "$HLT" "${HLT%if health*}if False:"
 mutant reset_keeps_attempts "$C/runstate.py" 'self._seen.clear()' 'pass'
 mutant rejection_not_stored "$C/runstate.py" 'self._rejections[attempt_id] = rejection.as_dict()' 'pass'
 mutant battery_made_up "$C/instance.py" '"battery_measured": False}' '"battery_measured": False, "battery_pct": 0.0}'
