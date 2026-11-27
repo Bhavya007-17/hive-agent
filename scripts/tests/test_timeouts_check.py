@@ -1,0 +1,138 @@
+"""scripts/timeouts_check.py: the pinned catalog's timeout_s against the agent's worst-case elapsed bound (A9).
+
+Bad case first: a catalog copy with map_area 60 s FAILs. The tmp trees copy the checkout's fleet files, robots/
+and the laptop arena (with the time budget set per test); the catalogs are tiny SkillDef sources in the shape the
+pinned catalog has (a class default, a timeout_s keyword per skill)."""
+import re
+import shutil
+from pathlib import Path
+
+import pytest
+
+import timeouts_check as tc
+from hive_agent.skills import base, registry
+
+REPO = Path(__file__).resolve().parents[2]
+PINNED = {"navigate_to": 240.0, "inspect_area": 60.0, "capture_image": 60.0, "scan_route": 60.0,
+          "pick_object": 300.0, "place_object": 120.0, "map_area": 480.0}
+
+
+def catalog_text(timeouts, default=60.0):
+    calls = "\n".join(f'    SkillDef("{name}", "{name}()", 1.0, 1.0, "x"'
+                      + ("" if value is None else f", timeout_s={value!r}") + "),"
+                      for name, value in timeouts.items())
+    return (f"class SkillDef(Strict):\n    name: str\n    timeout_s: float = {default!r}\n\n\n"
+            f"SKILLS = [\n{calls}\n]\n")
+
+
+def tree(tmp_path, budget=150):
+    root = tmp_path / "repo"
+    shutil.copytree(REPO / "robots", root / "robots")
+    for name in ("fleet.laptop.yaml", "fleet.desktop.yaml"):
+        shutil.copy(REPO / name, root / name)
+    text = (REPO / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8")
+    text, n = re.subn(r"(\n    time_budget_s: )[0-9.]+", rf"\g<1>{budget}", text)
+    assert n == 1
+    (root / "arena").mkdir()
+    (root / "arena" / "arena.laptop.yaml").write_text(text, encoding="utf-8")
+    return root
+
+
+def by_key(rows):
+    return {(r.profile, r.robot, r.skill): r for r in rows}
+
+
+def test_a_catalog_copy_with_map_area_60_s_fails(tmp_path, capsys):
+    root = tree(tmp_path)
+    catalog = tmp_path / "catalog.py"
+    catalog.write_text(catalog_text({**PINNED, "map_area": 60.0}), encoding="utf-8")
+    assert tc.main(["--root", str(root), "--profile", "laptop", "--catalog", str(catalog)]) == 1
+    out = capsys.readouterr().out
+    line = next(ln for ln in out.splitlines() if " map_area " in ln)
+    assert "FAIL" in line and "456.0" in line and "60.0" in line
+    assert "timeouts_check: FAIL" in out
+
+
+def test_map_area_fails_the_pinned_480_s_at_a_300_s_budget(tmp_path):
+    rows = by_key(tc.check(tree(tmp_path, budget=300), ["laptop"], PINNED))
+    row = rows[("laptop", "lidar_01", "map_area")]
+    assert (row.verdict, row.bound_s, row.timeout_s) == ("FAIL", pytest.approx(606.0), 480.0)
+
+
+def test_every_served_skill_passes_the_pinned_catalog_at_a_150_s_budget(tmp_path, capsys):
+    root = tree(tmp_path)
+    rows = tc.check(root, ["laptop"], PINNED)
+    assert rows and all(r.verdict == "PASS" for r in rows), [r for r in rows if r.verdict != "PASS"]
+    assert by_key(rows)[("laptop", "lidar_01", "map_area")].bound_s == pytest.approx(456.0)
+    catalog = tmp_path / "catalog.py"
+    catalog.write_text(catalog_text(PINNED), encoding="utf-8")
+    assert tc.main(["--root", str(root), "--profile", "laptop", "--catalog", str(catalog)]) == 0
+    assert "timeouts_check: PASS" in capsys.readouterr().out
+
+
+def test_the_rows_are_the_bodies_served_skills_only(tmp_path):
+    rows = tc.check(tree(tmp_path), ["laptop"], PINNED)
+    served = {(r.robot, r.skill) for r in rows}
+    assert ("lidar_01", "map_area") in served and ("camera_01", "capture_image") in served
+    assert not {s for r, s in served if r == "gripper_01"}  # pick/place are not served by this core
+    assert all(s in registry.SKILLS for _, s in served)
+
+
+def test_a_run_skill_row_is_the_a4_formula(tmp_path):
+    root = tree(tmp_path)
+    rows = by_key(tc.check(root, ["laptop"], PINNED))
+    env = tc.env_of(root, "laptop", "camera_01")
+    view = env.view()
+    skill = registry.SKILLS["capture_image"]
+    plan = skill.plan(base.Run(env, tc.PROBE_PARAMS["capture_image"], "bound", "bound", view, None, None),
+                      "template", "bound")
+    p = sum(s.args.get("timeout_ms", 0) for s in plan.steps) / 1000 + base.LOCAL_STEP_S
+    expect = (skill.attempt_budget + 1) * p + skill.attempt_budget * (base.REREAD_WAIT_S + 30.0)
+    assert rows[("laptop", "camera_01", "capture_image")].bound_s == pytest.approx(expect)
+
+
+def test_navigate_to_is_bounded_on_a_stand_in_place_that_is_never_written(tmp_path):
+    root = tree(tmp_path)
+    before = (root / "arena" / "arena.laptop.yaml").read_bytes()
+    row = by_key(tc.check(root, ["laptop"], PINNED))[("laptop", "lidar_01", "navigate_to")]
+    assert row.verdict == "PASS" and "stand-in place" in row.note
+    assert (root / "arena" / "arena.laptop.yaml").read_bytes() == before
+
+
+def test_probe_params_are_the_skills_own_params():
+    for name, params in tc.PROBE_PARAMS.items():
+        assert registry.SKILLS[name].params_problem(params) is None, name
+    assert set(tc.PROBE_PARAMS) | {"map_area"} == set(registry.SKILLS)
+
+
+def test_a_served_skill_missing_from_the_catalog_fails(tmp_path):
+    timeouts = {k: v for k, v in PINNED.items() if k != "scan_route"}
+    rows = [r for r in tc.check(tree(tmp_path), ["laptop"], timeouts) if r.skill == "scan_route"]
+    assert rows and all(r.verdict == "FAIL" and "not in the catalog" in r.note for r in rows)
+
+
+def test_a_profile_without_its_arena_is_not_checked(tmp_path, capsys):
+    root = tree(tmp_path)
+    rows = tc.check(root, ["desktop"], PINNED)
+    assert [r.verdict for r in rows] == ["NOT CHECKED"] and "arena.desktop.yaml" in rows[0].note
+    catalog = tmp_path / "catalog.py"
+    catalog.write_text(catalog_text(PINNED), encoding="utf-8")
+    assert tc.main(["--root", str(root), "--catalog", str(catalog)]) == 1  # both profiles by default
+    assert "NOT CHECKED" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value, expect", [(240.0, 240.0), (60, 60.0), ("default 60.0", 60.0), (None, None),
+                                           ("<BASE * 2>", None), ("default None", None)])
+def test_catalog_timeout_values(value, expect):
+    assert tc.seconds_of(value) == expect
+
+
+def test_a_default_timeout_comes_from_the_class(tmp_path):
+    catalog = tmp_path / "catalog.py"
+    catalog.write_text(catalog_text({"capture_image": None, "map_area": 480.0}, default=45.0), encoding="utf-8")
+    assert tc.catalog_timeouts(catalog.read_text(encoding="utf-8")) == {"capture_image": 45.0, "map_area": 480.0}
+
+
+def test_an_unreadable_timeout_is_not_checked(tmp_path):
+    rows = [r for r in tc.check(tree(tmp_path), ["laptop"], {**PINNED, "map_area": None}) if r.skill == "map_area"]
+    assert [r.verdict for r in rows] == ["NOT CHECKED"]

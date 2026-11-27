@@ -41,7 +41,7 @@ from hive_agent.teach import model as teach_model
 from . import reading, step_plan as sp
 from .base import (COVERAGE_INCOMPLETE, LOCALIZATION_INVALID, MAP_NOT_SAVED, NAV_CANCELED, NAV_FAILED, NO_PATH,
                    ROUTE_BLOCKED, SENSOR_STALE, UNREACHABLE, AttemptLog, RecordingClient, Run, Skill, StepFailure,
-                   _choose, _failed, fresh_timeout_ms, run_primitive)
+                   _choose, _failed, fresh_timeout_ms, plan_seconds, run_primitive)
 from .mapping import candidates as cd, grid as gd
 from .navigate import LOCALIZATION, POSE, _is_id, _option
 
@@ -159,6 +159,70 @@ def _located(health):
         return LOCALIZATION_INVALID, (f"localization is not ok (epoch {state.epoch}, pose age {state.age_s}): is "
                                       f"the nav stack up with SLAM running?")
     return None
+
+
+# ------------------------------------------------------------------ plans: the attempt's and its elapsed bound's
+def loc_steps(env, view, setup):
+    """check localization fresh, read it, classify it (ok, the attempt's epoch)."""
+    loc = setup.loc
+    ms = fresh_timeout_ms(env, view, loc)
+    return [{"id": "fresh_loc", "primitive": "check_fresh", "args": {"sensor": loc[0], "timeout_ms": ms}},
+            {"id": "loc", "primitive": "read", "args": {"sensor": loc[0], "timeout_ms": ms}},
+            {"id": "loc_ok", "primitive": "classify", "args": {"check": "localization"}}]
+
+
+def look_steps(env, view, setup, k):
+    """Look k: the localization steps, the map pose and save_map map_<k>."""
+    pose = setup.pose
+    ms = fresh_timeout_ms(env, view, pose)
+    return loc_steps(env, view, setup) + [
+        {"id": "fresh_pose", "primitive": "check_fresh", "args": {"sensor": pose[0], "timeout_ms": ms}},
+        {"id": "pose", "primitive": "read", "args": {"sensor": pose[0], "timeout_ms": ms}},
+        save_step(f"map_{k}")]
+
+
+def probe_steps(env, view, setup, poses):
+    """The localization steps and a path_check of each (candidate id, x, y, yaw)."""
+    ms = setup.policy.path_timeout_ms
+    return loc_steps(env, view, setup) + [
+        {"id": f"probe_{cid}", "primitive": "path_check", "args": {"x": x, "y": y, "yaw": yaw, "timeout_ms": ms}}
+        for cid, x, y, yaw in poses]
+
+
+def goal_steps(setup, goal):
+    """path_check then nav_goal to goal {x, y, yaw}."""
+    p = setup.policy
+    return [{"id": "path", "primitive": "path_check", "args": {**goal, "timeout_ms": p.path_timeout_ms}},
+            {"id": "go", "primitive": "nav_goal", "args": {**goal, "timeout_ms": p.nav_timeout_ms}}]
+
+
+def back_step(setup):
+    """Reverse BACKOFF_M straight at the policy's back-off speed."""
+    speed = setup.policy.backoff_speed_mps
+    return {"id": "back", "primitive": "timed_move",
+            "args": {"v": -float(speed), "w": 0.0, "duration_s": round(BACKOFF_M / speed, 3)}}
+
+
+def save_step(name):
+    return {"id": "save", "primitive": "save_map", "args": {"name": name}}
+
+
+def elapsed_bound(env, view, area_id):
+    """The most one attempt on area_id takes (the A9 timeouts gate); StepFailure(not_ready) as setup_of. The time
+    budget is checked before every probe round and every back-off: past the last check that passes, the longest
+    tail is a probe round of max_probes, the explore choice, the goal, a recovery look and the recovery choice, or
+    the back-off goal, a recovery look and the recovery choice; then the final save. A step counts as
+    base.step_seconds, a plan as base.plan_seconds, an LLM choice as the client's timeout."""
+    setup = setup_of(env, view, area_id)
+    here = {"x": 0.0, "y": 0.0, "yaw": 0.0}
+    loc, choice = loc_steps(env, view, setup), llm.DEFAULT_TIMEOUT_S
+    probes = plan_seconds(probe_steps(env, view, setup, [(f"c{i}", 0.0, 0.0, 0.0)
+                                                         for i in range(setup.policy.max_probes)]))
+    go = plan_seconds(loc + goal_steps(setup, here))  # the choose record before them is a local step
+    back = plan_seconds([back_step(setup)] + loc + goal_steps(setup, here))
+    recovery = plan_seconds(look_steps(env, view, setup, 0)) + choice
+    tail = max(probes + choice + go + recovery, back + recovery)
+    return setup.policy.time_budget_s + tail + plan_seconds([save_step("map_final")])
 
 
 class MapArea(Skill):
@@ -308,16 +372,10 @@ class _Attempt:
 
     # ---------------------------------------------------------------- plans
     def _loc_steps(self):
-        loc = self.setup.loc
-        ms = fresh_timeout_ms(self.env, self.run_.view, loc)
-        return [{"id": "fresh_loc", "primitive": "check_fresh", "args": {"sensor": loc[0], "timeout_ms": ms}},
-                {"id": "loc", "primitive": "read", "args": {"sensor": loc[0], "timeout_ms": ms}},
-                {"id": "loc_ok", "primitive": "classify", "args": {"check": "localization"}}]
+        return loc_steps(self.env, self.run_.view, self.setup)
 
     def _goal_steps(self, c):
-        p, goal = self.setup.policy, {"x": c.x, "y": c.y, "yaw": c.yaw}
-        return [{"id": "path", "primitive": "path_check", "args": {**goal, "timeout_ms": p.path_timeout_ms}},
-                {"id": "go", "primitive": "nav_goal", "args": {**goal, "timeout_ms": p.nav_timeout_ms}}]
+        return goal_steps(self.setup, {"x": c.x, "y": c.y, "yaw": c.yaw})
 
     async def _run_plan(self, steps, planner, rationale, probe=False):
         """Validate, log, publish and run one plan; {step id: output}. probe: a path_check that fails with a
@@ -387,12 +445,7 @@ class _Attempt:
     async def _look(self):
         k = self.round
         self.round += 1
-        pose_sensor = self.setup.pose
-        ms = fresh_timeout_ms(self.env, self.run_.view, pose_sensor)
-        steps = self._loc_steps() + [
-            {"id": "fresh_pose", "primitive": "check_fresh", "args": {"sensor": pose_sensor[0], "timeout_ms": ms}},
-            {"id": "pose", "primitive": "read", "args": {"sensor": pose_sensor[0], "timeout_ms": ms}},
-            {"id": "save", "primitive": "save_map", "args": {"name": f"map_{k}"}}]
+        steps = look_steps(self.env, self.run_.view, self.setup, k)
         out = await self._run_plan(steps, "template", f"look {k}: check localization, read the map pose and save "
                                                       f"the map, whose file gives the coverage of the area")
         try:
@@ -416,10 +469,7 @@ class _Attempt:
         probes = cd.prefilter(found, pose[0], pose[1], self.setup.policy.max_probes)
         survivors, rejected = [], list(rejected)
         if probes:
-            steps = self._loc_steps() + [
-                {"id": f"probe_{c.id}", "primitive": "path_check",
-                 "args": {"x": c.x, "y": c.y, "yaw": c.yaw, "timeout_ms": self.setup.policy.path_timeout_ms}}
-                for c in probes]
+            steps = probe_steps(self.env, self.run_.view, self.setup, [(c.id, c.x, c.y, c.yaw) for c in probes])
             out = await self._run_plan(steps, "template", f"round {k}: path_check the {len(probes)} best of "
                                                           f"{len(found)} frontier candidates (a pose without a "
                                                           f"planned path is never offered)", probe=True)
@@ -510,10 +560,7 @@ class _Attempt:
         return await _choose(self.env, self.ctx, self.log, self.skill, failure, options, NEXT)
 
     async def _back_off(self, c, choice, grid):
-        speed = self.setup.policy.backoff_speed_mps
-        back = {"id": "back", "primitive": "timed_move",
-                "args": {"v": -float(speed), "w": 0.0, "duration_s": round(BACKOFF_M / speed, 3)}}
-        steps = [back] + self._loc_steps() + self._goal_steps(c)
+        steps = [back_step(self.setup)] + self._loc_steps() + self._goal_steps(c)
         planner = "llm" if choice.source == "llm" else "template"
         why = (f"recovery: {BACK_OFF} chosen by "
                f"{'the LLM: ' + choice.rationale if planner == 'llm' else 'the fallback: ' + choice.rationale}; "
@@ -524,7 +571,7 @@ class _Attempt:
     async def _finish(self, stop, failure):
         setup, final = self.setup, None
         try:
-            out = await self._run_plan([{"id": "save", "primitive": "save_map", "args": {"name": "map_final"}}],
+            out = await self._run_plan([save_step("map_final")],
                                        "template", "save the final map: its file's coverage is the verdict")
             final = (out["save"]["name"], self._load(out["save"]["name"], "save"))
         except StepFailure as exc:
@@ -560,7 +607,7 @@ class _Attempt:
     async def _on_interrupt(self, reason):
         """After the instance stopped the car: save the partial map; {map_ref, coverage}. Raises when it cannot."""
         try:
-            out = await self._run_plan([{"id": "save", "primitive": "save_map", "args": {"name": "map_partial"}}],
+            out = await self._run_plan([save_step("map_partial")],
                                        "template", f"{reason}: save the partial map (the instance stopped the car)")
             name = out["save"]["name"]
             grid = self._load(name, "save")

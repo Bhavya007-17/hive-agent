@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""The A9 timeouts gate: the pinned Executive catalog gives every served skill the agent's worst-case time.
+
+    timeouts_check.py [--profile laptop|desktop]... [--catalog FILE] [--commit SHA] [--hive-repo DIR] [--root DIR]
+
+For every robot of fleet.<profile>.yaml and every skill its body serves (the body's skills this core implements:
+hive_agent.skills.registry, as the instance's served_skills), the agent's worst-case elapsed bound on the
+profile's arena is
+    run_skill skills  base.elapsed_bound, the A4 formula: (attempt_budget + 1) runs of the template plan, and per
+                      recovery the re-read wait and one LLM choice; navigate_to on a stand-in place (in memory, never
+                      written: the plan's time does not depend on the pose)
+    map_area          map_area.elapsed_bound: the time budget, the longest tail past the last budget check, the
+                      final save; the worst of perception.map_area.areas
+A step counts at its own timeout (save_map SAVE_MAP_TIMEOUT_S, timed_move its duration + settle), each plan adds
+LOCAL_STEP_S, each LLM choice the client's timeout; the transport's margins past a timeout are not counted
+(DECISIONS A9). The catalog is backend/hive_exec/catalog.py of the pinned Hive commit (scripts/pins.sh, read with
+git show), or a --catalog copy (the bad case). Each row is PASS when timeout_s >= the bound, FAIL when it is below
+or the served skill is not in the catalog, NOT CHECKED when the profile's fleet or arena file is missing, a body
+does not load, the skill cannot run on the profile (its precheck's reason) or timeout_s is not a number.
+Exit 0 only when every row is PASS; 2 when the catalog cannot be read."""
+import argparse
+import dataclasses
+import os
+import re
+import sys
+from pathlib import Path
+
+import contract_diff as cd
+from fleet import FleetError, load_fleet, validate_fleet
+
+ROOT = Path(__file__).resolve().parent.parent
+_AGENT_PACKAGE = str(ROOT / "hive_agent")
+if _AGENT_PACKAGE not in sys.path:  # the agent package is used from the checkout, not installed
+    sys.path.insert(0, _AGENT_PACKAGE)
+from hive_agent.body.loader import BodyLoadError, load_body  # noqa: E402
+from hive_agent.skills import base, map_area, navigate, registry  # noqa: E402
+from hive_agent.teach import model as teach_model  # noqa: E402
+
+PROFILES = ("laptop", "desktop")
+PASS, FAIL, NOT_CHECKED = "PASS", "FAIL", "NOT CHECKED"
+PROBE = "bound_probe"  # the id of every probe param: a plan's time does not depend on what it names
+PROBE_PARAMS = {"navigate_to": {"location_id": PROBE, "route_id": None},
+                "inspect_area": {"area_id": PROBE, "object_query": {"label": PROBE}},
+                "capture_image": {"area_id": PROBE},
+                "scan_route": {"route_id": PROBE}}
+_PIN = re.compile(r'^HIVE_COMMIT="\$\{HIVE_COMMIT:-([0-9a-f]{40})\}"', re.M)
+
+
+@dataclasses.dataclass(frozen=True)
+class Row:
+    profile: str
+    robot: str
+    skill: str
+    bound_s: float | None
+    timeout_s: float | None
+    verdict: str
+    note: str
+
+
+def seconds_of(value):
+    """A catalog timeout_s as skill_timeouts gives it (a number, 'default <n>', None, '<expr>'): seconds or None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value.startswith("default "):
+        try:
+            return float(value[len("default "):])
+        except ValueError:
+            return None
+    return None
+
+
+def catalog_timeouts(text):
+    """skill -> timeout_s seconds (None: not a number) of a catalog.py source."""
+    return {name: seconds_of(value) for name, value in cd.skill_timeouts(text).items()}
+
+
+def env_of(root, profile, robot_id):
+    body = load_body(Path(root) / "robots", robot_id, profile)
+    return base.SkillEnv(robot_id=robot_id, body=body, profile=profile, root=Path(root))
+
+
+def _stand_in_place(env, view):
+    """view with a place PROBE taught for this robot on its pose sensor: in memory only, never written."""
+    pose = env.sensor(navigate.POSE)
+    if pose is None:
+        raise base.StepFailure("not_ready", f"the body has no {navigate.POSE} sensor")
+    place = teach_model.PlaceTeach(
+        profile=env.profile, evidence="emulated" if env.profile == "laptop" else "observed",
+        taught_at="timeouts_check stand-in", sensor=pose[0], topic=pose[1], frame_id="map",
+        pose={"x": 0.0, "y": 0.0, "yaw": 0.0}, epoch=0, map={"id": PROBE, "path": PROBE, "sha256": "0" * 64})
+    places = {**view.teach.places, PROBE: {env.robot_id: place}}
+    return dataclasses.replace(view, teach=view.teach.model_copy(update={"places": places}))
+
+
+def skill_bound(env, view, name):
+    """(the worst-case elapsed seconds of one attempt of skill name, how it was bounded); StepFailure when the
+    skill cannot run on this body and profile."""
+    if name == "map_area":
+        policy = view.perception.map_area
+        if policy is None or not policy.areas:
+            raise base.StepFailure("not_ready", f"arena.{env.profile}.yaml has no perception.map_area areas")
+        bounds = {area: map_area.elapsed_bound(env, view, area) for area in sorted(policy.areas)}
+        worst = max(bounds, key=bounds.get)
+        return bounds[worst], (f"area {worst}: time_budget_s {policy.time_budget_s:g} + the longest tail + the "
+                               f"final save")
+    skill, note = registry.SKILLS[name], "A4 formula"
+    if name == "navigate_to":
+        view, note = _stand_in_place(env, view), note + " on a stand-in place"
+    run = base.Run(env, dict(PROBE_PARAMS[name]), "timeouts_check", "timeouts_check", view, None, None)
+    plan = skill.plan(run, "template", "timeouts_check: the elapsed bound of the template plan")
+    return base.elapsed_bound(plan, skill.attempt_budget), f"{note}, attempt_budget {skill.attempt_budget}"
+
+
+def _row(profile, robot_id, env, view, name, timeouts):
+    if name not in timeouts:
+        return Row(profile, robot_id, name, None, None, FAIL, "served, but not in the catalog")
+    timeout = seconds_of(timeouts[name])
+    try:
+        bound, note = skill_bound(env, view, name)
+    except base.StepFailure as failure:
+        return Row(profile, robot_id, name, None, timeout, NOT_CHECKED, f"{failure.code}: {failure.message}")
+    if timeout is None:
+        return Row(profile, robot_id, name, bound, None, NOT_CHECKED, "the catalog's timeout_s is not a number")
+    return Row(profile, robot_id, name, bound, timeout, PASS if timeout >= bound else FAIL, note)
+
+
+def _profile_rows(root, profile, timeouts):
+    def unchecked(note, robot="-"):
+        return [Row(profile, robot, "-", None, None, NOT_CHECKED, note)]
+
+    fleet_file, arena_file = root / f"fleet.{profile}.yaml", root / "arena" / f"arena.{profile}.yaml"
+    if not fleet_file.is_file():
+        return unchecked(f"{fleet_file.name} is missing")
+    if not arena_file.is_file():
+        return unchecked(f"arena/{arena_file.name} is missing: no arena to bound the skills on")
+    try:
+        data = load_fleet(fleet_file)
+    except FleetError as exc:
+        return unchecked(f"{fleet_file.name}: {exc}")
+    problems = validate_fleet(data, profile)
+    if problems:
+        return unchecked(f"{fleet_file.name}: {problems[0]}")
+    rows = []
+    for robot in data["robots"]:
+        rid = robot["id"]
+        try:
+            env = env_of(root, profile, rid)
+        except BodyLoadError as exc:
+            rows += unchecked(f"body: {exc}", rid)
+            continue
+        try:
+            view = env.view()
+        except teach_model.ArenaDataError as exc:
+            return unchecked(f"arena/{arena_file.name}: {exc}")
+        served = sorted(n for n in env.body.skills if n in registry.SKILLS)
+        rows += [_row(profile, rid, env, view, name, timeouts) for name in served]
+    return rows
+
+
+def check(root, profiles, timeouts):
+    """The rows of every profile: one per served skill of every robot (or one NOT CHECKED row and why)."""
+    return [row for profile in profiles for row in _profile_rows(Path(root), profile, timeouts)]
+
+
+def _num(value):
+    return "-" if value is None else f"{value:.1f}"
+
+
+def table(rows):
+    lines = [f"{'profile':<8} {'robot':<11} {'skill':<14} {'bound_s':>8} {'timeout_s':>9}  {'verdict':<11}  note"]
+    lines += [f"{r.profile:<8} {r.robot:<11} {r.skill:<14} {_num(r.bound_s):>8} {_num(r.timeout_s):>9}  "
+              f"{r.verdict:<11}  {r.note}" for r in rows]
+    return "\n".join(lines)
+
+
+def _pinned_commit():
+    text = (ROOT / "scripts" / "pins.sh").read_text(encoding="utf-8")
+    found = _PIN.search(text)
+    return os.environ.get("HIVE_COMMIT") or (found.group(1) if found else None)
+
+
+def _hive_repo():
+    if os.environ.get("HIVE"):
+        return os.environ["HIVE"]
+    return str(Path(os.environ.get("HIVE_WS") or Path.home() / "hive_ws") / "src" / "hive")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="timeouts_check", description=__doc__.split("\n")[0])
+    parser.add_argument("--profile", action="append", choices=PROFILES, help="a profile to check (repeat; "
+                                                                             "default: both)")
+    parser.add_argument("--catalog", help="a catalog.py copy to check instead of the pinned commit's")
+    parser.add_argument("--commit", help="the Hive commit (default: scripts/pins.sh HIVE_COMMIT)")
+    parser.add_argument("--hive-repo", help="the Hive checkout the commit is read from (default: scripts/pins.sh "
+                                            "HIVE)")
+    parser.add_argument("--root", default=str(ROOT), help="the agent repo (fleet files, robots/, arena/)")
+    args = parser.parse_args(argv)
+    if args.catalog:
+        text, label = Path(args.catalog).read_text(encoding="utf-8"), f"copy {args.catalog}"
+    else:
+        try:
+            src = cd.Source(args.commit or _pinned_commit(), repo=args.hive_repo or _hive_repo())
+        except cd.SourceError as exc:
+            print(f"timeouts_check: {exc}", file=sys.stderr)
+            return 2
+        text, label = src.read(cd.CATALOG), f"{src.label} {cd.CATALOG}"
+        if text is None:
+            print(f"timeouts_check: {cd.CATALOG} is not in {src.label}", file=sys.stderr)
+            return 2
+    rows = check(args.root, args.profile or list(PROFILES), catalog_timeouts(text))
+    print(f"timeouts_check: catalog {label}")
+    print(table(rows))
+    bad = [r for r in rows if r.verdict != PASS]
+    if rows and not bad:
+        print(f"timeouts_check: PASS ({len(rows)} served skills)")
+        return 0
+    counts = ", ".join(f"{sum(r.verdict == v for r in bad)} {v}" for v in (FAIL, NOT_CHECKED)
+                       if any(r.verdict == v for r in bad))
+    print(f"timeouts_check: FAIL ({counts} of {len(rows)} rows)")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

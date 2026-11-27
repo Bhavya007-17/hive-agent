@@ -505,8 +505,28 @@ async def run_primitive(run, step):
 # ------------------------------------------------------------------ the runner
 
 
-def _plan_seconds(plan):
-    return sum(s.args.get("timeout_ms", 0) for s in plan.steps) / 1000 + LOCAL_STEP_S
+def step_seconds(step):
+    """The most one step takes under the A4 accounting (a StepPlan step or its dict): its timeout_ms; save_map
+    SAVE_MAP_TIMEOUT_S; timed_move its duration_s + TIMED_MOVE_SETTLE_S; a local step 0 (LOCAL_STEP_S is per plan).
+    The transport's own margins past a timeout (AgenticROS read, snapshot) are not counted (DECISIONS A9)."""
+    primitive, args = (step["primitive"], step.get("args", {})) if isinstance(step, dict) else (step.primitive,
+                                                                                              step.args)
+    if primitive == "save_map":
+        return SAVE_MAP_TIMEOUT_S
+    if primitive == "timed_move":
+        return float(args["duration_s"]) + TIMED_MOVE_SETTLE_S
+    return args.get("timeout_ms", 0) / 1000
+
+
+def plan_seconds(steps):
+    """The most one plan takes: its steps and the LOCAL_STEP_S allowance for its local steps."""
+    return sum(step_seconds(s) for s in steps) + LOCAL_STEP_S
+
+
+def elapsed_bound(plan, budget):
+    """run_skill's deadline (the A4 formula): budget + 1 runs of the plan (a recovery re-plans the same steps) and,
+    per recovery, the re-read wait and one LLM choice (the client bounds a choice to its timeout)."""
+    return (budget + 1) * plan_seconds(plan.steps) + budget * (REREAD_WAIT_S + llm.DEFAULT_TIMEOUT_S)
 
 
 def _failed(failure, extra=None):
@@ -532,7 +552,7 @@ async def run_skill(skill, env, ctx, params):
         out = _failed(failure)
         log.write("outcome", status=out.status, error=out.error)
         return out
-    bound = (budget + 1) * _plan_seconds(plan) + budget * (REREAD_WAIT_S + llm.DEFAULT_TIMEOUT_S)
+    bound = elapsed_bound(plan, budget)
     deadline = time.monotonic() + bound
     log.write("bound", elapsed_bound_s=round(bound, 3))
     recovery = None
