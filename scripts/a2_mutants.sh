@@ -71,7 +71,8 @@ HLT=$'return Rejection(*pre)\n    if health.problems:'
 mutant no_health "$C/acceptance.py" "$HLT" "${HLT%if health*}if False:"
 mutant reset_keeps_attempts "$C/runstate.py" 'self._seen.clear()' 'pass'
 mutant rejection_not_stored "$C/runstate.py" 'self._rejections[attempt_id] = rejection.as_dict()' 'pass'
-mutant battery_made_up "$C/instance.py" '"battery_measured": False}' '"battery_measured": False, "battery_pct": 0.0}'
+# the status dict goes on after battery_measured (the A9 capabilities key)
+mutant battery_made_up "$C/instance.py" '"battery_measured": False,' '"battery_measured": False, "battery_pct": 0.0,'
 mutant no_timeout "$C/instance.py" 'if time.monotonic() >= deadline:' 'if False:'
 mutant no_accepted_first "$C/instance.py" 'self._feedback(handle, "accepted", 0.0)' 'pass'
 echo "A2 MUTANTS: $([ $failed -eq 0 ] && echo PASS || echo FAIL)"
