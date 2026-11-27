@@ -22,7 +22,9 @@ end       coverage reaches the target, no valid candidates remain, the time budg
           covers the target; below it is failed COVERAGE_INCOMPLETE with the partial map_ref. Result {area_id,
           coverage, map_ref, unknown_regions, goals_sent, failed_candidates}; on success also the observation
           {kind area_mapped, entity_id map:<area_id>, area_id, attrs {coverage, map_ref}} in observations_json
-          (A9: where the A8 Executive reads it first), never in result_json. The map's .yaml stays beside its .pgm
+          (A9: where the A8 Executive reads it first), never in result_json. map_ref names the area's map
+          (<maps dir>/area/<name>, grid.save_area_map: exactly the cells the coverage counts, so the Executive's
+          known_fraction of it is the coverage); the saved map stays beside it. Each .yaml stays beside its .pgm
 cancel    ctx.on_interrupt saves map_partial after the instance's safety stop: canceled {effect_committed: false,
           map_ref, coverage}. No effect is marked: mapping moves the car but changes nothing in the world"""
 import asyncio
@@ -581,7 +583,7 @@ class _Attempt:
         name, grid = final or self.last_map or (None, None)
         result = {"area_id": setup.area_id,
                   "coverage": None if grid is None else round(gd.coverage(grid, setup.area), 4),
-                  "map_ref": None if grid is None else gd.map_ref(name, self.env.root),
+                  "map_ref": None if grid is None else self._area_ref(name, grid),
                   "unknown_regions": None if grid is None else gd.unknown_regions(
                       grid, setup.area, math.ceil(setup.policy.region_min_m2 / grid.meta.resolution ** 2)),
                   "goals_sent": self.goals_sent, "failed_candidates": list(self.failed)}
@@ -599,6 +601,10 @@ class _Attempt:
         self.ctx.progress(1.0)
         return self._end(Outcome("succeeded", result, observations=[observation]))
 
+    def _area_ref(self, name, grid):
+        """map_ref of the area's map written from grid beside the saved map <name> (grid.save_area_map)."""
+        return gd.map_ref(gd.save_area_map(grid, self.setup.area, name), self.env.root)
+
     def _end(self, out):
         self.log.write("outcome", status=out.status, result=out.result, error=out.error,
                        observations=out.observations)
@@ -611,7 +617,7 @@ class _Attempt:
                                        "template", f"{reason}: save the partial map (the instance stopped the car)")
             name = out["save"]["name"]
             grid = self._load(name, "save")
-            extra = {"map_ref": gd.map_ref(name, self.env.root),
+            extra = {"map_ref": self._area_ref(name, grid),
                      "coverage": round(gd.coverage(grid, self.setup.area), 4)}
         except BaseException as exc:
             self.log.write("partial_map_failed", reason=reason, error=f"{type(exc).__name__}: {str(exc)[:200]}")

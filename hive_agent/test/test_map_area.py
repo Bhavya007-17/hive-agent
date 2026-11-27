@@ -13,6 +13,7 @@ import shutil
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 
+import numpy as np
 import pytest
 
 from hive_agent.act.agenticros import SERVICE_UNAVAILABLE, AgenticRosError, MissionResult
@@ -462,6 +463,7 @@ def test_a_map_that_stays_below_the_target_is_coverage_incomplete_with_the_parti
     res = r.out.result
     assert set(res) == {"area_id", "coverage", "map_ref", "unknown_regions", "goals_sent", "failed_candidates"}
     assert res["coverage"] < 0.95 and res["map_ref"]["id"] == "map_final" and res["unknown_regions"]
+    assert res["map_ref"]["path"].endswith("_maps/area/map_final.pgm")  # the partial map is the area's too
     assert "no valid candidates" in r.out.error["message"] and res["goals_sent"] >= 1
     assert r.out.observations == []
 
@@ -486,10 +488,18 @@ def test_map_area_maps_the_arena_and_verifies_the_coverage_from_the_saved_map(ro
     assert set(res) == {"area_id", "coverage", "map_ref", "unknown_regions", "goals_sent", "failed_candidates"}
     final = map_area.map_dir_of(env, "run-test", "1.t1.a1-test") / "map_final"
     assert res["coverage"] == round(gd.coverage(gd.load_map(final), ARENA), 4) and res["coverage"] >= 0.95
-    assert res["map_ref"] == gd.map_ref(final, root) and res["map_ref"]["path"].startswith("runs/run-test/")
+    # A9: map_ref names the area's map (area/map_final): exactly the cells the coverage counts, so the known
+    # fraction of the whole file the Executive serves is the reported coverage; the saved map stays beside it
+    area = final.parent / "area" / "map_final"
+    assert res["map_ref"] == gd.map_ref(area, root) and res["map_ref"]["path"].startswith("runs/run-test/")
+    crop = gd.load_map(area)
+    assert np.array_equal(crop.data, gd.area_view(gd.load_map(final), ARENA)[0])
+    assert round(float(np.count_nonzero(crop.data != gd.UNKNOWN)) / crop.data.size, 4) == res["coverage"]
     meta = final.parent / "map_final.yaml"  # the map's .yaml stays beside its .pgm, both under runs/
     assert meta.is_file() and "image: map_final.pgm" in meta.read_text(encoding="utf-8")
-    assert (root / res["map_ref"]["path"]).parent == meta.parent and res["map_ref"]["path"].endswith(".pgm")
+    area_meta = area.parent / "map_final.yaml"
+    assert area_meta.is_file() and "image: map_final.pgm" in area_meta.read_text(encoding="utf-8")
+    assert (root / res["map_ref"]["path"]).parent == area_meta.parent and res["map_ref"]["path"].endswith(".pgm")
     assert res["goals_sent"] == 1 and res["failed_candidates"] == [] and res["area_id"] == "arena"
     # A9: the Executive reads area_mapped from observations_json (A8 contract); result_json no longer carries it
     assert r.out.observations == [{"kind": "area_mapped", "entity_id": "map:arena", "area_id": "arena",
@@ -529,7 +539,8 @@ def test_a_cancel_mid_goal_saves_the_partial_map_and_commits_no_effect(root):
 
     extra = asyncio.run(asyncio.wait_for(main(), 20))
     partial = map_area.map_dir_of(env, "run-test", "1.t1.a1-test") / "map_partial"
-    assert extra == {"map_ref": gd.map_ref(partial, root), "coverage": round(gd.coverage(gd.load_map(partial), ARENA), 4)}
+    assert extra == {"map_ref": gd.map_ref(partial.parent / "area" / "map_partial", root),
+                     "coverage": round(gd.coverage(gd.load_map(partial), ARENA), 4)}
     assert car.capabilities()[-1] == "save_map" and car.saved[-1] == ("map_partial", "m0")
     assert ctx.effect_possible is False
     canceled = oc.interrupted("cancel", effect_possible=ctx.effect_possible)

@@ -130,6 +130,75 @@ def test_map_ref_names_the_image_by_path_and_sha256(tmp_path):
     assert ref["id"] == "m3" and ref["path"] == "m3.pgm" and len(ref["sha256"]) == 64
 
 
+# ------------------------------------------------------------------ the area's map (A9: the map the Executive serves)
+
+
+def _served_known_fraction(name):
+    """(width, height, known cells / all cells) of a written map, read here as the Executive reads it (the PGM bytes
+    and map_server's trinary rule with the yaml's thresholds), not through grid.load_map."""
+    import yaml
+    data = Path(f"{name}.pgm").read_bytes()
+    head, sep, body = data.partition(b"\n255\n")
+    magic, dims = head.split(b"\n", 1)
+    width, height = (int(v) for v in dims.split())
+    assert magic == b"P5" and sep and len(body) == width * height
+    meta = yaml.safe_load(Path(f"{name}.yaml").read_text(encoding="utf-8"))
+    occ = 1.0 - np.frombuffer(body, dtype=np.uint8) / 255.0
+    known = (occ > meta["occupied_thresh"]) | (occ < meta["free_thresh"])
+    return width, height, float(np.count_nonzero(known)) / (width * height)
+
+
+def test_the_area_map_holds_exactly_the_cells_coverage_counts(tmp_path):
+    base = copy_map(tmp_path)
+    before = (tmp_path / "m3.pgm").read_bytes(), (tmp_path / "m3.yaml").read_bytes()
+    g = gd.load_map(base)
+    name = gd.save_area_map(g, ARENA, base)
+    assert Path(name) == tmp_path / "area" / "m3"
+    crop, (view, _, _) = gd.load_map(name), gd.area_view(g, ARENA)
+    assert np.array_equal(crop.data, view)
+    assert gd.area_lattice(crop, ARENA) == (0, 0, view.shape[1], view.shape[0])
+    assert gd.coverage(crop, ARENA) == gd.coverage(g, ARENA)
+    width, height, known = _served_known_fraction(name)
+    assert (width, height) == (view.shape[1], view.shape[0])
+    assert known == pytest.approx(gd.coverage(g, ARENA), abs=1e-12)
+    assert ((tmp_path / "m3.pgm").read_bytes(), (tmp_path / "m3.yaml").read_bytes()) == before  # the full map stays
+
+
+def test_the_area_map_is_smaller_than_a_saved_map_that_reaches_past_the_area(tmp_path):
+    base = copy_map(tmp_path)
+    g = gd.load_map(base)
+    _, _, full = _served_known_fraction(base)
+    _, _, area = _served_known_fraction(gd.save_area_map(g, SQUARE, base))
+    assert area == pytest.approx(gd.coverage(g, SQUARE), abs=1e-12) and abs(full - area) > 0.01
+
+
+def test_area_cells_off_the_map_are_written_unknown(tmp_path):
+    g = grid_of(np.full((20, 20), gd.FREE, dtype=np.int8), origin=(0.5, 0.5))  # free from 0.5 to 1.5 m
+    area = gd.Area(0.0, 0.0, 1.0, 1.0)
+    name = gd.save_area_map(g, area, tmp_path / "maps" / "map_final")
+    crop = gd.load_map(name)
+    assert crop.data.shape == (20, 20) and (crop.meta.origin_x, crop.meta.origin_y) == (0.0, 0.0)
+    assert np.count_nonzero(crop.data == gd.FREE) == 100 and np.count_nonzero(crop.data == gd.UNKNOWN) == 300
+    assert gd.coverage(crop, area) == gd.coverage(g, area) == 0.25
+    assert _served_known_fraction(name)[2] == 0.25
+
+
+def test_the_area_map_yaml_names_its_own_image_beside_it(tmp_path):
+    base = copy_map(tmp_path)
+    name = gd.save_area_map(gd.load_map(base), ARENA, base)
+    meta = Path(f"{name}.yaml").read_text(encoding="utf-8")
+    assert "image: m3.pgm" in meta and "mode: trinary" in meta and "negate: 0" in meta
+    assert gd.map_ref(name, tmp_path)["path"] == "area/m3.pgm" and gd.map_ref(name, tmp_path)["id"] == "m3"
+    assert sorted(p.name for p in (tmp_path / "area").iterdir()) == ["m3.pgm", "m3.yaml"]  # no temporary left
+
+
+def test_an_area_without_cells_writes_no_area_map(tmp_path):
+    base = copy_map(tmp_path)
+    with pytest.raises(ValueError, match="no cells"):
+        gd.save_area_map(gd.load_map(base), gd.Area(1.0, 1.0, 1.0, 1.0), base)
+    assert not (tmp_path / "area").exists()
+
+
 # ------------------------------------------------------------------ coverage, known cells, unknown regions
 
 

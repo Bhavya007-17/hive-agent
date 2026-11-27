@@ -1,5 +1,5 @@
 """A saved map (map_saver's trinary .pgm + .yaml) as an OccupancyGrid-ordered array, and what map_area measures on
-it: coverage of an area, known cells near a point, unknown regions.
+it: coverage of an area, known cells near a point, unknown regions; and the area's own map file (save_area_map).
 
 Pure: no ROS, no MCP. The agent reads the map it judges from a file save_map wrote (AgenticROS truncates a /map
 message), so the file is also the evidence the result names (map_ref).
@@ -170,6 +170,39 @@ def coverage(grid, area):
     if view.size == 0:
         raise ValueError(f"area {area} has no cells at {grid.meta.resolution} m")
     return float(np.count_nonzero(view != UNKNOWN)) / view.size
+
+
+def _write_replacing(path, data):
+    """Write data beside path, then rename it into place: a reader never sees half a file."""
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def save_area_map(grid, area, name):
+    """Write the area's cells (area_view: a cell off the map is UNKNOWN) as <dir of name>/area/<stem of name>.pgm and
+    .yaml, and return that name. A map_saver trinary map (254 free, 0 occupied, 205 unknown; negate 0, free_thresh
+    0.196, occupied_thresh 0.65) whose origin is the corner of the area's first cell: every cell of the file is one
+    coverage() counts, so its known fraction over the whole file is the area's coverage (A9: the fraction the
+    Executive serves). The map at <name> is not touched. Raises ValueError on an area with no cells."""
+    view, mx0, my0 = area_view(grid, area)
+    if view.size == 0:
+        raise ValueError(f"area {area} has no cells at {grid.meta.resolution} m")
+    pixels = np.full(view.shape, 205, dtype=np.uint8)
+    pixels[view == FREE] = 254
+    pixels[view == OCCUPIED] = 0
+    m, out = grid.meta, Path(name).parent / "area" / Path(name).name
+    ox, oy, res = float(m.origin_x + mx0 * m.resolution), float(m.origin_y + my0 * m.resolution), float(m.resolution)
+    height, width = view.shape
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _write_replacing(Path(f"{out}.pgm"), b"P5\n%d %d\n255\n" % (width, height) + np.flipud(pixels).tobytes())
+    _write_replacing(Path(f"{out}.yaml"), (
+        f"image: {out.name}.pgm\nmode: trinary\nresolution: {res!r}\norigin: [{ox!r}, {oy!r}, 0]\nnegate: 0\n"
+        f"occupied_thresh: 0.65\nfree_thresh: 0.196\n").encode("utf-8"))
+    return out
 
 
 def known_near(grid, x, y, radius):
