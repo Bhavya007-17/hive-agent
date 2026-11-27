@@ -152,8 +152,13 @@ STARTED="$!:world"
 for row in "${CARS[@]}"; do
   read -r car domain port _ _ <<<"$row"
   say "starting the rosbridge of $car: domain $domain, ws://127.0.0.1:$port (log: $RUN_DIR/rosbridge_$car.log)"
-  ROS_DOMAIN_ID="$domain" setsid ros2 launch rosbridge_server rosbridge_websocket_launch.xml \
-    "port:=$port" address:=127.0.0.1 >"$RUN_DIR/rosbridge_$car.log" 2>&1 &
+  (  # the emulated car's environment is the laptop fleet's (scripts/ros_env.sh), also with --regression-on-desktop
+    export HIVE_FLEET=laptop
+    # shellcheck source=scripts/ros_env.sh
+    source "$HERE/ros_env.sh" "$car" || exit 1
+    [ "$ROS_DOMAIN_ID" = "$domain" ] || { echo "ros_env.sh gave $car domain $ROS_DOMAIN_ID, the config $domain"; exit 1; }
+    exec setsid ros2 launch rosbridge_server rosbridge_websocket_launch.xml "port:=$port" address:=127.0.0.1
+  ) >"$RUN_DIR/rosbridge_$car.log" 2>&1 &
   STARTED="$STARTED $!:rosbridge"
 done
 

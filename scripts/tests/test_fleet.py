@@ -1171,3 +1171,63 @@ def test_evidence_of_refuses_a_sim_robot_and_names_the_others():
     assert fleet.evidence_of(desktop_fleet()["robots"][0]) == "observed"
     with pytest.raises(fleet.FleetError, match="sim robot"):
         fleet.evidence_of(lap["robots"][-1])
+
+
+# ---------------------------------------------------- car_rmw (A9: the RMW of every process that talks to a car)
+
+
+def test_car_rmw_is_refused_on_the_laptop():
+    problems = fleet.validate_fleet(with_top(laptop_fleet(), car_rmw="rmw_cyclonedds_cpp"), "laptop")
+    assert_rejected(problems, "car_rmw is a desktop key")
+    assert any("ros_local_env.sh" in p for p in problems), problems
+
+
+@pytest.mark.parametrize("value", ["rmw_zenoh_cpp", "cyclonedds", "", 5, True, ["rmw_fastrtps_cpp"]])
+def test_desktop_car_rmw_must_be_a_dds_rmw_that_takes_static_peers(value):
+    problems = fleet.validate_fleet(with_top(desktop_fleet(), car_rmw=value), "desktop")
+    assert len(problems) == 1 and "car_rmw must be null (unset) or one of" in problems[0], problems
+
+
+@pytest.mark.parametrize("value", [None, *fleet.CAR_RMWS])
+def test_desktop_car_rmw_unset_or_a_dds_rmw_validates(value):
+    assert fleet.validate_fleet(with_top(desktop_fleet(), car_rmw=value), "desktop") == []
+
+
+def test_car_rmw_absent_validates_and_counts_as_unset():
+    assert "car_rmw" not in desktop_fleet()
+    assert fleet.validate_fleet(desktop_fleet(), "desktop") == []
+    with pytest.raises(fleet.FleetError, match="car_rmw is unset"):
+        fleet.car_rmw(desktop_fleet(filled=True), "desktop")
+
+
+def test_car_rmw_refused_while_unset_on_the_laptop_or_invalid_then_given():
+    with pytest.raises(fleet.FleetError, match="car_rmw is unset in fleet.desktop.yaml"):
+        fleet.car_rmw(with_top(desktop_fleet(filled=True), car_rmw=None), "desktop")
+    with pytest.raises(fleet.FleetError, match="ros_local_env.sh"):
+        fleet.car_rmw(laptop_fleet(), "laptop")
+    with pytest.raises(fleet.FleetError, match="does not validate"):
+        fleet.car_rmw(with_top(desktop_fleet(), car_rmw="rmw_zenoh_cpp"), "desktop")
+    given = with_top(desktop_fleet(filled=True), car_rmw="rmw_fastrtps_cpp")
+    assert fleet.car_rmw(given, "desktop") == "rmw_fastrtps_cpp"
+
+
+def test_the_real_desktop_fleet_leaves_car_rmw_unset_until_phase_d0():
+    data = fleet.load_fleet(REAL_DESKTOP)
+    assert "car_rmw" in data and data["car_rmw"] is None
+    with pytest.raises(fleet.FleetError, match="car_rmw is unset"):
+        fleet.car_rmw(data, "desktop")
+    assert "car_rmw" not in fleet.load_fleet(REAL_LAPTOP)
+
+
+def test_main_car_rmw_refuses_unset_and_the_laptop_then_prints(tmp_path, capsys):
+    root = make_root(tmp_path, laptop=laptop_fleet(), desktop=desktop_fleet(filled=True))
+    assert fleet.main(["--root", str(root), "car-rmw"], environ={"HIVE_FLEET": "desktop"}) == 1
+    refused = capsys.readouterr()
+    assert refused.out == "" and "car_rmw is unset" in refused.err
+    assert fleet.main(["--root", str(root), "car-rmw"], environ={"HIVE_FLEET": "laptop"}) == 1
+    refused = capsys.readouterr()
+    assert refused.out == "" and "ros_local_env.sh" in refused.err
+    given = with_top(desktop_fleet(filled=True), car_rmw="rmw_cyclonedds_cpp")
+    (root / "fleet.desktop.yaml").write_text(yaml.safe_dump(given, sort_keys=False))
+    assert fleet.main(["--root", str(root), "car-rmw"], environ={"HIVE_FLEET": "desktop"}) == 0
+    assert capsys.readouterr().out == "rmw_cyclonedds_cpp\n"

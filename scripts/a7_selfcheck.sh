@@ -77,10 +77,14 @@ source "$HERE/ros_local_env.sh"
 set +u; source "$HOME/hive_ws/install/setup.bash"; set -u
 # node for the AgenticROS MCP server each instance spawns (nvm, as scripts/pins.sh builds it)
 command -v node >/dev/null 2>&1 || { [ -s "$HOME/.nvm/nvm.sh" ] && { set +u; source "$HOME/.nvm/nvm.sh" >/dev/null; set -u; }; }
-CAR_DOMAIN="$("$PY" "$HERE/fleet.py" env "$CAR" | sed -n 's/^export ROS_DOMAIN_ID=//p')"
+# the car's ROS environment as env(1) arguments (scripts/ros_env.sh): this shell keeps its overlay
+car_env="$(bash "$HERE/ros_env.sh" "$CAR" 2>/dev/null)" \
+  || { say "no ROS environment for $CAR (scripts/ros_env.sh)"; echo "A7 SELF-CHECK: FAIL"; exit 1; }
+mapfile -t CAR_ENV <<<"$car_env"
+CAR_DOMAIN="$(sed -n 's/^ROS_DOMAIN_ID=//p' <<<"$car_env")"
 [ -n "$CAR_DOMAIN" ] || { say "no ROS domain for $CAR in the fleet"; echo "A7 SELF-CHECK: FAIL"; exit 1; }
 say "$CAR domain $CAR_DOMAIN, Hive domain $HIVE_DOMAIN"
-oncar() { ROS_DOMAIN_ID="$CAR_DOMAIN" "$@"; }
+oncar() { env "${CAR_ENV[@]}" "$@"; }
 mutate() {  # in, out, python expression on `doc`: a deliberately bad copy of a JSON evidence file
   "$PY" - "$1" "$2" "$3" <<'EOF'
 import json, sys

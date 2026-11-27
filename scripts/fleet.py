@@ -19,9 +19,14 @@ is known. url is https, commit is the full 40-hex pin, role is car | dependency;
 safe as a directory name (knowledge/fetch.py clones into knowledge/cache/<robot_id>/<name>). Both profiles must
 list the same repos (validate_pair). robot_repos() hands one robot's repos to knowledge/fetch.py and body.py.
 
+car_rmw (Phase A9, desktop only, optional): the RMW_IMPLEMENTATION of every process on the desktop that talks to
+a car (scripts/ros_env.sh), one of CAR_RMWS; null or absent = unset, and car_rmw() refuses it while unset
+(Phase D0 measures the cars' RMW). The laptop's RMW is scripts/ros_local_env.sh's, so the key is refused there.
+
     python3 scripts/fleet.py profile           print the active profile
     python3 scripts/fleet.py lint              validate both fleet files and the pair
     python3 scripts/fleet.py env <robot_id>    print eval-safe export lines for one robot
+    python3 scripts/fleet.py car-rmw           print the desktop's car-facing RMW (refused while unset)
 
 Common option: --root <dir> (default: the repo root) holds the fleet files and .env.
 Exit status: 0 ok, 1 refused / invalid, 2 usage error.
@@ -45,6 +50,10 @@ SIM_ROSBRIDGE_PORT = 9094
 LAPTOP_IP = "127.0.0.1"
 
 TOP_KEYS = ("schema", "profile", "hive_domain_id", "emulator_control_domain_id", "robots")
+TOP_OPTIONAL_KEYS = ("car_rmw",)
+# The RMWs the desktop's car-facing processes may use: DDS ones, which honour ROS_AUTOMATIC_DISCOVERY_RANGE and
+# ROS_STATIC_PEERS (scripts/ros_env.sh). rmw_zenoh_cpp discovers through its router instead: not offered.
+CAR_RMWS = ("rmw_cyclonedds_cpp", "rmw_fastrtps_cpp", "rmw_fastrtps_dynamic_cpp")
 ROBOT_REQUIRED_KEYS = ("id", "ip", "domain_id", "rosbridge_port", "emulated")
 ROBOT_OPTIONAL_KEYS = ("placeholder", "sim", "camera_topic", "camera_type", "repos")
 ROBOT_ID_PATTERN = r"[a-z][a-z0-9_]*"
@@ -292,8 +301,11 @@ def validate_fleet(data, profile):
     if not isinstance(data, dict):
         return [f"top level must be a mapping, got {_type_name(data)}"]
 
-    problems = [f"unknown key {k!r} at top level" for k in sorted(set(data) - set(TOP_KEYS), key=str)]
+    problems = [f"unknown key {k!r} at top level" for k in sorted(set(data) - set(TOP_KEYS + TOP_OPTIONAL_KEYS),
+                                                                   key=str)]
     problems += [f"missing key {k!r} at top level" for k in TOP_KEYS if k not in data]
+    if "car_rmw" in data:
+        problems += _car_rmw_problems(data["car_rmw"], profile)
 
     if "schema" in data and data["schema"] != SCHEMA:
         problems.append(f"schema must be {SCHEMA!r}, got {data['schema']!r}")
@@ -316,6 +328,30 @@ def validate_fleet(data, profile):
                     problems.append(f"robots[{index}] must be a mapping, got {_type_name(robot)} {robot!r}")
             problems += _uniqueness_problems(robots)
     return problems
+
+
+def _car_rmw_problems(value, profile):
+    if profile == "laptop":
+        return ["car_rmw is a desktop key (the laptop's RMW is scripts/ros_local_env.sh's)"]
+    if value is None or (isinstance(value, str) and value in CAR_RMWS):
+        return []
+    return [f"car_rmw must be null (unset) or one of {', '.join(CAR_RMWS)} (a DDS RMW that takes "
+            f"ROS_STATIC_PEERS), got {value!r}"]
+
+
+def car_rmw(data, profile):
+    """The RMW_IMPLEMENTATION of the desktop's car-facing processes (scripts/ros_env.sh). Raises FleetError on the
+    laptop, for a fleet that does not validate, and while car_rmw is unset (Phase D0 measures it)."""
+    if profile == "laptop":
+        raise FleetError("the laptop has no car_rmw: its RMW is scripts/ros_local_env.sh's")
+    problems = validate_fleet(data, profile)
+    if problems:
+        raise FleetError(f"fleet.{profile}.yaml does not validate ({len(problems)} problems): " + "; ".join(problems))
+    value = data.get("car_rmw")
+    if value is None:
+        raise FleetError("refused: car_rmw is unset in fleet.desktop.yaml (Phase D0 measures the cars' RMW, then "
+                         f"sets it to one of {', '.join(CAR_RMWS)})")
+    return value
 
 
 def _robots_by_id(data):
@@ -510,6 +546,7 @@ def _parser():
     sub.add_parser("lint", parents=[common], help="validate both fleet files and the pair check")
     env = sub.add_parser("env", parents=[common], help="print eval-safe export lines for one robot")
     env.add_argument("robot_id")
+    sub.add_parser("car-rmw", parents=[common], help="print the desktop's car-facing RMW (refused while unset)")
     return parser
 
 
@@ -527,7 +564,10 @@ def main(argv=None, environ=None):
             print(profile)
             return 0
         data = load_fleet(root / f"fleet.{profile}.yaml")
-        output = "\n".join(env_lines(robot_env(data, profile, args.robot_id))) + "\n"
+        if args.command == "car-rmw":
+            output = car_rmw(data, profile) + "\n"
+        else:
+            output = "\n".join(env_lines(robot_env(data, profile, args.robot_id))) + "\n"
     except FleetError as exc:
         print(f"fleet.py: {exc}", file=sys.stderr)
         return 1

@@ -5,8 +5,9 @@
 #
 #   scripts/car_stack_up.sh [--robot ID]... [--no-floor]
 #
-# First every car is planned, and any refusal stops the script before anything starts: its ROS environment (laptop:
-# scripts/ros_local_env.sh, desktop: /opt/ros/jazzy; then scripts/fleet_env.sh <id>, which refuses a placeholder),
+# First every car is planned, and any refusal stops the script before anything starts: its ROS environment
+# (scripts/ros_env.sh <id>: laptop scripts/ros_local_env.sh, desktop the fleet's car_rmw and the car's ip; it
+# refuses a placeholder and an unset car_rmw),
 # its guard params (scripts/car_params.py --root <fleet root> guard <id> [--no-floor] --out
 # runs/car_stack/<timestamp>/<id>.guard.json)
 # and a look at its domain (refused when a node named hive_cmd_guard is already there). It also refuses while a guard
@@ -16,7 +17,7 @@
 # log lines are printed and everything started here is stopped (SIGINT, then TERM, then KILL).
 #
 # Tests only, printed loudly when set: HIVE_CAR_PARAMS_CMD replaces "python scripts/car_params.py";
-# HIVE_FLEET_ROOT is the directory of the fleet files and .env (as for scripts/fleet_env.sh).
+# HIVE_FLEET_ROOT is the directory of the fleet files and .env (as for scripts/ros_env.sh).
 #
 # State: runs/car_stack/<timestamp>/ (params, logs) and runs/car_stack/current.env (read by car_stack_down.sh).
 # Last line: CAR STACK: UP or CAR STACK: FAIL. Exit status: 0 up, 1 fail, 2 usage.
@@ -158,7 +159,7 @@ case "$profile" in
     # shellcheck disable=SC1091
     source /opt/ros/jazzy/setup.bash
     set -u
-    say "profile HIVE_FLEET=$profile  RMW=${RMW_IMPLEMENTATION:-the Jazzy default}: the real cars" ;;
+    say "profile HIVE_FLEET=$profile  RMW per car: fleet.desktop.yaml car_rmw (scripts/ros_env.sh): the real cars" ;;
 esac
 
 # --- 2. the cars --------------------------------------------------------------------------------------------------
@@ -214,16 +215,16 @@ RUN_DIR="$STATE_DIR/$(date +%Y%m%dT%H%M%S)"
 mkdir -p "$RUN_DIR"
 declare -A DOMAIN
 for car in "${CARS[@]}"; do
-  lines="$(bash "$HERE/fleet_env.sh" "$car" 2>&1)" \
+  lines="$(bash "$HERE/ros_env.sh" "$car" 2>&1)" \
     || { say "REFUSED: no ROS environment for $car: $lines"; verdict_fail; }
-  DOMAIN[$car]="$(sed -n 's/^export ROS_DOMAIN_ID=\([0-9]*\)$/\1/p' <<<"$lines")"
-  [ -n "${DOMAIN[$car]}" ] || { say "REFUSED: fleet_env.sh gave $car no ROS_DOMAIN_ID: $lines"; verdict_fail; }
+  DOMAIN[$car]="$(sed -n 's/^ROS_DOMAIN_ID=\([0-9]*\)$/\1/p' <<<"$lines")"
+  [ -n "${DOMAIN[$car]}" ] || { say "REFUSED: ros_env.sh gave $car no ROS_DOMAIN_ID: $lines"; verdict_fail; }
   params="$RUN_DIR/$car.guard.json"
   say "\$ ${PARAMS_CMD[*]##*/} --root $FLEET_ROOT guard $car ${NO_FLOOR[*]} --out $params"
   out="$("${PARAMS_CMD[@]}" --root "$FLEET_ROOT" guard "$car" "${NO_FLOOR[@]}" --out "$params" 2>&1)" \
     || { say "REFUSED: the guard params of $car were not written: $out"; verdict_fail; }
   [ -s "$params" ] || { say "REFUSED: the params resolver wrote no $params (it said: $out)"; verdict_fail; }
-  look="$(source "$HERE/fleet_env.sh" "$car" 2>/dev/null && probe look "${DOMAIN[$car]}" "$LOOK_S")" \
+  look="$(source "$HERE/ros_env.sh" "$car" 2>/dev/null && probe look "${DOMAIN[$car]}" "$LOOK_S")" \
     || { say "cannot look at ROS domain ${DOMAIN[$car]} ($car): ${look:-no answer}"; verdict_fail; }
   read -r guards seen <<<"$look"
   say "domain ${DOMAIN[$car]} ($car): $guards nodes named hive_cmd_guard among $seen nodes seen"
@@ -237,8 +238,8 @@ done
 for car in "${CARS[@]}"; do
   log="$RUN_DIR/$car.guard.log"
   (
-    # shellcheck source=scripts/fleet_env.sh
-    source "$HERE/fleet_env.sh" "$car" || exit 1
+    # shellcheck source=scripts/ros_env.sh
+    source "$HERE/ros_env.sh" "$car" || exit 1
     export PYTHONPATH="$ROOT/hive_car_stack${PYTHONPATH:+:$PYTHONPATH}"
     exec setsid "$PY" -m hive_car_stack.cmd_guard --params "$RUN_DIR/$car.guard.json"
   ) >"$log" 2>&1 &
@@ -249,7 +250,7 @@ declare -A FLOOR
 for entry in $STARTED; do
   pid="${entry%%:*}"
   car="${entry##*:}"
-  answer="$(source "$HERE/fleet_env.sh" "$car" 2>/dev/null && probe state "${DOMAIN[$car]}" "$pid" "$READY_TIMEOUT_S")"
+  answer="$(source "$HERE/ros_env.sh" "$car" 2>/dev/null && probe state "${DOMAIN[$car]}" "$pid" "$READY_TIMEOUT_S")"
   if [ $? -ne 0 ] || ! kill -0 "$pid" 2>/dev/null; then
     say "the guard of $car is not up: $(tail -1 <<<"$answer")"
     say "last lines of $RUN_DIR/$car.guard.log:"

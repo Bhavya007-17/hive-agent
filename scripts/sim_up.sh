@@ -5,7 +5,7 @@
 #   e.g. scripts/sim_up.sh sim_amr_01 synapse_sim sim_amr.launch.py gui:=false
 #
 # The launch is the robot's own (`ros2 launch <package> <launch file> [args]`, from the installed workspace,
-# ~/hive_ws/install) in the robot's ROS domain (scripts/fleet_env.sh <robot_id>), with Gazebo transport kept on
+# ~/hive_ws/install) in the robot's ROS domain (scripts/ros_env.sh <robot_id>), with Gazebo transport kept on
 # this machine and apart from any other simulation: GZ_IP=127.0.0.1, GZ_PARTITION=<robot_id>. Then one rosbridge
 # on the robot's port, bound to 127.0.0.1, as for every car. Nothing here names a robot: the topics it waits for
 # come from robots/<robot_id>.yaml (scripts/car_params.py).
@@ -71,8 +71,9 @@ trap on_exit EXIT
 
 # --- 1. the robot: a sim robot of the active fleet, its environment and its body's topics ----------------
 [ -x "$PY" ] || { say "no $PY: create the venv first (CLAUDE.md)"; verdict_fail; }
-# shellcheck source=scripts/ros_local_env.sh
-source "$HERE/ros_local_env.sh"
+# the robot's ROS environment first, then the overlay, which must stay in front of the ROS base
+# shellcheck source=scripts/ros_env.sh
+source "$HERE/ros_env.sh" "$ROBOT" || { say "REFUSED: no ROS environment for $ROBOT"; verdict_fail; }
 set +u; source "$HIVE_WS/install/setup.bash"; set -u
 plan="$("$PY" - "$HERE" "$ROOT" "$ROBOT" <<'EOF' 2>&1
 import os
@@ -109,8 +110,6 @@ PROFILE="$(sed -n 's/^PROFILE //p' <<<"$plan")"
 PORT="$(sed -n 's/^PORT //p' <<<"$plan")"
 read -r CMD_TOPIC _ <<<"$(sed -n 's/^CMD //p' <<<"$plan")"
 mapfile -t SENSORS < <(sed -n 's/^SENSOR //p' <<<"$plan")
-env_lines="$(bash "$HERE/fleet_env.sh" "$ROBOT")" || { say "REFUSED: scripts/fleet_env.sh $ROBOT: $env_lines"; verdict_fail; }
-eval "$env_lines"
 export GZ_IP=127.0.0.1 GZ_PARTITION="$ROBOT"
 say "profile $PROFILE  robot $ROBOT (sim, not hardware)  domain $ROS_DOMAIN_ID  rosbridge ws://127.0.0.1:$PORT"
 say "launch: ros2 launch ${LAUNCH[*]}  (GZ_IP=$GZ_IP GZ_PARTITION=$GZ_PARTITION)"

@@ -9,7 +9,7 @@ no velocity: it only shows whether a cancel request reaches the action server.
 
 Events (serve): ready, goal_received {frame, x, y}, goal_executing {goal_id}, cancel_requested {goal_id},
 goal_end {goal_id, state: CANCELED|SUCCEEDED, after_s}. Every line carries ts (wall clock, s).
-Run it with the car's ROS environment (scripts/ros_local_env.sh and the car's ROS_DOMAIN_ID).
+Run it with the car's ROS environment (scripts/ros_env.sh <robot_id>).
 """
 import argparse
 import json

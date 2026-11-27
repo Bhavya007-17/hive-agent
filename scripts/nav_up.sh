@@ -45,15 +45,10 @@ mkdir -p "$OUT"
 start="$("$PY" -c 'import json,sys; s=json.load(open(sys.argv[1]))["start_pose"]; print(s["x"], s["y"], s["yaw"], "("+s["source"]+")")' "$OUT/params/nav-params.json")"
 say "$ROBOT ($profile): SLAM starts at the start mark $start: the car must stand there"
 
-if [ "$profile" = laptop ]; then
-  # shellcheck source=scripts/ros_local_env.sh
-  source "$HERE/ros_local_env.sh"
-else
-  set +u; source /opt/ros/jazzy/setup.bash; set -u
-fi
-# shellcheck source=scripts/fleet_env.sh
-source "$HERE/fleet_env.sh" "$ROBOT" || { say "REFUSED: no ROS environment for $ROBOT"; fail; }
-say "domain $ROS_DOMAIN_ID"
+# the car's ROS environment: laptop scripts/ros_local_env.sh, desktop the fleet's car_rmw and the car's ip
+# shellcheck source=scripts/ros_env.sh
+source "$HERE/ros_env.sh" "$ROBOT" || { say "REFUSED: no ROS environment for $ROBOT"; fail; }
+say "domain $ROS_DOMAIN_ID  RMW $RMW_IMPLEMENTATION"
 
 # probe look            -> "<slam/bt nodes> <guard_state seen 0|1>"
 # probe ready <pid> <s> -> waits for localization ok + both action servers while <pid> lives

@@ -4,7 +4,7 @@
 # fleet.laptop.yaml and fleet.desktop.yaml MUST list the same robot ids with the same
 # domain_id and rosbridge_port; only ip / emulated / placeholder differ between them.
 #   check:  python3 scripts/fleet.py lint
-#   use:    source scripts/fleet_env.sh <robot_id>
+#   use:    source scripts/ros_env.sh <robot_id>   (every script that talks to a car goes through it)
 #
 # Reserved: ROS domain 77 = Hive, 99 = emulator control; ports 9091-9093 = one rosbridge per car,
 # 9094 = the rosbridge of the sim robot.
@@ -15,10 +15,15 @@
 # (and the same domain_id in fleet.laptop.yaml), then set placeholder: false.
 #
 # repos: the car's code (see fleet.laptop.yaml); both fleet files must list the same repos.
+#
+# car_rmw: the RMW_IMPLEMENTATION of every process here that talks to a car (scripts/ros_env.sh): one of
+# rmw_cyclonedds_cpp, rmw_fastrtps_cpp, rmw_fastrtps_dynamic_cpp (DDS: LOCALHOST discovery + ROS_STATIC_PEERS).
+# PLACEHOLDER: null until Phase D0 measures the cars' RMW; scripts/ros_env.sh refuses every car while it is null.
 schema: hive.fleet.v1
 profile: desktop
 hive_domain_id: 77
 emulator_control_domain_id: 99
+car_rmw: null             # PLACEHOLDER: the real cars' RMW, measured in Phase D0
 robots:
   - id: camera_01
     ip: null              # PLACEHOLDER: the real car's IP

@@ -37,8 +37,9 @@ CONFIG="$ROOT/agenticros/configs/$PROFILE/$ROBOT.json"
 OUT="${OUT:-$ROOT/runs/a6/cancel_probe/$(date -u +%Y%m%dT%H%M%SZ)}"
 mkdir -p "$OUT/home"
 
-source "$HERE/ros_local_env.sh"
-export ROS_DOMAIN_ID="$DOMAIN"
+# shellcheck source=scripts/ros_env.sh
+source "$HERE/ros_env.sh" "$ROBOT" || { echo "REFUSED: no ROS environment for $ROBOT"; exit 1; }
+[ "$ROS_DOMAIN_ID" = "$DOMAIN" ] || { echo "REFUSED: ros_env.sh gave domain $ROS_DOMAIN_ID, car_params $DOMAIN"; exit 1; }
 if ! command -v node >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; then set +u; source "$HOME/.nvm/nvm.sh"; set -u; fi
 if ss -ltn | grep -qE "127\.0\.0\.1:$PORT\b|:$PORT\s"; then
   echo "REFUSED: port $PORT already listens (emulators or a car stack up?): stop them first"; exit 1

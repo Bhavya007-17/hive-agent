@@ -6,7 +6,7 @@
 # domain_id and rosbridge_port; only ip / emulated / placeholder (and the emulator's camera keys
 # below) differ between them.
 #   check:  python3 scripts/fleet.py lint
-#   use:    source scripts/fleet_env.sh <robot_id>
+#   use:    source scripts/ros_env.sh <robot_id>   (scripts/ros_local_env.sh + the robot's domain)
 #
 # repos: the car's code, cloned read-only at `commit` into knowledge/cache/<robot_id>/<name>/ by
 # knowledge/fetch.py and indexed by `scripts/hive-agent index` (never built or run). role car = the car's own
