@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """HIVE Phase A10: where the observer parks to see the tracked car's route (docs/TRACKING.md, observer placement).
 
-The observer (lidar_01) must stand still while it tracks a car (gripper_01), so it is parked first at a taught place
+The observer (the LiDAR car) must stand still while it tracks the gripper car, so it is parked first at a taught place
 of its own. This tool ranks the arena's zones (teach places are zone ids) for that: on the observer's own saved map
 it ray-casts samples of the tracked car's route (the route's waypoints, then the approach from its end to the centre
 of its `to` zone) from every candidate parking pose and reports the visible fraction of each zone's best one.
