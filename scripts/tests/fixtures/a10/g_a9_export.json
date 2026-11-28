@@ -1,0 +1,1928 @@
+{
+ "schema_version": "hive.run-export.v1",
+ "exported_at": 1795812967.464864,
+ "catalog": {
+  "note": "synthetic fixture values (fake fleet); not measured on hardware",
+  "skills": {
+   "navigate_to": {
+    "kind": "navigate_to",
+    "signature": "navigate_to(location_id, route_id|null)",
+    "description": "Drive to a named location. Moving between pickup_zone and dropoff_zone requires route_id=pickup_corridor and a fresh observation that the corridor is clear.",
+    "duration_s": 4.0,
+    "energy_pct": 3.0,
+    "effect_commit": "robot reports arrival at location_id",
+    "timeout_s": 240.0
+   },
+   "inspect_area": {
+    "kind": "inspect_area",
+    "signature": "inspect_area(area_id, object_query)",
+    "description": "Camera looks for objects matching a label in an area it can observe. May succeed with nothing found.",
+    "duration_s": 3.0,
+    "energy_pct": 1.0,
+    "effect_commit": "observation report accepted",
+    "timeout_s": 60.0
+   },
+   "capture_image": {
+    "kind": "capture_image",
+    "signature": "capture_image(area_id)",
+    "description": "Camera captures an image of an observable area.",
+    "duration_s": 2.0,
+    "energy_pct": 0.5,
+    "effect_commit": "image report accepted",
+    "timeout_s": 60.0
+   },
+   "scan_route": {
+    "kind": "scan_route",
+    "signature": "scan_route(route_id)",
+    "description": "Lidar scans a route it can observe and reports clear or blocked. May succeed with a blocked result.",
+    "duration_s": 3.0,
+    "energy_pct": 1.0,
+    "effect_commit": "scan report accepted",
+    "timeout_s": 60.0
+   },
+   "pick_object": {
+    "kind": "pick_object",
+    "signature": "pick_object(object_id)",
+    "description": "Gripper picks a uniquely observed object at its current location.",
+    "duration_s": 3.0,
+    "energy_pct": 2.0,
+    "effect_commit": "gripper confirms object held",
+    "timeout_s": 300.0
+   },
+   "place_object": {
+    "kind": "place_object",
+    "signature": "place_object(object_id, location_id)",
+    "description": "Gripper releases the held object at its current location (= location_id).",
+    "duration_s": 2.0,
+    "energy_pct": 1.0,
+    "effect_commit": "gripper confirms release at location_id",
+    "timeout_s": 120.0
+   },
+   "map_area": {
+    "kind": "map_area",
+    "signature": "map_area(area_id)",
+    "description": "Lidar explores an area it can map and saves an occupancy map; reports coverage. May fail with a partial map (coverage below target).",
+    "duration_s": 6.0,
+    "energy_pct": 4.0,
+    "effect_commit": "robot reports a saved map with coverage >= target",
+    "timeout_s": 480.0
+   }
+  },
+  "robots": [
+   {
+    "robot_id": "camera_01",
+    "display_name": "Camera RC Car",
+    "preset": "cameraRcCar",
+    "skills": [
+     "inspect_area",
+     "capture_image",
+     "navigate_to"
+    ],
+    "start_location": "camera_post",
+    "reachable_locations": [
+     "camera_post"
+    ],
+    "observable_areas": [
+     "work_area",
+     "pickup_zone"
+    ],
+    "observable_routes": [],
+    "map_areas": [],
+    "payload_limit_kg": 0.0,
+    "capacity": 0,
+    "adapter": {
+     "fake": "camera_01",
+     "ros_action": "/camera_01/execute_skill"
+    },
+    "notes": "Identifies trusted object profiles; does not measure mass from pixels.",
+    "sensors": [
+     "rgb_camera"
+    ],
+    "localization": "fixed at camera_post (synthetic)"
+   },
+   {
+    "robot_id": "lidar_01",
+    "display_name": "LiDAR RC Car",
+    "preset": "lidarRcCar",
+    "skills": [
+     "scan_route",
+     "navigate_to",
+     "map_area"
+    ],
+    "start_location": "lidar_post",
+    "reachable_locations": [
+     "lidar_post"
+    ],
+    "observable_areas": [],
+    "observable_routes": [
+     "pickup_corridor"
+    ],
+    "map_areas": [
+     "arena"
+    ],
+    "payload_limit_kg": 0.0,
+    "capacity": 0,
+    "adapter": {
+     "fake": "lidar_01",
+     "ros_action": "/lidar_01/execute_skill"
+    },
+    "notes": "",
+    "sensors": [
+     "2d_lidar"
+    ],
+    "localization": "fixed at lidar_post (synthetic)"
+   },
+   {
+    "robot_id": "gripper_01",
+    "display_name": "Gripper RC Car",
+    "preset": "gripperRcCar",
+    "skills": [
+     "pick_object",
+     "place_object",
+     "navigate_to"
+    ],
+    "start_location": "dropoff_zone",
+    "reachable_locations": [
+     "dropoff_zone",
+     "pickup_zone"
+    ],
+    "observable_areas": [],
+    "observable_routes": [],
+    "map_areas": [],
+    "payload_limit_kg": 0.25,
+    "capacity": 1,
+    "adapter": {
+     "fake": "gripper_01",
+     "ros_action": "/gripper_01/execute_skill"
+    },
+    "notes": "",
+    "sensors": [],
+    "localization": "no onboard camera or LiDAR; in simulation it drives between named poses by dead reckoning; it cannot detect obstacles or confirm its position itself (synthetic)"
+   }
+  ],
+  "locations": [
+   {
+    "location_id": "work_area",
+    "label": "Work area",
+    "kind": "area",
+    "x": 70,
+    "y": 30,
+    "within": null
+   },
+   {
+    "location_id": "pickup_zone",
+    "label": "Pickup zone",
+    "kind": "zone",
+    "x": 72,
+    "y": 34,
+    "within": "work_area"
+   },
+   {
+    "location_id": "dropoff_zone",
+    "label": "Drop-off zone",
+    "kind": "zone",
+    "x": 15,
+    "y": 70,
+    "within": null
+   },
+   {
+    "location_id": "camera_post",
+    "label": "Camera post",
+    "kind": "post",
+    "x": 80,
+    "y": 10,
+    "within": null
+   },
+   {
+    "location_id": "lidar_post",
+    "label": "LiDAR post",
+    "kind": "post",
+    "x": 40,
+    "y": 82,
+    "within": null
+   }
+  ],
+  "routes": [
+   {
+    "route_id": "pickup_corridor",
+    "a": "dropoff_zone",
+    "b": "pickup_zone",
+    "bidirectional": true
+   }
+  ],
+  "object_profiles": {
+   "red_block": {
+    "label": "red_block",
+    "mass_kg": 0.1,
+    "description": "small red foam block (compatible profile)",
+    "aliases": [
+     "red_box",
+     "red_cube",
+     "red_brick"
+    ],
+    "synthetic": true
+   },
+   "blue_block": {
+    "label": "blue_block",
+    "mass_kg": 0.1,
+    "description": "small blue foam block",
+    "aliases": [
+     "blue_box",
+     "blue_cube",
+     "blue_brick"
+    ],
+    "synthetic": true
+   },
+   "green_block": {
+    "label": "green_block",
+    "mass_kg": 0.1,
+    "description": "small green foam block",
+    "aliases": [
+     "green_box",
+     "green_cube",
+     "green_brick"
+    ],
+    "synthetic": true
+   },
+   "duck": {
+    "label": "duck",
+    "mass_kg": 0.05,
+    "description": "rubber toy duck",
+    "aliases": [
+     "rubber_duck",
+     "toy_duck",
+     "rubber_ducky"
+    ],
+    "synthetic": true
+   },
+   "tennis_ball": {
+    "label": "tennis_ball",
+    "mass_kg": 0.06,
+    "description": "tennis ball",
+    "aliases": [
+     "tennisball",
+     "yellow_ball"
+    ],
+    "synthetic": true
+   },
+   "traffic_cone": {
+    "label": "traffic_cone",
+    "mass_kg": 0.2,
+    "description": "small orange traffic cone",
+    "aliases": [
+     "cone",
+     "safety_cone",
+     "orange_cone"
+    ],
+    "synthetic": true
+   },
+   "rc_car": {
+    "label": "rc_car",
+    "mass_kg": 1.2,
+    "description": "remote-control toy car (over the gripper payload)",
+    "aliases": [
+     "toy_car",
+     "rc_truck",
+     "rc_vehicle",
+     "remote_control_car"
+    ],
+    "synthetic": true
+   },
+   "cardboard_box": {
+    "label": "cardboard_box",
+    "mass_kg": 0.4,
+    "description": "small cardboard box",
+    "aliases": [
+     "carton",
+     "shipping_box"
+    ],
+    "synthetic": true
+   },
+   "water_bottle": {
+    "label": "water_bottle",
+    "mass_kg": 0.5,
+    "description": "full plastic water bottle",
+    "aliases": [
+     "bottle",
+     "plastic_bottle"
+    ],
+    "synthetic": true
+   }
+  },
+  "battery": {
+   "start_pct": 80.0,
+   "reserve_pct": 20.0
+  }
+ },
+ "run_id": "run-a7950894",
+ "scenario": "unknown",
+ "faults": [],
+ "sim": {
+  "world": "fixed",
+  "seed": null
+ },
+ "gateway": {
+  "kind": "synapse",
+  "label": "AgenticROS / Corebrum Synapse bridge",
+  "verified_transport": true,
+  "connected": true,
+  "detail": "@corebrum/core 0.8.16 @ Synapse 6f7b7840e2, patch corebrum-core-rosbridge-actions.v2.patch, rosbridge ws://127.0.0.1:9090; 2 round trip(s) this run",
+  "simulated": true,
+  "fleet": {
+   "schema": "hive.fleet-report.v1",
+   "kind": "hive_agent",
+   "profile": "laptop",
+   "evidence": "emulated",
+   "agent_commit": "64fb6df"
+  }
+ },
+ "planners": {
+  "llm": {
+   "kind": "llm",
+   "role": "executive",
+   "configured": true,
+   "provider": "groq",
+   "provider_label": "Groq",
+   "provider_kind": "openai_compatible",
+   "model": "openai/gpt-oss-120b",
+   "endpoint": "https://api.groq.com/openai/v1",
+   "fallbacks": [],
+   "prompt_version": "hive.prompt.v3.5",
+   "settings": {
+    "provider_kind": "openai_compatible",
+    "structured_mode": "json_schema",
+    "temperature": 0.2,
+    "top_p": 0.8,
+    "top_k": null,
+    "seed": 1234,
+    "max_tokens": 3072,
+    "timeout_s": 60.0,
+    "enable_thinking": false
+   },
+   "probe": {
+    "ok": true,
+    "provider_id": "groq",
+    "kind": "openai_compatible",
+    "base_url": "https://api.groq.com/openai/v1",
+    "model": "openai/gpt-oss-120b",
+    "checked_at": 1795812844.9783492,
+    "latency_ms": 1794.8,
+    "models": {
+     "ok": true,
+     "served": [
+      "allam-2-7b",
+      "canopylabs/orpheus-arabic-saudi",
+      "canopylabs/orpheus-v1-english",
+      "meta-llama/llama-prompt-guard-2-22m",
+      "meta-llama/llama-prompt-guard-2-86m",
+      "openai/gpt-oss-120b",
+      "openai/gpt-oss-20b",
+      "openai/gpt-oss-safeguard-20b",
+      "qwen/qwen3.8-27b",
+      "whisper-large-v3",
+      "whisper-large-v3-turbo"
+     ],
+     "model_listed": true,
+     "error": ""
+    },
+    "chat": {
+     "ok": true,
+     "latency_ms": 369.1,
+     "model_echo": "openai/gpt-oss-120b",
+     "error": ""
+    },
+    "schema_roundtrip": {
+     "ok": true,
+     "latency_ms": 1226.1,
+     "error": "",
+     "errors": []
+    },
+    "error": ""
+   },
+   "live_enabled": true,
+   "problems": []
+  },
+  "baseline": {
+   "kind": "baseline",
+   "label": "Baseline (no LLM)",
+   "live_enabled": true
+  }
+ },
+ "default_planner": "baseline",
+ "robots": [
+  {
+   "robot_id": "camera_01",
+   "display_name": "Camera RC Car",
+   "preset": "cameraRcCar",
+   "skills": [
+    "inspect_area",
+    "capture_image",
+    "navigate_to"
+   ],
+   "start_location": "camera_post",
+   "reachable_locations": [
+    "camera_post"
+   ],
+   "observable_areas": [
+    "work_area",
+    "pickup_zone"
+   ],
+   "observable_routes": [],
+   "map_areas": [],
+   "payload_limit_kg": 0.0,
+   "capacity": 0,
+   "adapter": {
+    "fake": "camera_01",
+    "ros_action": "/camera_01/execute_skill"
+   },
+   "notes": "Identifies trusted object profiles; does not measure mass from pixels.",
+   "sensors": [
+    "rgb_camera"
+   ],
+   "localization": "fixed at camera_post (synthetic)",
+   "state": {
+    "robot_id": "camera_01",
+    "location_id": "camera_post",
+    "battery_pct": null,
+    "health": "ok",
+    "available": true,
+    "current_attempt_id": null,
+    "carried_object": null,
+    "last_update": 1795812870.9963822,
+    "capabilities": {
+     "skills": {
+      "capture_image": {
+       "ready": true,
+       "code": null,
+       "reason": null
+      },
+      "inspect_area": {
+       "ready": true,
+       "code": null,
+       "reason": null
+      }
+     },
+     "ids": {
+      "areas": [
+       "pickup_zone",
+       "work_area"
+      ],
+      "routes": [],
+      "places": [],
+      "map_areas": [],
+      "place_locations": []
+     },
+     "problem": null
+    }
+   }
+  },
+  {
+   "robot_id": "lidar_01",
+   "display_name": "LiDAR RC Car",
+   "preset": "lidarRcCar",
+   "skills": [
+    "scan_route",
+    "navigate_to",
+    "map_area"
+   ],
+   "start_location": "lidar_post",
+   "reachable_locations": [
+    "lidar_post"
+   ],
+   "observable_areas": [],
+   "observable_routes": [
+    "pickup_corridor"
+   ],
+   "map_areas": [
+    "arena"
+   ],
+   "payload_limit_kg": 0.0,
+   "capacity": 0,
+   "adapter": {
+    "fake": "lidar_01",
+    "ros_action": "/lidar_01/execute_skill"
+   },
+   "notes": "",
+   "sensors": [
+    "2d_lidar"
+   ],
+   "localization": "fixed at lidar_post (synthetic)",
+   "state": {
+    "robot_id": "lidar_01",
+    "location_id": "lidar_post",
+    "battery_pct": null,
+    "health": "ok",
+    "available": true,
+    "current_attempt_id": null,
+    "carried_object": null,
+    "last_update": 1795812870.9963944,
+    "capabilities": {
+     "skills": {
+      "map_area": {
+       "ready": true,
+       "code": null,
+       "reason": null
+      },
+      "navigate_to": {
+       "ready": true,
+       "code": null,
+       "reason": null
+      },
+      "scan_route": {
+       "ready": true,
+       "code": null,
+       "reason": null
+      }
+     },
+     "ids": {
+      "areas": [],
+      "routes": [
+       "pickup_corridor"
+      ],
+      "places": [],
+      "map_areas": [
+       "arena"
+      ],
+      "place_locations": []
+     },
+     "problem": null
+    }
+   }
+  },
+  {
+   "robot_id": "gripper_01",
+   "display_name": "Gripper RC Car",
+   "preset": "gripperRcCar",
+   "skills": [
+    "pick_object",
+    "place_object",
+    "navigate_to"
+   ],
+   "start_location": "dropoff_zone",
+   "reachable_locations": [
+    "dropoff_zone",
+    "pickup_zone"
+   ],
+   "observable_areas": [],
+   "observable_routes": [],
+   "map_areas": [],
+   "payload_limit_kg": 0.25,
+   "capacity": 1,
+   "adapter": {
+    "fake": "gripper_01",
+    "ros_action": "/gripper_01/execute_skill"
+   },
+   "notes": "",
+   "sensors": [],
+   "localization": "no onboard camera or LiDAR; in simulation it drives between named poses by dead reckoning; it cannot detect obstacles or confirm its position itself (synthetic)",
+   "state": {
+    "robot_id": "gripper_01",
+    "location_id": "dropoff_zone",
+    "battery_pct": null,
+    "health": "ok",
+    "available": true,
+    "current_attempt_id": null,
+    "carried_object": null,
+    "last_update": 1795812870.9964006,
+    "capabilities": {
+     "skills": {},
+     "ids": {
+      "areas": [],
+      "routes": [],
+      "places": [],
+      "map_areas": [],
+      "place_locations": []
+     },
+     "problem": null
+    }
+   }
+  }
+ ],
+ "world": {
+  "version": 2,
+  "objects": [
+   {
+    "object_id": "red_block_1",
+    "label": "red_block",
+    "location_id": "pickup_zone",
+    "held_by": null,
+    "source": "camera_01",
+    "observed_at": 1795812870.4596078,
+    "fresh_until": 1795813470.4596078,
+    "evidence": [
+     "obs-1"
+    ],
+    "fresh": true
+   }
+  ],
+  "routes": [
+   {
+    "route_id": "pickup_corridor",
+    "status": "clear",
+    "source": "lidar_01",
+    "observed_at": 1795812870.8459623,
+    "fresh_until": 1795813470.8459623,
+    "evidence": "obs-2",
+    "fresh": true
+   }
+  ],
+  "absences": [],
+  "images": [],
+  "maps": [],
+  "reports": [
+   {
+    "obs_id": "obs-1",
+    "kind": "object_seen",
+    "entity_id": "red_block_1",
+    "source": "camera_01",
+    "observed_at": 1795812870.4596078,
+    "fresh_until": 1795813470.4596078,
+    "attempt_id": "1.t1.a1-a6d4",
+    "area_id": "work_area",
+    "route_id": null,
+    "location_id": "pickup_zone",
+    "label": "red_block",
+    "attrs": {
+     "profile": "red_block",
+     "confidence": 1,
+     "centroid_px": [
+      351,
+      174
+     ],
+     "area_px": 187
+    }
+   },
+   {
+    "obs_id": "obs-2",
+    "kind": "route_clear",
+    "entity_id": "pickup_corridor",
+    "source": "lidar_01",
+    "observed_at": 1795812870.8459623,
+    "fresh_until": 1795813470.8459623,
+    "attempt_id": "1.t2.a1-8bcb",
+    "area_id": null,
+    "route_id": "pickup_corridor",
+    "location_id": null,
+    "label": null,
+    "attrs": {}
+   }
+  ]
+ },
+ "mission": {
+  "mission_id": "m1-c27fa0",
+  "command": "bring the red block to the drop-off zone",
+  "planner_kind": "baseline",
+  "status": "blocked",
+  "created_at": 1795812865.8811867,
+  "canonical_goals": [
+   {
+    "kind": "object_at",
+    "object_query": {
+     "label": "red_block"
+    },
+    "location_id": "dropoff_zone"
+   }
+  ],
+  "active_revision": 1,
+  "stage_count": 1,
+  "recovery_used": false,
+  "clarification_question": null,
+  "clarifications": [],
+  "outcome": {
+   "status": "blocked",
+   "reason": "Continuation proposal is not executable: No eligible robot for binding 'carrier' (camera_01: cannot reach pickup_zone; gripper_01: navigate_to not in the fleet report; lidar_01: cannot reach pickup_zone).; Plan does not project red_block at dropoff_zone."
+  },
+  "history": [
+   "rev 1 (observation_stage) finished: Gather missing evidence before transport."
+  ],
+  "planning_log": [
+   {
+    "phase": "initial",
+    "planner": {
+     "kind": "baseline",
+     "label": "Baseline (no LLM)",
+     "model": null,
+     "endpoint": null,
+     "prompt_version": null,
+     "settings": {},
+     "latency_ms": 0.9,
+     "attempts": 1,
+     "repaired": false,
+     "first_pass_ok": true,
+     "input_tokens_est": null,
+     "usage": null,
+     "errors": [],
+     "provider_id": null,
+     "provider_kind": null,
+     "fallback_used": false,
+     "failovers": [],
+     "provider_latency_ms": null
+    },
+    "disposition": "plan",
+    "ok": true
+   },
+   {
+    "phase": "continuation",
+    "planner": {
+     "kind": "baseline",
+     "label": "Baseline (no LLM)",
+     "model": null,
+     "endpoint": null,
+     "prompt_version": null,
+     "settings": {},
+     "latency_ms": 0.5,
+     "attempts": 1,
+     "repaired": false,
+     "first_pass_ok": false,
+     "input_tokens_est": null,
+     "usage": null,
+     "errors": [],
+     "provider_id": null,
+     "provider_kind": null,
+     "fallback_used": false,
+     "failovers": [],
+     "provider_latency_ms": null
+    },
+    "disposition": "plan",
+    "ok": false
+   }
+  ],
+  "last_proposal": {
+   "schema_version": "hive.plan-proposal.v1",
+   "disposition": "plan",
+   "scope": "full",
+   "summary": "Carry red_block_1 to dropoff_zone.",
+   "mission_goals": [
+    {
+     "kind": "object_at",
+     "object_query": {
+      "label": "red_block"
+     },
+     "location_id": "dropoff_zone"
+    }
+   ],
+   "stage_goals": [],
+   "tasks": [
+    {
+     "task_id": "t1",
+     "binding_id": "carrier",
+     "action": {
+      "kind": "navigate_to",
+      "location_id": "pickup_zone",
+      "route_id": "pickup_corridor"
+     },
+     "depends_on": [],
+     "preferred_robot_id": "gripper_01"
+    },
+    {
+     "task_id": "t2",
+     "binding_id": "carrier",
+     "action": {
+      "object_id": "red_block_1",
+      "object_query": null,
+      "kind": "pick_object"
+     },
+     "depends_on": [
+      "t1"
+     ],
+     "preferred_robot_id": "gripper_01"
+    },
+    {
+     "task_id": "t3",
+     "binding_id": "carrier",
+     "action": {
+      "kind": "navigate_to",
+      "location_id": "dropoff_zone",
+      "route_id": "pickup_corridor"
+     },
+     "depends_on": [
+      "t2"
+     ],
+     "preferred_robot_id": "gripper_01"
+    },
+    {
+     "task_id": "t4",
+     "binding_id": "carrier",
+     "action": {
+      "object_id": "red_block_1",
+      "object_query": null,
+      "kind": "place_object",
+      "location_id": "dropoff_zone"
+     },
+     "depends_on": [
+      "t3"
+     ],
+     "preferred_robot_id": "gripper_01"
+    }
+   ],
+   "issues": [],
+   "rationale": [
+    "gripper_01 is the only car that picks and places, so it carries red_block_1.",
+    "It has no camera or LiDAR and drives by dead reckoning (simulation); it relies on the earlier camera_01 sighting and the lidar_01 clear scan of pickup_corridor."
+   ],
+   "clarification_question": null,
+   "clarification_options": [],
+   "answer": null,
+   "next_stage_preview": null,
+   "preview_changes": [
+    "The evidence matches the preview."
+   ]
+  },
+  "operator_messages": [],
+  "revisions": [
+   {
+    "schema_version": "hive.execution-plan.v1",
+    "mission_id": "m1-c27fa0",
+    "revision": 1,
+    "kind": "initial",
+    "proposal_hash": "d1627f04914e19db",
+    "run_id": "run-a7950894",
+    "proposal": {
+     "schema_version": "hive.plan-proposal.v1",
+     "disposition": "plan",
+     "scope": "observation_stage",
+     "summary": "Gather missing evidence before transport.",
+     "mission_goals": [
+      {
+       "kind": "object_at",
+       "object_query": {
+        "label": "red_block"
+       },
+       "location_id": "dropoff_zone"
+      }
+     ],
+     "stage_goals": [
+      {
+       "kind": "object_located",
+       "object_query": {
+        "label": "red_block"
+       },
+       "area_id": "work_area"
+      },
+      {
+       "kind": "route_observed",
+       "route_id": "pickup_corridor"
+      }
+     ],
+     "tasks": [
+      {
+       "task_id": "t1",
+       "binding_id": "observer",
+       "action": {
+        "kind": "inspect_area",
+        "area_id": "work_area",
+        "object_query": {
+         "label": "red_block"
+        }
+       },
+       "depends_on": [],
+       "preferred_robot_id": "camera_01"
+      },
+      {
+       "task_id": "t2",
+       "binding_id": "surveyor",
+       "action": {
+        "kind": "scan_route",
+        "route_id": "pickup_corridor"
+       },
+       "depends_on": [],
+       "preferred_robot_id": "lidar_01"
+      }
+     ],
+     "issues": [],
+     "rationale": [
+      "camera_01 is the only car with a camera, so it does the looking.",
+      "lidar_01 is the only car that scans pickup_corridor, so it checks the route.",
+      "gripper_01 has no camera or LiDAR, so it waits; transport is planned once these results arrive."
+     ],
+     "clarification_question": null,
+     "clarification_options": [],
+     "answer": null,
+     "next_stage_preview": {
+      "summary": "Carry red_block to dropoff_zone once the evidence is in.",
+      "tasks": [
+       {
+        "task_id": "t1",
+        "binding_id": "carrier",
+        "action": {
+         "kind": "navigate_to",
+         "location_id": "pickup_zone",
+         "route_id": "pickup_corridor"
+        },
+        "depends_on": [],
+        "preferred_robot_id": null
+       },
+       {
+        "task_id": "t2",
+        "binding_id": "carrier",
+        "action": {
+         "object_id": null,
+         "object_query": {
+          "label": "red_block"
+         },
+         "kind": "pick_object"
+        },
+        "depends_on": [
+         "t1"
+        ],
+        "preferred_robot_id": null
+       },
+       {
+        "task_id": "t3",
+        "binding_id": "carrier",
+        "action": {
+         "kind": "navigate_to",
+         "location_id": "dropoff_zone",
+         "route_id": "pickup_corridor"
+        },
+        "depends_on": [
+         "t2"
+        ],
+        "preferred_robot_id": null
+       },
+       {
+        "task_id": "t4",
+        "binding_id": "carrier",
+        "action": {
+         "object_id": null,
+         "object_query": {
+          "label": "red_block"
+         },
+         "kind": "place_object",
+         "location_id": "dropoff_zone"
+        },
+        "depends_on": [
+         "t3"
+        ],
+        "preferred_robot_id": null
+       }
+      ],
+      "waits_for": [
+       "camera_01 sighting of red_block in work_area",
+       "lidar_01 scan: pickup_corridor clear"
+      ]
+     },
+     "preview_changes": []
+    },
+    "allocations": {
+     "observer": "camera_01",
+     "surveyor": "lidar_01"
+    },
+    "tasks": [
+     {
+      "task_id": "t1",
+      "binding_id": "observer",
+      "robot_id": "camera_01",
+      "action": {
+       "kind": "inspect_area",
+       "area_id": "work_area",
+       "object_query": {
+        "label": "red_block"
+       }
+      },
+      "depends_on": [],
+      "skill": "inspect_area",
+      "agent_command": {
+       "line": "inspect_area(area_id=\"work_area\", object_query=\"red_block\")",
+       "envelope": {
+        "schema_version": "hive.task-envelope.v1",
+        "run_id": "run-a7950894",
+        "mission_id": "m1-c27fa0",
+        "revision": 1,
+        "task_id": "t1",
+        "attempt_id": "1.t1.a1-a6d4",
+        "robot_id": "camera_01",
+        "skill": "inspect_area",
+        "params": {
+         "area_id": "work_area",
+         "object_query": {
+          "label": "red_block"
+         }
+        },
+        "timeout_s": 60.0
+       },
+       "attempt_id": "1.t1.a1-a6d4",
+       "attempt": 1,
+       "file": "runs/run-a7950894/agent_commands/camera_01/t1-r1-a1.json"
+      }
+     },
+     {
+      "task_id": "t2",
+      "binding_id": "surveyor",
+      "robot_id": "lidar_01",
+      "action": {
+       "kind": "scan_route",
+       "route_id": "pickup_corridor"
+      },
+      "depends_on": [],
+      "skill": "scan_route",
+      "agent_command": {
+       "line": "scan_route(route_id=\"pickup_corridor\")",
+       "envelope": {
+        "schema_version": "hive.task-envelope.v1",
+        "run_id": "run-a7950894",
+        "mission_id": "m1-c27fa0",
+        "revision": 1,
+        "task_id": "t2",
+        "attempt_id": "1.t2.a1-8bcb",
+        "robot_id": "lidar_01",
+        "skill": "scan_route",
+        "params": {
+         "route_id": "pickup_corridor"
+        },
+        "timeout_s": 60.0
+       },
+       "attempt_id": "1.t2.a1-8bcb",
+       "attempt": 1,
+       "file": "runs/run-a7950894/agent_commands/lidar_01/t2-r1-a1.json"
+      }
+     }
+    ],
+    "operator_constraints": {},
+    "evidence_ids": [],
+    "world_version": 0,
+    "validation": {
+     "ok": true,
+     "findings": [
+      {
+       "code": "battery_unmeasured",
+       "severity": "warning",
+       "message": "camera_01 reports no battery level: 1.0% + 20% reserve cannot be checked.",
+       "task_id": null,
+       "binding_id": null
+      },
+      {
+       "code": "battery_unmeasured",
+       "severity": "warning",
+       "message": "lidar_01 reports no battery level: 1.0% + 20% reserve cannot be checked.",
+       "task_id": null,
+       "binding_id": null
+      }
+     ],
+     "preview_findings": [
+      {
+       "code": "no_eligible_robot",
+       "severity": "warning",
+       "message": "No eligible robot for binding 'carrier' (camera_01: cannot reach pickup_zone; gripper_01: navigate_to not in the fleet report; lidar_01: cannot reach pickup_zone).",
+       "task_id": null,
+       "binding_id": "carrier"
+      }
+     ],
+     "world_version": 0,
+     "projected_energy_pct": {
+      "camera_01": 1.0,
+      "lidar_01": 1.0
+     }
+    },
+    "planner": {
+     "kind": "baseline",
+     "label": "Baseline (no LLM)",
+     "model": null,
+     "endpoint": null,
+     "prompt_version": null,
+     "settings": {},
+     "latency_ms": 0.9,
+     "attempts": 1,
+     "repaired": false,
+     "first_pass_ok": true,
+     "input_tokens_est": null,
+     "usage": null,
+     "errors": [],
+     "provider_id": null,
+     "provider_kind": null,
+     "fallback_used": false,
+     "failovers": [],
+     "provider_latency_ms": null
+    },
+    "created_at": 1795812865.8826563,
+    "status": "finished",
+    "approved_at": 1795812869.9129841,
+    "approved_by": "operator",
+    "preview_diff": null,
+    "preview_consumed_by": null,
+    "superseded_reason": null,
+    "superseded_by": null,
+    "runtime": {
+     "t1": {
+      "task_id": "t1",
+      "revision": 1,
+      "robot_id": "camera_01",
+      "state": "succeeded",
+      "attempt_ids": [
+       "1.t1.a1-a6d4"
+      ],
+      "progress": 1.0,
+      "result": {
+       "found": [
+        "red_block_1"
+       ],
+       "body_digest": "62c78e008c242e65e33cef8a8afad59c7920ec28c0706f1a4e919eee655499ae"
+      },
+      "error": null,
+      "started_at": 1795812870.0061607,
+      "finished_at": 1795812870.4596326
+     },
+     "t2": {
+      "task_id": "t2",
+      "revision": 1,
+      "robot_id": "lidar_01",
+      "state": "succeeded",
+      "attempt_ids": [
+       "1.t2.a1-8bcb"
+      ],
+      "progress": 1.0,
+      "result": {
+       "route_id": "pickup_corridor",
+       "status": "clear",
+       "body_digest": "289f968178e4b2379dd572250b61e0c8607fcadc67097dd5693946812f8feee4"
+      },
+      "error": null,
+      "started_at": 1795812870.0079296,
+      "finished_at": 1795812870.8459888
+     }
+    }
+   },
+   {
+    "schema_version": "hive.execution-plan.v1",
+    "mission_id": "m1-c27fa0",
+    "revision": 2,
+    "kind": "continuation",
+    "proposal_hash": "770fdf614614732f",
+    "run_id": "run-a7950894",
+    "proposal": {
+     "schema_version": "hive.plan-proposal.v1",
+     "disposition": "plan",
+     "scope": "full",
+     "summary": "Carry red_block_1 to dropoff_zone.",
+     "mission_goals": [
+      {
+       "kind": "object_at",
+       "object_query": {
+        "label": "red_block"
+       },
+       "location_id": "dropoff_zone"
+      }
+     ],
+     "stage_goals": [],
+     "tasks": [
+      {
+       "task_id": "t1",
+       "binding_id": "carrier",
+       "action": {
+        "kind": "navigate_to",
+        "location_id": "pickup_zone",
+        "route_id": "pickup_corridor"
+       },
+       "depends_on": [],
+       "preferred_robot_id": "gripper_01"
+      },
+      {
+       "task_id": "t2",
+       "binding_id": "carrier",
+       "action": {
+        "object_id": "red_block_1",
+        "object_query": null,
+        "kind": "pick_object"
+       },
+       "depends_on": [
+        "t1"
+       ],
+       "preferred_robot_id": "gripper_01"
+      },
+      {
+       "task_id": "t3",
+       "binding_id": "carrier",
+       "action": {
+        "kind": "navigate_to",
+        "location_id": "dropoff_zone",
+        "route_id": "pickup_corridor"
+       },
+       "depends_on": [
+        "t2"
+       ],
+       "preferred_robot_id": "gripper_01"
+      },
+      {
+       "task_id": "t4",
+       "binding_id": "carrier",
+       "action": {
+        "object_id": "red_block_1",
+        "object_query": null,
+        "kind": "place_object",
+        "location_id": "dropoff_zone"
+       },
+       "depends_on": [
+        "t3"
+       ],
+       "preferred_robot_id": "gripper_01"
+      }
+     ],
+     "issues": [],
+     "rationale": [
+      "gripper_01 is the only car that picks and places, so it carries red_block_1.",
+      "It has no camera or LiDAR and drives by dead reckoning (simulation); it relies on the earlier camera_01 sighting and the lidar_01 clear scan of pickup_corridor."
+     ],
+     "clarification_question": null,
+     "clarification_options": [],
+     "answer": null,
+     "next_stage_preview": null,
+     "preview_changes": [
+      "The evidence matches the preview."
+     ]
+    },
+    "allocations": {
+     "carrier": null
+    },
+    "tasks": [
+     {
+      "task_id": "t1",
+      "binding_id": "carrier",
+      "robot_id": null,
+      "action": {
+       "kind": "navigate_to",
+       "location_id": "pickup_zone",
+       "route_id": "pickup_corridor"
+      },
+      "depends_on": [],
+      "skill": "navigate_to",
+      "agent_command": {
+       "line": "navigate_to(location_id=\"pickup_zone\", route_id=\"pickup_corridor\")",
+       "envelope": null,
+       "attempt_id": null,
+       "attempt": null,
+       "file": null
+      }
+     },
+     {
+      "task_id": "t2",
+      "binding_id": "carrier",
+      "robot_id": null,
+      "action": {
+       "object_id": "red_block_1",
+       "object_query": null,
+       "kind": "pick_object"
+      },
+      "depends_on": [
+       "t1"
+      ],
+      "skill": "pick_object",
+      "agent_command": {
+       "line": "pick_object(object_id=\"red_block_1\")",
+       "envelope": null,
+       "attempt_id": null,
+       "attempt": null,
+       "file": null
+      }
+     },
+     {
+      "task_id": "t3",
+      "binding_id": "carrier",
+      "robot_id": null,
+      "action": {
+       "kind": "navigate_to",
+       "location_id": "dropoff_zone",
+       "route_id": "pickup_corridor"
+      },
+      "depends_on": [
+       "t2"
+      ],
+      "skill": "navigate_to",
+      "agent_command": {
+       "line": "navigate_to(location_id=\"dropoff_zone\", route_id=\"pickup_corridor\")",
+       "envelope": null,
+       "attempt_id": null,
+       "attempt": null,
+       "file": null
+      }
+     },
+     {
+      "task_id": "t4",
+      "binding_id": "carrier",
+      "robot_id": null,
+      "action": {
+       "object_id": "red_block_1",
+       "object_query": null,
+       "kind": "place_object",
+       "location_id": "dropoff_zone"
+      },
+      "depends_on": [
+       "t3"
+      ],
+      "skill": "place_object",
+      "agent_command": {
+       "line": "place_object(object_id=\"red_block_1\", location_id=\"dropoff_zone\")",
+       "envelope": null,
+       "attempt_id": null,
+       "attempt": null,
+       "file": null
+      }
+     }
+    ],
+    "operator_constraints": {},
+    "evidence_ids": [
+     "obs-1",
+     "obs-2"
+    ],
+    "world_version": 2,
+    "validation": {
+     "ok": false,
+     "findings": [
+      {
+       "code": "no_eligible_robot",
+       "severity": "error",
+       "message": "No eligible robot for binding 'carrier' (camera_01: cannot reach pickup_zone; gripper_01: navigate_to not in the fleet report; lidar_01: cannot reach pickup_zone).",
+       "task_id": null,
+       "binding_id": "carrier"
+      },
+      {
+       "code": "goal_not_projected",
+       "severity": "error",
+       "message": "Plan does not project red_block at dropoff_zone.",
+       "task_id": null,
+       "binding_id": null
+      }
+     ],
+     "preview_findings": [],
+     "world_version": 2,
+     "projected_energy_pct": {}
+    },
+    "planner": {
+     "kind": "baseline",
+     "label": "Baseline (no LLM)",
+     "model": null,
+     "endpoint": null,
+     "prompt_version": null,
+     "settings": {},
+     "latency_ms": 0.5,
+     "attempts": 1,
+     "repaired": false,
+     "first_pass_ok": false,
+     "input_tokens_est": null,
+     "usage": null,
+     "errors": [],
+     "provider_id": null,
+     "provider_kind": null,
+     "fallback_used": false,
+     "failovers": [],
+     "provider_latency_ms": null
+    },
+    "created_at": 1795812870.9974096,
+    "status": "not_executable",
+    "approved_at": null,
+    "approved_by": null,
+    "preview_diff": {
+     "previous_revision": 1,
+     "matches_preview": true,
+     "kept": [
+      {
+       "preview_task": "t1",
+       "task": "t1",
+       "what": "navigate_to(location_id=\"pickup_zone\", route_id=\"pickup_corridor\")",
+       "was": null,
+       "differences": []
+      },
+      {
+       "preview_task": "t2",
+       "task": "t2",
+       "what": "pick_object(object_id=\"red_block_1\")",
+       "was": null,
+       "differences": []
+      },
+      {
+       "preview_task": "t3",
+       "task": "t3",
+       "what": "navigate_to(location_id=\"dropoff_zone\", route_id=\"pickup_corridor\")",
+       "was": null,
+       "differences": []
+      },
+      {
+       "preview_task": "t4",
+       "task": "t4",
+       "what": "place_object(object_id=\"red_block_1\", location_id=\"dropoff_zone\")",
+       "was": null,
+       "differences": []
+      }
+     ],
+     "changed": [],
+     "added": [],
+     "removed": []
+    },
+    "preview_consumed_by": null,
+    "superseded_reason": null,
+    "superseded_by": null,
+    "runtime": {}
+   }
+  ]
+ },
+ "timeline": [
+  {
+   "seq": 1,
+   "t": 1795812844.976995,
+   "kind": "reset",
+   "message": "New run run-a7950894 (scenario=unknown, faults=none, world=fixed).",
+   "run_id": "run-a7950894"
+  },
+  {
+   "seq": 2,
+   "t": 1795812865.8811991,
+   "kind": "mission",
+   "message": "Mission created with baseline planner.",
+   "run_id": "run-a7950894",
+   "data": {
+    "command": "bring the red block to the drop-off zone"
+   }
+  },
+  {
+   "seq": 3,
+   "t": 1795812865.8812783,
+   "kind": "planning",
+   "message": "Requesting initial proposal from baseline.",
+   "run_id": "run-a7950894"
+  },
+  {
+   "seq": 4,
+   "t": 1795812865.882684,
+   "kind": "revision",
+   "message": "Revision 1 (initial, observation_stage) proposed by Baseline (no LLM); validation passed.",
+   "run_id": "run-a7950894",
+   "data": {
+    "findings": [
+     {
+      "code": "battery_unmeasured",
+      "severity": "warning",
+      "message": "camera_01 reports no battery level: 1.0% + 20% reserve cannot be checked.",
+      "task_id": null,
+      "binding_id": null
+     },
+     {
+      "code": "battery_unmeasured",
+      "severity": "warning",
+      "message": "lidar_01 reports no battery level: 1.0% + 20% reserve cannot be checked.",
+      "task_id": null,
+      "binding_id": null
+     }
+    ]
+   }
+  },
+  {
+   "seq": 5,
+   "t": 1795812869.9130182,
+   "kind": "approval",
+   "message": "Operator approved revision 1 (d1627f04914e19db).",
+   "run_id": "run-a7950894"
+  },
+  {
+   "seq": 6,
+   "t": 1795812870.0061688,
+   "kind": "dispatch",
+   "message": "t1 -> camera_01: inspect_area {'area_id': 'work_area', 'object_query': {'label': 'red_block'}}",
+   "run_id": "run-a7950894",
+   "data": {
+    "attempt_id": "1.t1.a1-a6d4"
+   }
+  },
+  {
+   "seq": 7,
+   "t": 1795812870.0079346,
+   "kind": "dispatch",
+   "message": "t2 -> lidar_01: scan_route {'route_id': 'pickup_corridor'}",
+   "run_id": "run-a7950894",
+   "data": {
+    "attempt_id": "1.t2.a1-8bcb"
+   }
+  },
+  {
+   "seq": 8,
+   "t": 1795812870.0437963,
+   "kind": "event",
+   "message": "camera_01 accepted t1.",
+   "run_id": "run-a7950894"
+  },
+  {
+   "seq": 9,
+   "t": 1795812870.0438564,
+   "kind": "event",
+   "message": "lidar_01 accepted t2.",
+   "run_id": "run-a7950894"
+  },
+  {
+   "seq": 10,
+   "t": 1795812870.4596295,
+   "kind": "observation",
+   "message": "camera_01 reported object_seen red_block_1",
+   "run_id": "run-a7950894",
+   "data": {
+    "obs_id": "obs-1"
+   }
+  },
+  {
+   "seq": 11,
+   "t": 1795812870.459635,
+   "kind": "event",
+   "message": "camera_01 succeeded t1",
+   "run_id": "run-a7950894",
+   "data": {
+    "attempt_id": "1.t1.a1-a6d4",
+    "result": {
+     "found": [
+      "red_block_1"
+     ],
+     "body_digest": "62c78e008c242e65e33cef8a8afad59c7920ec28c0706f1a4e919eee655499ae"
+    }
+   }
+  },
+  {
+   "seq": 12,
+   "t": 1795812870.8459857,
+   "kind": "observation",
+   "message": "lidar_01 reported route_clear pickup_corridor",
+   "run_id": "run-a7950894",
+   "data": {
+    "obs_id": "obs-2"
+   }
+  },
+  {
+   "seq": 13,
+   "t": 1795812870.8459911,
+   "kind": "event",
+   "message": "lidar_01 succeeded t2",
+   "run_id": "run-a7950894",
+   "data": {
+    "attempt_id": "1.t2.a1-8bcb",
+    "result": {
+     "route_id": "pickup_corridor",
+     "status": "clear",
+     "body_digest": "289f968178e4b2379dd572250b61e0c8607fcadc67097dd5693946812f8feee4"
+    }
+   }
+  },
+  {
+   "seq": 14,
+   "t": 1795812870.9964726,
+   "kind": "evaluation",
+   "message": "Stage evidence accepted; requesting next stage.",
+   "run_id": "run-a7950894"
+  },
+  {
+   "seq": 15,
+   "t": 1795812870.996712,
+   "kind": "planning",
+   "message": "Requesting continuation proposal from baseline.",
+   "run_id": "run-a7950894"
+  },
+  {
+   "seq": 16,
+   "t": 1795812870.9974406,
+   "kind": "revision",
+   "message": "Revision 2 (continuation, full) proposed by Baseline (no LLM); validation FAILED.",
+   "run_id": "run-a7950894",
+   "data": {
+    "findings": [
+     {
+      "code": "no_eligible_robot",
+      "severity": "error",
+      "message": "No eligible robot for binding 'carrier' (camera_01: cannot reach pickup_zone; gripper_01: navigate_to not in the fleet report; lidar_01: cannot reach pickup_zone).",
+      "task_id": null,
+      "binding_id": "carrier"
+     },
+     {
+      "code": "goal_not_projected",
+      "severity": "error",
+      "message": "Plan does not project red_block at dropoff_zone.",
+      "task_id": null,
+      "binding_id": null
+     }
+    ]
+   }
+  },
+  {
+   "seq": 17,
+   "t": 1795812870.9974577,
+   "kind": "blocked",
+   "message": "Continuation proposal is not executable: No eligible robot for binding 'carrier' (camera_01: cannot reach pickup_zone; gripper_01: navigate_to not in the fleet report; lidar_01: cannot reach pickup_zone).; Plan does not project red_block at dropoff_zone.",
+   "run_id": "run-a7950894"
+  }
+ ],
+ "attempts": [
+  {
+   "attempt_id": "1.t1.a1-a6d4",
+   "revision": 1,
+   "task_id": "t1",
+   "robot_id": "camera_01",
+   "envelope": {
+    "schema_version": "hive.task-envelope.v1",
+    "run_id": "run-a7950894",
+    "mission_id": "m1-c27fa0",
+    "revision": 1,
+    "task_id": "t1",
+    "attempt_id": "1.t1.a1-a6d4",
+    "robot_id": "camera_01",
+    "skill": "inspect_area",
+    "params": {
+     "area_id": "work_area",
+     "object_query": {
+      "label": "red_block"
+     }
+    },
+    "timeout_s": 60.0
+   },
+   "status": "succeeded",
+   "last_seq": 7,
+   "effects_applied": true,
+   "submitted_at": 1795812870.0050657,
+   "task_stop_requested": false,
+   "stopped_after": null,
+   "command_file": "runs/run-a7950894/agent_commands/camera_01/t1-r1-a1.json"
+  },
+  {
+   "attempt_id": "1.t2.a1-8bcb",
+   "revision": 1,
+   "task_id": "t2",
+   "robot_id": "lidar_01",
+   "envelope": {
+    "schema_version": "hive.task-envelope.v1",
+    "run_id": "run-a7950894",
+    "mission_id": "m1-c27fa0",
+    "revision": 1,
+    "task_id": "t2",
+    "attempt_id": "1.t2.a1-8bcb",
+    "robot_id": "lidar_01",
+    "skill": "scan_route",
+    "params": {
+     "route_id": "pickup_corridor"
+    },
+    "timeout_s": 60.0
+   },
+   "status": "succeeded",
+   "last_seq": 9,
+   "effects_applied": true,
+   "submitted_at": 1795812870.007625,
+   "task_stop_requested": false,
+   "stopped_after": null,
+   "command_file": "runs/run-a7950894/agent_commands/lidar_01/t2-r1-a1.json"
+  }
+ ],
+ "events": [
+  {
+   "schema_version": "hive.task-event.v1",
+   "event_id": "1.t1.a1-a6d4:1",
+   "run_id": "run-a7950894",
+   "attempt_id": "1.t1.a1-a6d4",
+   "robot_id": "camera_01",
+   "seq": 1,
+   "status": "accepted",
+   "progress": 0.0,
+   "result": null,
+   "error": null,
+   "observations": [],
+   "energy_used_pct": null
+  },
+  {
+   "schema_version": "hive.task-event.v1",
+   "event_id": "1.t2.a1-8bcb:1",
+   "run_id": "run-a7950894",
+   "attempt_id": "1.t2.a1-8bcb",
+   "robot_id": "lidar_01",
+   "seq": 1,
+   "status": "accepted",
+   "progress": 0.0,
+   "result": null,
+   "error": null,
+   "observations": [],
+   "energy_used_pct": null
+  },
+  {
+   "schema_version": "hive.task-event.v1",
+   "event_id": "1.t2.a1-8bcb:2",
+   "run_id": "run-a7950894",
+   "attempt_id": "1.t2.a1-8bcb",
+   "robot_id": "lidar_01",
+   "seq": 2,
+   "status": "running",
+   "progress": 0.1111111119389534,
+   "result": null,
+   "error": null,
+   "observations": [],
+   "energy_used_pct": null
+  },
+  {
+   "schema_version": "hive.task-event.v1",
+   "event_id": "1.t1.a1-a6d4:2",
+   "run_id": "run-a7950894",
+   "attempt_id": "1.t1.a1-a6d4",
+   "robot_id": "camera_01",
+   "seq": 2,
+   "status": "running",
+   "progress": 0.1666666716337204,
+   "result": null,
+   "error": null,
+   "observations": [],
+   "energy_used_pct": null
+  },
+  {
+   "schema_version": "hive.task-event.v1",
+   "event_id": "1.t2.a1-8bcb:3",
+   "run_id": "run-a7950894",
+   "attempt_id": "1.t2.a1-8bcb",
+   "robot_id": "lidar_01",
+   "seq": 3,
+   "status": "running",
+   "progress": 0.2222222238779068,
+   "result": null,
+   "error": null,
+   "observations": [],
+   "energy_used_pct": null
+  },
+  {
+   "schema_version": "hive.task-event.v1",
+   "event_id": "1.t2.a1-8bcb:4",
+   "run_id": "run-a7950894",
+   "attempt_id": "1.t2.a1-8bcb",
+   "robot_id": "lidar_01",
+   "seq": 4,
+   "status": "running",
+   "progress": 0.3333333432674408,
+   "result": null,
+   "error": null,
+   "observations": [],
+   "energy_used_pct": null
+  },
+  {
+   "schema_version": "hive.task-event.v1",
+   "event_id": "1.t1.a1-a6d4:3",
+   "run_id": "run-a7950894",
+   "attempt_id": "1.t1.a1-a6d4",
+   "robot_id": "camera_01",
+   "seq": 3,
+   "status": "running",
+   "progress": 0.3333333432674408,
+   "result": null,
+   "error": null,
+   "observations": [],
+   "energy_used_pct": null
+  },
+  {
+   "schema_version": "hive.task-event.v1",
+   "event_id": "1.t1.a1-a6d4:4",
+   "run_id": "run-a7950894",
+   "attempt_id": "1.t1.a1-a6d4",
+   "robot_id": "camera_01",
+   "seq": 4,
+   "status": "running",
+   "progress": 0.5,
+   "result": null,
+   "error": null,
+   "observations": [],
+   "energy_used_pct": null
+  },
+  {
+   "schema_version": "hive.task-event.v1",
+   "event_id": "1.t1.a1-a6d4:5",
+   "run_id": "run-a7950894",
+   "attempt_id": "1.t1.a1-a6d4",
+   "robot_id": "camera_01",
+   "seq": 5,
+   "status": "running",
+   "progress": 0.6666666865348816,
+   "result": null,
+   "error": null,
+   "observations": [],
+   "energy_used_pct": null
+  },
+  {
+   "schema_version": "hive.task-event.v1",
+   "event_id": "1.t1.a1-a6d4:6",
+   "run_id": "run-a7950894",
+   "attempt_id": "1.t1.a1-a6d4",
+   "robot_id": "camera_01",
+   "seq": 6,
+   "status": "running",
+   "progress": 0.8333333134651184,
+   "result": null,
+   "error": null,
+   "observations": [],
+   "energy_used_pct": null
+  },
+  {
+   "schema_version": "hive.task-event.v1",
+   "event_id": "1.t1.a1-a6d4:7",
+   "run_id": "run-a7950894",
+   "attempt_id": "1.t1.a1-a6d4",
+   "robot_id": "camera_01",
+   "seq": 7,
+   "status": "succeeded",
+   "progress": 1.0,
+   "result": {
+    "found": [
+     "red_block_1"
+    ],
+    "body_digest": "62c78e008c242e65e33cef8a8afad59c7920ec28c0706f1a4e919eee655499ae"
+   },
+   "error": null,
+   "observations": [
+    {
+     "kind": "object_seen",
+     "entity_id": "red_block_1",
+     "area_id": "work_area",
+     "route_id": null,
+     "location_id": "pickup_zone",
+     "label": "red_block",
+     "attrs": {
+      "profile": "red_block",
+      "confidence": 1,
+      "centroid_px": [
+       351,
+       174
+      ],
+      "area_px": 187
+     }
+    }
+   ],
+   "energy_used_pct": 0.0
+  },
+  {
+   "schema_version": "hive.task-event.v1",
+   "event_id": "1.t2.a1-8bcb:5",
+   "run_id": "run-a7950894",
+   "attempt_id": "1.t2.a1-8bcb",
+   "robot_id": "lidar_01",
+   "seq": 5,
+   "status": "running",
+   "progress": 0.4444444477558136,
+   "result": null,
+   "error": null,
+   "observations": [],
+   "energy_used_pct": null
+  },
+  {
+   "schema_version": "hive.task-event.v1",
+   "event_id": "1.t2.a1-8bcb:6",
+   "run_id": "run-a7950894",
+   "attempt_id": "1.t2.a1-8bcb",
+   "robot_id": "lidar_01",
+   "seq": 6,
+   "status": "running",
+   "progress": 0.5555555820465088,
+   "result": null,
+   "error": null,
+   "observations": [],
+   "energy_used_pct": null
+  },
+  {
+   "schema_version": "hive.task-event.v1",
+   "event_id": "1.t2.a1-8bcb:7",
+   "run_id": "run-a7950894",
+   "attempt_id": "1.t2.a1-8bcb",
+   "robot_id": "lidar_01",
+   "seq": 7,
+   "status": "running",
+   "progress": 0.6666666865348816,
+   "result": null,
+   "error": null,
+   "observations": [],
+   "energy_used_pct": null
+  },
+  {
+   "schema_version": "hive.task-event.v1",
+   "event_id": "1.t2.a1-8bcb:8",
+   "run_id": "run-a7950894",
+   "attempt_id": "1.t2.a1-8bcb",
+   "robot_id": "lidar_01",
+   "seq": 8,
+   "status": "running",
+   "progress": 0.7777777910232544,
+   "result": null,
+   "error": null,
+   "observations": [],
+   "energy_used_pct": null
+  },
+  {
+   "schema_version": "hive.task-event.v1",
+   "event_id": "1.t2.a1-8bcb:9",
+   "run_id": "run-a7950894",
+   "attempt_id": "1.t2.a1-8bcb",
+   "robot_id": "lidar_01",
+   "seq": 9,
+   "status": "succeeded",
+   "progress": 1.0,
+   "result": {
+    "route_id": "pickup_corridor",
+    "status": "clear",
+    "body_digest": "289f968178e4b2379dd572250b61e0c8607fcadc67097dd5693946812f8feee4"
+   },
+   "error": null,
+   "observations": [
+    {
+     "kind": "route_clear",
+     "entity_id": "pickup_corridor",
+     "area_id": null,
+     "route_id": "pickup_corridor",
+     "location_id": null,
+     "label": null,
+     "attrs": {}
+    }
+   ],
+   "energy_used_pct": 0.0
+  }
+ ]
+}

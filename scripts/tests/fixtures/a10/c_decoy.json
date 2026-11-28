@@ -1,0 +1,19 @@
+{
+ "label": "EMULATED (laptop emulator, not hardware)",
+ "robot_id": "gripper_01",
+ "profile": "laptop",
+ "skill": "navigate_to",
+ "params": {
+  "location_id": "pickup_zone",
+  "route_id": "pickup_corridor"
+ },
+ "status": "failed",
+ "error_code": "LOCALIZATION_INVALID",
+ "error_message": "the track did not confirm within 3000 ms of the confirm drive (track unconfirmed: the track has not yet followed a commanded move; localization {'ok': False, 'epoch': 43, 'age_s': 0.035}; confirm {'passed': False, 'ratio': 0.032, 'lateral': 0.051, 'commanded_m': 0.0778, 'measured_m': 0.0046, 'reason",
+ "result": {
+  "safety_stop": "estop sent; zero timed_move sent",
+  "body_digest": "e778a4eab37f4b9288b9d8c6c746a0efd3f73ec85349bbd412ee6ac04398c770"
+ },
+ "observations": [],
+ "seconds": 4.59
+}

@@ -1,0 +1,113 @@
+{
+  "active": {},
+  "fleet": {
+    "agent_commit": "470a67d-dirty",
+    "evidence": "emulated",
+    "kind": "hive_agent",
+    "profile": "laptop",
+    "schema": "hive.fleet-report.v1"
+  },
+  "robots": {
+    "camera_01": {
+      "available": true,
+      "battery_measured": false,
+      "capabilities": {
+        "areas": [
+          "pickup_zone",
+          "work_area"
+        ],
+        "map_areas": [],
+        "place_locations": [],
+        "places": [],
+        "routes": [],
+        "schema": "hive.capabilities.v1",
+        "skills": {
+          "capture_image": {
+            "code": null,
+            "ready": true,
+            "reason": null
+          },
+          "inspect_area": {
+            "code": null,
+            "ready": true,
+            "reason": null
+          }
+        }
+      },
+      "carried_object": null,
+      "current_attempt_id": null,
+      "health": "ok",
+      "location_id": "camera_post",
+      "robot_id": "camera_01"
+    },
+    "gripper_01": {
+      "available": true,
+      "battery_measured": false,
+      "capabilities": {
+        "areas": [],
+        "map_areas": [],
+        "place_locations": [],
+        "places": [
+          "dropoff_zone",
+          "pickup_zone"
+        ],
+        "routes": [],
+        "schema": "hive.capabilities.v1",
+        "skills": {
+          "navigate_to": {
+            "code": null,
+            "ready": true,
+            "reason": null
+          }
+        }
+      },
+      "carried_object": null,
+      "current_attempt_id": null,
+      "health": "ok",
+      "location_id": "dropoff_zone",
+      "robot_id": "gripper_01"
+    },
+    "lidar_01": {
+      "available": true,
+      "battery_measured": false,
+      "capabilities": {
+        "areas": [],
+        "map_areas": [
+          "arena"
+        ],
+        "place_locations": [],
+        "places": [
+          "lidar_post",
+          "work_area"
+        ],
+        "routes": [
+          "pickup_corridor"
+        ],
+        "schema": "hive.capabilities.v1",
+        "skills": {
+          "map_area": {
+            "code": "observer_lease",
+            "ready": false,
+            "reason": "gripper_01 holds this robot's observer lease (epoch 45): this robot tracks it and must stand still; the lease ends with scripts/track_down.sh gripper_01"
+          },
+          "navigate_to": {
+            "code": "observer_lease",
+            "ready": false,
+            "reason": "gripper_01 holds this robot's observer lease (epoch 45): this robot tracks it and must stand still; the lease ends with scripts/track_down.sh gripper_01"
+          },
+          "scan_route": {
+            "code": null,
+            "ready": true,
+            "reason": null
+          }
+        }
+      },
+      "carried_object": null,
+      "current_attempt_id": null,
+      "health": "ok",
+      "location_id": "work_area",
+      "robot_id": "lidar_01"
+    }
+  },
+  "run_id": "skill-goal-1795897413940"
+}

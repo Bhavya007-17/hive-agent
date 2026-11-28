@@ -1,0 +1,19 @@
+{
+ "label": "EMULATED (laptop emulator, not hardware)",
+ "robot_id": "gripper_01",
+ "profile": "laptop",
+ "skill": "navigate_to",
+ "params": {
+  "location_id": "pickup_zone",
+  "route_id": null
+ },
+ "status": "failed",
+ "error_code": "LOCALIZATION_INVALID",
+ "error_message": "the tracked localization is not ok (track lost: no cluster matched the track within its coast limit (occluded or gone); localization ok False epoch 43) after route_blocked: nav_goal: mission ok, goal_status 6, error_code 105",
+ "result": {
+  "safety_stop": "estop sent; zero timed_move sent",
+  "body_digest": "e778a4eab37f4b9288b9d8c6c746a0efd3f73ec85349bbd412ee6ac04398c770"
+ },
+ "observations": [],
+ "seconds": 24.05
+}

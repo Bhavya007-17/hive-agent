@@ -1,0 +1,12 @@
+{
+ "label": "EMULATED (laptop emulator, not hardware)",
+ "robot_id": "lidar_01",
+ "profile": "laptop",
+ "skill": "navigate_to",
+ "params": {
+  "location_id": "lidar_post",
+  "route_id": null
+ },
+ "status": "rejected",
+ "error": "the goal was not accepted"
+}

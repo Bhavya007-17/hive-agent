@@ -1,0 +1,25 @@
+{
+ "label": "EMULATED (laptop emulator, not hardware)",
+ "robot_id": "gripper_01",
+ "profile": "laptop",
+ "skill": "navigate_to",
+ "params": {
+  "location_id": "dropoff_zone",
+  "route_id": "pickup_corridor"
+ },
+ "status": "canceled",
+ "error_code": "",
+ "error_message": "",
+ "result": {
+  "effect_committed": false,
+  "safety_stop": "estop sent; zero timed_move sent",
+  "body_digest": "e778a4eab37f4b9288b9d8c6c746a0efd3f73ec85349bbd412ee6ac04398c770"
+ },
+ "observations": [],
+ "seconds": 9.05,
+ "cancel": {
+  "sent_ts": 1795881349.5539744,
+  "accepted": true,
+  "return_code": 0
+ }
+}

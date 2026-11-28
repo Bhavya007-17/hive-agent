@@ -1,0 +1,25 @@
+{
+ "label": "EMULATED (laptop emulator, not hardware)",
+ "robot_id": "lidar_01",
+ "profile": "laptop",
+ "skill": "scan_route",
+ "params": {
+  "route_id": "pickup_corridor"
+ },
+ "status": "succeeded",
+ "error_code": "",
+ "error_message": "",
+ "result": {
+  "route_id": "pickup_corridor",
+  "status": "clear",
+  "body_digest": "289f968178e4b2379dd572250b61e0c8607fcadc67097dd5693946812f8feee4"
+ },
+ "observations": [
+  {
+   "kind": "route_clear",
+   "entity_id": "pickup_corridor",
+   "route_id": "pickup_corridor"
+  }
+ ],
+ "seconds": 0.91
+}
