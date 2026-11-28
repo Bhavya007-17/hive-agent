@@ -116,6 +116,7 @@ Scripts:
 | `a6_probe.py`, `a6_checks.py`, `a6_selfcheck.sh` | The A6 laptop gate (items a-f). The probe reads emulator truth: test harness only. |
 | `a6_cancel_probe.sh`, `a6_cancel_probe.mjs`, `nav_stub.py` | A6 test: mission_cancel aborts an in-flight nav goal through the car's AgenticROS server, against a stand-in NavigateToPose server (nothing moves). |
 | `a7_checks.py`, `a7_selfcheck.sh` | The A7 laptop gate (items a-d): map_area. |
+| `a10_probe.py`, `a10_checks.py`, `a10_mutants.sh`, `a10_selfcheck.sh`, `track_record.py` | The A10 laptop gate (items a-g): the probe watches a tracked car against emulator truth and drives it through its guard, the judges read what it wrote, the mutants falsify the track core tests, `track_record.py` records scans with truth for those tests. Test harness only: they read emulator truth and use set_pose. |
 | `contract_diff.py OLD NEW` | A9. The frozen contracts between two Hive commits (must be unchanged), and every other contract change with its verdict. |
 | `index_check.py` | A9. Bootstrap refuses a missing or stale knowledge index against each fleet file's pins. |
 | `hive_pin_check.py [--no-core]` | A9. Self-checks that start the bridge or the Executive (A2 f, A4) refuse a Hive checkout off `HIVE_COMMIT` or with tracked changes, and a bridge core stamp below v2. |
