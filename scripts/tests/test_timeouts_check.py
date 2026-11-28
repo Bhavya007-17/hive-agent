@@ -74,7 +74,8 @@ def test_the_rows_are_the_bodies_served_skills_only(tmp_path):
     rows = tc.check(tree(tmp_path), ["laptop"], PINNED)
     served = {(r.robot, r.skill) for r in rows}
     assert ("lidar_01", "map_area") in served and ("camera_01", "capture_image") in served
-    assert not {s for r, s in served if r == "gripper_01"}  # pick/place are not served by this core
+    # pick/place are not served by this core; navigate_to is, on the tracked localization (A10)
+    assert {s for r, s in served if r == "gripper_01"} == {"navigate_to"}
     assert all(s in registry.SKILLS for _, s in served)
 
 

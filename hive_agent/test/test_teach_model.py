@@ -17,6 +17,8 @@ from teach_builders import CAMERA_ROBOT, ROBOT, area_entry, perception, place_en
     {"scan_route__margin_m": 0},
     {"scan_route__min_points": 0},
     {"scan_route__scans": 2.5},
+    {"scan_route__baseline_scans": 4},         # fewer than the scans the teach self-check classifies
+    {"scan_route__baseline_scans": 7.5},
     {"scan_route__margin_m": "0.1"},           # a string is not a number
     {"freshness__periods": -1},
     {"inspect_area__hsv_profiles__red__hue": [[10, 5]]},
@@ -42,6 +44,7 @@ def test_bad_perception_is_refused(changes):
 def test_good_perception_parses_and_exposes_profiles():
     p = model.parse_perception(perception())
     assert p.scan_route.scans == 5 and p.scan_route.margin_m == pytest.approx(0.10)
+    assert p.scan_route.baseline_scans == 5
     red = p.inspect_area.profile_for("red_block")
     assert red.hue == ((0, 6), (170, 179)) and red.s_min == 100
     assert p.inspect_area.profile_for("green_block") is None
@@ -90,6 +93,33 @@ def test_perception_without_navigate_to_parses_with_none():
     data = perception()
     del data["navigate_to"]
     assert model.parse_perception(data).navigate_to is None
+
+
+@pytest.mark.parametrize("changes", [
+    {"navigate_to_tracked__arrival_xy_m": 0},
+    {"navigate_to_tracked__arrival_yaw_rad": 4.0},
+    {"navigate_to_tracked__arrival_updates": 0},         # an arrival needs at least one fresh update
+    {"navigate_to_tracked__arrival_updates": 2.5},
+    {"navigate_to_tracked__coast_scans": 0},             # no coasting: one missed scan would be a loss
+    {"navigate_to_tracked__sigma_max_m": 0},
+    {"navigate_to_tracked__confirm_v_mps": 0},
+    {"navigate_to_tracked__confirm_s": 3.5},             # longer than the guard's timed input (3 s)
+    {"navigate_to_tracked__confirm_s": 0},
+    {"navigate_to_tracked__nav_timeout_ms": 120001},
+    {"navigate_to_tracked__extra": 1},
+])
+def test_bad_tracked_navigate_to_policy_is_refused(changes):
+    with pytest.raises(model.ArenaDataError):
+        model.parse_perception(perception(**changes))
+
+
+def test_tracked_navigate_to_policy_parses_and_is_optional():
+    t = model.parse_perception(perception()).navigate_to_tracked
+    assert (t.arrival_xy_m, t.arrival_yaw_rad, t.arrival_updates, t.coast_scans) == (0.2, 0.5, 3, 5)
+    assert (t.sigma_max_m, t.confirm_v_mps, t.confirm_s) == (0.08, 0.25, 0.3)
+    data = perception()
+    del data["navigate_to_tracked"]
+    assert model.parse_perception(data).navigate_to_tracked is None
 
 
 # ------------------------------------------------------------------ teach
@@ -164,6 +194,8 @@ def _place(**changes):
     _place(map={"id": "m", "path": "", "sha256": "c" * 64}),
     _place(profile="desktop"),                                 # another profile's entry
     _place(evidence="observed"),
+    _place(note="slam"),                                       # the one note is "tracked" (A10)
+    _place(note=""),
     teach(places={"Dropoff": {ROBOT: place_entry()}}),         # id pattern
     teach(places={"dropoff_zone": {ROBOT: {**place_entry(), "extra": 1}}}),
     teach(places={"dropoff_zone": {ROBOT: {**place_entry(), "pose": {"x": 1.0, "y": 2.0}}}}),  # no yaw
@@ -182,3 +214,8 @@ def test_a_place_parses_and_looks_up():
     assert p.pose.yaw == pytest.approx(math.pi / 2) and p.map.sha256 == "c" * 64
     assert t.place("pickup_zone", ROBOT).pose.yaw == pytest.approx(-math.pi)
     assert t.place("dropoff_zone", "other") is None and t.place("work_area", ROBOT) is None
+
+
+def test_a_tracked_place_carries_its_note():
+    assert _parse(_place(note="tracked")).place("dropoff_zone", ROBOT).note == "tracked"
+    assert _parse(_place()).place("dropoff_zone", ROBOT).note is None

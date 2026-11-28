@@ -453,3 +453,48 @@ def test_a_back_off_strip_that_is_known_free_is_clear_whatever_lies_ahead():
     data = plant(free_room(), 1.5 + L / 2 + 0.05, 1.5, gd.OCCUPIED)  # the obstacle the car is stuck at
     assert cd.backoff_clear(grid_of(data), 1.5, 1.5, 0.0, L, W, CLEAR, BACK) is None
     assert cd.backoff_clear(grid_of(free_room()), 1.5, 1.5, 2.0, L, W, CLEAR, BACK) is None
+
+
+# ------------------------------------------------------------------ line of sight (A10)
+
+
+def test_a_sliver_through_an_occupied_cell_corner_blocks_the_sight():
+    # bad case first: x + y = 0.598 cuts a 3 mm chord off the top-right corner of cell (5, 5), off the segment's
+    # middle; a ray sampled at a quarter cell steps over it, every crossed cell is checked
+    data = np.zeros((20, 20), dtype=np.int8)
+    data[5, 5] = gd.OCCUPIED
+    g = grid_of(data)
+    assert gd.sight_blocker((g,), (0.2, 0.398), (0.348, 0.25)) == pytest.approx((0.275, 0.275))
+    assert gd.sight_blocker((g,), (0.348, 0.25), (0.2, 0.398)) == pytest.approx((0.275, 0.275))
+    assert gd.sight_blocker((g,), (0.2, 0.402), (0.352, 0.25)) is None  # passes outside the corner
+
+
+def test_a_cell_blocks_only_when_every_grid_marks_it_occupied():
+    a, b = np.zeros((20, 20), dtype=np.int8), np.zeros((20, 20), dtype=np.int8)
+    a[10, 4] = gd.OCCUPIED   # on the first map only (the tracked car's start footprint)
+    b[10, 8] = gd.OCCUPIED   # on the second map only (the observer's own footprint)
+    a[10, 14] = b[10, 14] = gd.OCCUPIED
+    ga, gb = grid_of(a), grid_of(b)
+    assert gd.sight_blocker((ga, gb), (0.1, 0.525), (0.65, 0.525)) is None
+    assert gd.sight_blocker((ga, gb), (0.1, 0.525), (0.95, 0.525)) == pytest.approx((0.725, 0.525))
+    assert gd.sight_blocker((ga,), (0.1, 0.525), (0.95, 0.525)) == pytest.approx((0.225, 0.525))  # the first
+
+
+def test_sight_checks_the_end_cells_axis_segments_and_ignores_cells_off_the_map():
+    data = np.zeros((20, 20), dtype=np.int8)
+    data[0, 0] = data[19, 3] = gd.OCCUPIED
+    g = grid_of(data)
+    assert gd.sight_blocker((g,), (0.01, 0.01), (0.01, 0.01)) == pytest.approx((0.025, 0.025))  # one cell
+    assert gd.sight_blocker((g,), (0.175, 0.3), (0.175, 0.99)) == pytest.approx((0.175, 0.975))  # vertical
+    assert gd.sight_blocker((g,), (0.9, 0.975), (0.1, 0.975)) == pytest.approx((0.175, 0.975))  # horizontal
+    assert gd.sight_blocker((g,), (-0.5, 0.5), (0.5, 0.5)) is None  # starts off the map
+    assert gd.sight_blocker((g,), (0.5, -2.0), (0.5, 3.0)) is None  # crosses the map, nothing on its column
+
+
+def test_grids_of_different_geometry_are_refused():
+    a = grid_of(np.zeros((20, 20), dtype=np.int8))
+    for b in (grid_of(np.zeros((20, 21), dtype=np.int8)), grid_of(np.zeros((20, 20), dtype=np.int8), (0.1, 0))):
+        with pytest.raises(ValueError, match="geometry"):
+            gd.sight_blocker((a, b), (0.1, 0.1), (0.5, 0.5))
+    with pytest.raises(ValueError, match="no grid"):
+        gd.sight_blocker((), (0.1, 0.1), (0.5, 0.5))

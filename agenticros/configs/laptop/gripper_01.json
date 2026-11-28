@@ -10,6 +10,8 @@
       "capabilities": [
         "gripper_set",
         "list_topics",
+        "nav_goal",
+        "path_check",
         "subscribe_once",
         "take_snapshot",
         "timed_move"
@@ -31,7 +33,13 @@
       },
       "safety": {
         "maxAngularVelocity": 2.0,
-        "maxLinearVelocity": 0.3
+        "maxLinearVelocity": 0.3,
+        "workspaceLimits": {
+          "xMax": 4.0,
+          "xMin": 0.0,
+          "yMax": 3.0,
+          "yMin": 0.0
+        }
       }
     }
   ],

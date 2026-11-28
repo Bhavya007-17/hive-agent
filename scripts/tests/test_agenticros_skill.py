@@ -112,11 +112,13 @@ def wanted():
         "gripper_set": {"verb": "grip", "requires": ["gripper"], "interruptible": False, "blocks_base": None,
                         "implementation": {"kind": "external_ros_node", "topic": gripper_topic,
                                            "msg_type": gripper_type}},
-        # A6: Nav2 and slam_toolbox on the agent machine, in the car's domain (the phase's exact names and types)
-        "nav_goal": {"verb": "navigate", "requires": ["base", "lidar"], "interruptible": True, "blocks_base": True,
+        # A6: Nav2 and slam_toolbox on the agent machine, in the car's domain (the phase's exact names and types).
+        # A10: a tracked car has no lidar of its own (Synapse drops a capability whose requires the profile's features
+        # miss), so nav_goal needs only the base and path_check nothing; the body bindings and the allowlist gate them
+        "nav_goal": {"verb": "navigate", "requires": ["base"], "interruptible": True, "blocks_base": True,
                      "implementation": {"kind": "external_ros_node", "action": "navigate_to_pose",
                                         "msg_type": "nav2_msgs/action/NavigateToPose"}},
-        "path_check": {"verb": "plan", "requires": ["lidar"], "interruptible": True, "blocks_base": False,
+        "path_check": {"verb": "plan", "requires": [], "interruptible": True, "blocks_base": False,
                        "implementation": {"kind": "external_ros_node", "action": "compute_path_to_pose",
                                           "msg_type": "nav2_msgs/action/ComputePathToPose"}},
         "save_map": {"verb": "save", "requires": ["lidar"], "interruptible": False, "blocks_base": None,
@@ -214,8 +216,11 @@ BREAKS = [
                  id="nav_not_interruptible"),
     pytest.param(lambda p: cap(p, "nav_goal")["implementation"].update(action="/navigate_to_place"),
                  "nav_goal: implementation must be", id="nav_wrong_action"),
-    pytest.param(lambda p: cap(p, "nav_goal").update(requires=["base"]), "nav_goal: requires must be",
-                 id="nav_requires_lidar"),
+    pytest.param(lambda p: cap(p, "nav_goal").update(requires=["base", "lidar"]), "nav_goal: requires must be",
+                 id="nav_requires_lidar"),  # A10: would hide nav_goal from the sensorless tracked car
+    pytest.param(lambda p: cap(p, "nav_goal").update(requires=[]), "nav_goal: requires must be", id="nav_no_base"),
+    pytest.param(lambda p: cap(p, "path_check").update(requires=["lidar"]), "path_check: requires must be",
+                 id="path_requires_lidar"),
     pytest.param(lambda p: cap(p, "path_check").update(blocks_base=True), "path_check: blocks_base must be False",
                  id="path_blocks_base"),
     pytest.param(lambda p: cap(p, "path_check")["inputs"].pop("goal"), "path_check: inputs.goal must be",

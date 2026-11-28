@@ -100,3 +100,23 @@ def test_cancel_when_a_new_file_is_no_problem(tmp_path):
 def test_cancel_when_expects_a_canceled_outcome():
     assert skill_goal.exit_code("canceled", "/tmp/go") == 0
     assert skill_goal.exit_code("succeeded", "/tmp/go") == 1
+
+
+class _Control:  # a FleetControl response
+    def __init__(self, ok, result_json):
+        self.ok, self.result_json = ok, result_json
+
+
+@pytest.mark.parametrize("response", [None, _Control(False, '{"error": "boom"}'), _Control(True, "{}"),
+                                      _Control(True, "null"), _Control(True, "not json"),
+                                      _Control(True, '{"message": "no code"}'), _Control(True, '["observer_lease"]')])
+def test_a_rejection_without_the_instances_code_is_none(response):
+    # A10: a rejected goal names why only through /<id>/agent/control rejection (the action's reject carries no
+    # text); an unknown or unreadable answer stays None, never a made-up code
+    assert skill_goal.rejection_record(response) is None
+
+
+def test_a_rejection_record_is_the_instances_code_and_message():
+    text = json.dumps({"code": "observer_lease", "message": "gripper_01 holds this robot's observer lease"})
+    assert skill_goal.rejection_record(_Control(True, text)) == {
+        "code": "observer_lease", "message": "gripper_01 holds this robot's observer lease"}

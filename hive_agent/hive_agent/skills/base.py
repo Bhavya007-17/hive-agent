@@ -54,6 +54,8 @@ NAV_FAILED = "nav_failed"                # any other nav answer that is not an a
 # mapping (A7)
 MAP_NOT_SAVED = "MAP_NOT_SAVED"          # save_map answered anything but a clean save (no map file to judge)
 COVERAGE_INCOMPLETE = "COVERAGE_INCOMPLETE"  # the saved map covers less of the area than the target
+# tracking (A10)
+OBSERVER_LEASE = "observer_lease"        # an observer holds a fresh (or unknown) lease: its motion skills wait
 _LOCALIZATION_CODES = frozenset({102, 202, 203})  # FollowPath / ComputePathToPose TF_ERROR, START_OUTSIDE_MAP
 _NO_PATH_CODES = frozenset({204, 205, 206, 207, 208})  # GOAL_OUTSIDE_MAP .. NO_VALID_PATH (ComputePathToPose)
 _BLOCKED_CODES = frozenset({103, 104, 105, 106})  # FollowPath INVALID_PATH .. NO_VALID_CONTROL
@@ -208,6 +210,12 @@ class Run:
 # ------------------------------------------------------------------ the skill base
 
 
+def lease_problem(health):
+    """(OBSERVER_LEASE, why) while the cached health says the robot must stand still for a car it tracks (a fresh
+    or unknown observer lease, core/health.py), else None. The precheck of every skill that moves the base."""
+    return (OBSERVER_LEASE, health.observer_lease) if health.observer_lease else None
+
+
 def fresh_timeout_ms(env, view, sensor):
     """The freshness bound of a sensor: perception.freshness.periods / rate_hz, in ms. None when rate is unknown."""
     rate = sensor[3]
@@ -302,6 +310,11 @@ class Skill:
         if step.primitive == "report":
             return True
         raise StepFailure("skill_error", f"{self.name} has no local step {step.primitive}", step.id)
+
+    async def step_failed(self, run, step, failure):
+        """The StepFailure a failed primitive step ends with: failure as it is, unless the skill knows better (a
+        tracked navigate_to reads its localization: a lost track is LOCALIZATION_INVALID, whatever Nav2 said)."""
+        return failure
 
     def verify(self, run):
         raise NotImplementedError
@@ -507,7 +520,8 @@ async def run_primitive(run, step):
 
 def step_seconds(step):
     """The most one step takes under the A4 accounting (a StepPlan step or its dict): its timeout_ms; save_map
-    SAVE_MAP_TIMEOUT_S; timed_move its duration_s + TIMED_MOVE_SETTLE_S; a local step 0 (LOCAL_STEP_S is per plan).
+    SAVE_MAP_TIMEOUT_S; timed_move its duration_s + TIMED_MOVE_SETTLE_S; wait its seconds; a local step its timeout_ms
+    or 0 (LOCAL_STEP_S is per plan).
     The transport's own margins past a timeout (AgenticROS read, snapshot) are not counted (DECISIONS A9)."""
     primitive, args = (step["primitive"], step.get("args", {})) if isinstance(step, dict) else (step.primitive,
                                                                                               step.args)
@@ -515,6 +529,8 @@ def step_seconds(step):
         return SAVE_MAP_TIMEOUT_S
     if primitive == "timed_move":
         return float(args["duration_s"]) + TIMED_MOVE_SETTLE_S
+    if primitive == "wait":
+        return float(args["seconds"])
     return args.get("timeout_ms", 0) / 1000
 
 
@@ -606,7 +622,10 @@ async def _run_steps(skill, run, plan, ctx, deadline):
         if step.primitive in sp.LOCAL_STEPS:
             value = await skill.local_step(run, step)
         else:
-            value = await run_primitive(run, step)
+            try:
+                value = await run_primitive(run, step)
+            except StepFailure as failure:
+                raise await skill.step_failed(run, step, failure) from None
         run.outputs[step.id] = value
         run.log.write("step", step=step.id, primitive=step.primitive, ok=True)
         ctx.progress(k / (len(plan.steps) + 1))

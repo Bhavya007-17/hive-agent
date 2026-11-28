@@ -20,6 +20,7 @@ import yaml
 import car_params
 import gen_agenticros_config as gen
 from hive_agent.body import AGENTICROS_CAPABILITIES
+from hive_agent.body import schema
 from hive_car_stack import guard_core
 from test_agenticros_skill import run_core
 
@@ -29,14 +30,16 @@ ROBOT_IDS = ("camera_01", "lidar_01", "gripper_01")
 EXCLUDED = ("drive_base", "publish_topic", "navigate_to_place", "measure_depth", "save_place", "list_places")
 ALLOWLIST = ["gripper_set", "list_topics", "subscribe_once", "take_snapshot", "timed_move"]
 NAV = ["nav_goal", "path_check", "save_map"]  # A6: only a body with localization slam
+TRACKED_NAV = ["nav_goal", "path_check"]  # A10: a tracked body has no map of its own to save
 SAFETY = {"maxAngularVelocity": 2.0, "maxLinearVelocity": 0.3}
-# A6: the laptop arena's boundary (arena/arena.laptop.yaml); the SLAM map frame is the arena frame
+# A6: the laptop arena's boundary (arena/arena.laptop.yaml); the SLAM map frame is the arena frame (A10: a tracked
+# car's map frame is its observer's)
 FENCE = {"xMax": 4.0, "xMin": 0.0, "yMax": 3.0, "yMin": 0.0}
 SYNAPSE_REWRITE = re.compile(r"^/([^/]+)/cmd_vel$", re.IGNORECASE)  # synapse-claude-code/src/tools.ts:1375
 
 
-def expected(robot_id, port, features, bindings, camera="", nav=False):
-    robot = {"cameraTopic": camera, "capabilities": sorted(ALLOWLIST + (NAV if nav else [])), "default": True,
+def expected(robot_id, port, features, bindings, camera="", nav=()):
+    robot = {"cameraTopic": camera, "capabilities": sorted(ALLOWLIST + list(nav)), "default": True,
              "id": robot_id, "kind": "rover", "name": robot_id, "namespace": "",
              "profile": {"bindings": bindings, "features": features, "schema": "synapse.profile.v1"},
              "safety": {**SAFETY, "workspaceLimits": FENCE} if nav else SAFETY}
@@ -56,14 +59,17 @@ EXPECTED = {
                           {"camera.rgb": "/camera/camera/color/image_raw", "cmd_vel": "/hive/cmd_vel_in"},
                           camera="/camera/camera/color/image_raw"),
     "lidar_01": expected("lidar_01", 9092, ["base", "lidar"], {"cmd_vel": "/hive/cmd_vel_in", "lidar": "/scan"},
-                         nav=True),
-    "gripper_01": expected("gripper_01", 9093, ["base", "gripper"], {"cmd_vel": "/hive/cmd_vel_in"}),
+                         nav=NAV),
+    "gripper_01": expected("gripper_01", 9093, ["base", "gripper"], {"cmd_vel": "/hive/cmd_vel_in"},
+                           nav=TRACKED_NAV),
 }
 # What the built core advertises per car: builtins first (capabilities.ts:101-222 order), then the skill's.
 EXPECTED_CAPABILITIES = {
     "camera_01": ["take_snapshot", "list_topics", "subscribe_once", "timed_move"],
     "lidar_01": ["list_topics", "subscribe_once", "timed_move", "nav_goal", "path_check", "save_map"],
-    "gripper_01": ["list_topics", "subscribe_once", "timed_move", "gripper_set"],
+    # A10: the tracked car has no lidar: the built core advertises nav_goal and path_check only because their requires
+    # no longer name it (agenticros/skills/hive-rc/package.json)
+    "gripper_01": ["list_topics", "subscribe_once", "timed_move", "gripper_set", "nav_goal", "path_check"],
 }
 # Per config file, with the built core: parseConfig; the keys it dropped (its zod schemas strip unknown keys
 # silently, so a misspelt key would just vanish); the cmd_vel binding; the teleop fallback exactly as
@@ -209,7 +215,25 @@ def test_gate_rejects_nav_capabilities_on_a_robot_without_slam():
     assert any("robots[0].capabilities must be" in p for p in problems), problems
     fenced = mutated("camera_01", lambda c: c["robots"][0]["safety"].update(workspaceLimits=FENCE))
     problems = gen.config_problems(fenced, params)
-    assert any("workspaceLimits only on a robot with localization slam" in p for p in problems), problems
+    assert any("workspaceLimits only on a robot with localization slam or tracked" in p for p in problems), problems
+
+
+def test_gate_rejects_save_map_and_a_missing_fence_on_a_tracked_robot():
+    """A10: a tracked car gets nav_goal and path_check (fenced like a slam car), never save_map."""
+    params = car_params.resolve(REPO, "gripper_01", "laptop")
+    assert params["localization"] == "tracked"
+    with_save = mutated("gripper_01", lambda c: c["robots"][0]["capabilities"].append("save_map"))
+    problems = gen.config_problems(with_save, params)
+    print("REJECTED: " + " | ".join(problems))
+    assert any("robots[0].capabilities must be" in p for p in problems), problems
+    unfenced = mutated("gripper_01", lambda c: c["robots"][0]["safety"].pop("workspaceLimits"))
+    problems = gen.config_problems(unfenced, params)
+    print("REJECTED: " + " | ".join(problems))
+    assert any("workspaceLimits must be the arena boundary" in p for p in problems), problems
+    assert gen.config_problems(generated("gripper_01"), params) == []
+    with pytest.raises(gen.ConfigError) as excinfo:
+        gen.build_config(car_params.resolve(REPO, "gripper_01", "laptop", fence=False))
+    assert "localization tracked without a resolved workspace" in str(excinfo.value)
 
 
 def test_generator_refuses_a_slam_robot_without_an_arena_boundary(tmp_path, capsys):
@@ -356,6 +380,9 @@ def test_kind_and_safety_come_from_the_body(tmp_path):
 def test_the_body_schema_allows_exactly_the_allowlist():
     """agenticros.capabilities of a body is a subset of what the generator can put in a config."""
     assert gen.ALLOWLIST == tuple(ALLOWLIST) and gen.NAV_CAPABILITIES == tuple(NAV)
+    # A10: each method's nav capabilities are the primitives the body schema binds on it
+    assert {m: list(c) for m, c in gen.NAV_BY_METHOD.items()} == {"slam": NAV, "tracked": TRACKED_NAV}
+    assert all(schema.binding_of(p, m).localization == m for m, caps in gen.NAV_BY_METHOD.items() for p in caps)
     assert AGENTICROS_CAPABILITIES == tuple(sorted(ALLOWLIST + NAV))
 
 

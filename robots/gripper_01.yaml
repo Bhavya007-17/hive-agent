@@ -99,17 +99,36 @@ actuators:
     jaw_x_min_m: {value: null, evidence: {class: unknown}}
     jaw_x_max_m: {value: null, evidence: {class: unknown}}
     jaw_half_width_m: {value: null, evidence: {class: unknown}}
-primitives: [read, check_fresh, timed_move, stop, gripper_set, wait]
+primitives: [read, check_fresh, timed_move, stop, gripper_set, wait, nav_goal, path_check]
 skills:
   pick_object: {requires: [gripper_set, timed_move, gripper.topic, gripper.type, gripper.open_value]}
   place_object: {requires: [gripper_set, gripper.topic, gripper.type, gripper.open_value]}
-localization: {method: none}
+  # A10: on the tracked pose. The footprint (body.length_m, body.width_m) sizes the tracker's cluster gate and Nav2's
+  # footprint: the peer localizer and scripts/nav_params.py refuse while it is unknown on the profile (desktop:
+  # until measured), so navigate_to is refused LOCALIZATION_INVALID / not_ready there. timed_move: the plan's
+  # confirm_track drive
+  navigate_to: {requires: [check_fresh, read, nav_goal, path_check, timed_move, stop, frames.base]}
+localization:
+  method: tracked
+  observer: lidar_01
+  note: >-
+    the car has no sensors of its own: lidar_01, parked and localized on its own map, tracks it in its scans and the
+    agent machine's peer localizer (hive_car_stack peer_localizer, docs/TRACKING.md) publishes its pose,
+    localization state and TF in this car's domain
 frames:
-  base: {value: null, evidence: {class: unknown}}
+  base:
+    value: base_footprint
+    evidence:
+      class: inferred
+      note: >-
+        a frame of ours, not of the car: nothing on the car publishes TF; the peer localizer publishes
+        map -> odom -> base_footprint in the car's domain
 safety:
   v_max_mps: 0.30
   w_max_radps: 2.0
   note: "policy of ours (the A1 deadband sweep range), not a car property; was hive_car_stack/config/guard_caps.yaml"
 places:
   parked_at: {value: null, evidence: {class: unknown}}
-agenticros: {kind: rover, capabilities: [gripper_set, list_topics, subscribe_once, take_snapshot, timed_move]}
+agenticros:
+  kind: rover
+  capabilities: [gripper_set, list_topics, nav_goal, path_check, subscribe_once, take_snapshot, timed_move]

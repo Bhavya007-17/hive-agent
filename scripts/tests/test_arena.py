@@ -193,7 +193,7 @@ def test_load_arena_refuses_missing_file_and_duplicate_key(tmp_path):
 
 PERCEPTION = {
     "freshness": {"periods": 3},
-    "scan_route": {"scans": 5, "blocked_votes": 3, "min_points": 3, "margin_m": 0.10},
+    "scan_route": {"scans": 5, "baseline_scans": 5, "blocked_votes": 3, "min_points": 3, "margin_m": 0.10},
     "inspect_area": {"hsv_profiles": {"red": {"hue": [[0, 6], [170, 179]], "s_min": 100, "v_min": 60}},
                      "labels": {"red_block": "red"}, "morph_kernel_px": 3, "min_blob_fraction": 0.002},
     "capture_image": {"min_pixel_std": 4.0},

@@ -3,9 +3,10 @@
     hive-agent teach [--root DIR] route <robot_id> <route_id> [--plot-only]
                      [--bearing FROM TO --distance MIN MAX] [--timeout-ms N]
         Reads one scan and writes its polar PNG (bearings in the scan's own frame). With the region given (degrees
-        counter-clockwise from FROM to TO, metres), it reads perception.scan_route.scans more scans as the
-        empty-route baseline (per beam: the median; the scans must be new messages, stable within margin_m, and
-        classify clear against their own baseline) and writes teach.routes.<route_id>.<robot_id>.
+        counter-clockwise from FROM to TO, metres), it reads perception.scan_route.baseline_scans more scans as
+        the empty-route baseline (per beam: the median; the scans must be new messages, stable within margin_m at or
+        beyond the region's near edge, and classify clear against their own baseline) and writes
+        teach.routes.<route_id>.<robot_id>.
     hive-agent teach [--root DIR] area <robot_id> <area_id> [--snapshot-only] [--snapshot PNG]
                      [--polygon "x,y x,y x,y ..."]
         Takes a snapshot (or reuses --snapshot, the image the vertices were read from), writes it with a pixel grid,
@@ -17,6 +18,12 @@
         between), checks the pose lies on the saved map, writes the map with the pose drawn on it and
         teach.places.<location_id>.<robot_id> (the pose, the epoch, the map's path and sha256). A place holds
         only while that epoch lasts: after a SLAM reset navigate_to refuses it until it is taught again.
+        A tracked body (localization tracked, A10) has the peer localizer's pose and saves no map: the place is
+        taught on the localizer's static map (the run runs/track/<robot_id>.env names) in the observer's epoch and
+        noted "tracked". It reads /hive/localization_state (ok), a new /hive/robot_pose, /hive/track_state (ok, of
+        this robot) and the state again (the same epoch, the one the localizer started in), and refuses a place
+        the parked observer cannot see: the line from the observer's pose to the place crosses a cell occupied on
+        both the observer's map and the tracked map. Re-teach it after an observer nav restart (a new epoch).
 
 Without --bearing / --polygon the values are asked on a terminal. Everything goes to runs/teach/<profile>/<robot>/
 and to arena/arena.<profile>.yaml of the active profile only (HIVE_FLEET): laptop teach data is `emulated`,
@@ -31,6 +38,7 @@ import math
 import os
 import sys
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -38,8 +46,9 @@ import numpy as np
 
 from hive_agent.body import BodyLoadError, load_body
 from hive_agent.body.strict_yaml import StrictYamlError, load_yaml_strict
-from hive_agent.core.health import localization_of
+from hive_agent.core.health import localization_of, track_state_of
 from hive_agent.skills import reading, scan_classify as sc
+from hive_agent.skills.mapping import grid as gd
 from hive_agent.skills.vision import polygon_area_px
 
 from . import model, plot, store
@@ -47,6 +56,8 @@ from . import model, plot, store
 DEFAULT_TIMEOUT_MS = 3000
 SAVE_MAP_TIMEOUT_S = 30.0  # slam_toolbox runs map_saver_cli, which first waits for one /map message
 PROFILES = ("laptop", "desktop")
+TRACK_START_SCHEMA = "hive.track-start.v1"  # hive_car_stack peer_localizer START_SCHEMA
+TRACK_FILES = ("map.pgm", "map.yaml", "observer_map.pgm", "observer_map.yaml")  # the localizer's run (start.json)
 
 
 class TeachError(Exception):
@@ -209,7 +220,7 @@ async def _route(ctx):
         if len(beams) < params.min_points:
             raise TeachError(f"the region holds {len(beams)} beams, fewer than min_points {params.min_points}")
         scans = []
-        for _ in range(params.scans):  # each a NEW message: AgenticROS returns the latest one
+        for _ in range(params.baseline_scans):  # each a NEW message: AgenticROS returns the latest one
             after = reading.stamp_of(scans[-1] if scans else first)
             try:
                 scans.append((await reading.read_newer(client, topic, mtype, a.timeout_ms, after=after)).message)
@@ -246,11 +257,16 @@ def _baseline_entry(ctx, sid, topic, geometry, beams, bearing, distance, scans, 
     baseline = sc.baseline_of(values, beams)
     if all(b is None for b in baseline):
         raise TeachError("no baseline return in the region: the region sees nothing")
+    # Stability counts the returns at or beyond the region's near edge: one nearer than the region never counts
+    # (sc.closer_count), and nothing in the region can be closer than it, so a beam flickering between a static edge
+    # nearer than the region and what lies behind it is stable for scan_route.
+    near = distance[0]
     for beam in beams:
-        finite = [v[beam] for v in values if v[beam] is not None]
+        finite = [v[beam] for v in values if v[beam] is not None and v[beam] >= near]
         if finite and max(finite) - min(finite) > params.margin_m:
             raise TeachError(f"baseline is not stable: beam {beam} varies by {max(finite) - min(finite):.3f} m "
-                             f"(> margin {params.margin_m:g} m); is something moving in the region?")
+                             f"at or beyond {near:g} m (> margin {params.margin_m:g} m); is something moving in "
+                             f"the region?")
     entry = {
         "profile": ctx.profile, "evidence": model.TEACH_EVIDENCE[ctx.profile], "taught_at": _now(),
         "sensor": sid, "topic": topic, "bearing_deg": list(bearing), "distance_m": list(distance),
@@ -340,25 +356,73 @@ async def _area(ctx):
 _CELLS = {254: "free", 0: "occupied", 205: "unknown"}  # map_saver's trinary grey levels
 
 
-def _ok_state(message, when):
+_SLAM_HINT = "is the nav stack up and the car localized on the map?"
+_TRACK_HINT = "is the peer localizer up (scripts/track_up.sh) and the track confirmed?"
+
+
+@dataclass(frozen=True)
+class _Taught:
+    """What one localization method read for a place: the map pose, its epoch, the map it lies on (pgm, grey
+    image, resolution, origin, id), the entry's note, report lines, and what the place holds for."""
+    pose: tuple
+    epoch: int
+    pgm: Path
+    gray: np.ndarray
+    res: float
+    origin: tuple
+    map_id: str
+    holds: str
+    note: object = None
+    lines: tuple = ()
+
+
+def _ok_state(message, when, hint=_SLAM_HINT):
     try:
         state = localization_of(message)
     except ValueError as exc:
         raise TeachError(f"localization_state {when}: {exc}") from None
     if not state.ok:
-        raise TeachError(f"localization is not ok {when} (epoch {state.epoch}, pose age {state.age_s} s): is the nav "
-                         f"stack up and the car localized on the map?")
+        raise TeachError(f"localization is not ok {when} (epoch {state.epoch}, pose age {state.age_s} s): {hint}")
     return state
 
 
-def _map_pose(message):
+def _map_pose(message, source):
     """(x, y, yaw) of a PoseStamped of the map frame."""
     try:
         return reading.map_pose_of(message)
     except reading.NotInMap as exc:
-        raise TeachError(f"robot_pose: {exc}: is the nav stack's pose_publisher running?") from None
+        raise TeachError(f"robot_pose: {exc}: is {source} running?") from None
     except ValueError as exc:
         raise TeachError(f"robot_pose: {exc}") from None
+
+
+async def _new_pose(ctx, client, topic, mtype, source):
+    """(x, y, yaw) of a NEW map pose: AgenticROS returns the latest message, also of a topic that stopped."""
+    first = (await client.read(topic, mtype, ctx.args.timeout_ms)).message
+    try:
+        latest = await reading.read_newer(client, topic, mtype, ctx.args.timeout_ms, after=reading.stamp_of(first))
+    except reading.NoNewMessage as exc:
+        raise TeachError(f"robot_pose is stale ({exc}): is {source} running?") from None
+    return _map_pose(latest.message, source)
+
+
+def _same_epoch(first, later, why):
+    for epoch in later:
+        if epoch != first:
+            raise TeachError(f"localization epoch changed from {first} to {epoch} while teaching ({why}): teach the "
+                             f"place again")
+
+
+def _map_cell(gray, res, origin, x, y):
+    """(column, row, cell name) of the map image pixel under (x, y); refuses a pose off the map."""
+    height, width = gray.shape
+    ox, oy = origin
+    col, up = math.floor((x - ox) / res), math.floor((y - oy) / res)
+    if not (0 <= col < width and 0 <= up < height):
+        raise TeachError(f"the pose ({x:.3f}, {y:.3f}) is outside the saved map ({width}x{height} cells at {res:g} m, "
+                         f"origin ({ox:g}, {oy:g})): is this map the one the robot is localized on?")
+    row = height - 1 - up
+    return col, row, _CELLS.get(int(gray[row, col]), f"grey {int(gray[row, col])}")
 
 
 async def _save_map(ctx, client, name):
@@ -401,11 +465,151 @@ def _saved_map(name):
     return pgm, gray, float(res), (float(origin[0]), float(origin[1]))
 
 
+async def _slam_place(ctx, sensors):
+    a = ctx.args
+    _, pose_topic, pose_type = sensors["pose"]
+    _, state_topic, state_type = sensors["localization"]
+    name = ctx.dir.resolve() / f"{a.location_id}_{ctx.stamp}"
+    source = "the nav stack's pose_publisher"
+    async with ctx.car() as client:
+        before = _ok_state((await client.read(state_topic, state_type, a.timeout_ms)).message, "before the map save")
+        pose = await _new_pose(ctx, client, pose_topic, pose_type, source)
+        await _save_map(ctx, client, name)
+        after = _ok_state((await client.read(state_topic, state_type, a.timeout_ms)).message, "after the map save")
+    _same_epoch(before.epoch, (after.epoch,), "a SLAM reset")
+    pgm, gray, res, origin = _saved_map(name)
+    return _Taught(pose, before.epoch, pgm, gray, res, origin, name.name,
+                   holds=f"epoch {before.epoch} lasts (a SLAM reset needs it taught again)")
+
+
+def _env_values(path):
+    values = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            values[key.strip()] = value.strip()
+    return values
+
+
+def _alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # alive, another user's
+        return True
+    return True
+
+
+def _finite(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _track_run(ctx):
+    """(run dir, start document) of the peer localizer scripts/track_up.sh started for the robot and that still runs:
+    its static map and the observer pose and epoch it started on, its map files unchanged since."""
+    a, observer = ctx.args, ctx.body.observer
+    env = ctx.root / "runs" / "track" / f"{a.robot_id}.env"
+    if not env.is_file():
+        raise TeachError(f"no {ctx.rel(env)}: no peer localizer runs for {a.robot_id} (start it: scripts/track_up.sh "
+                         f"{a.robot_id} --observer {observer} --at <location_id> --initial X,Y,YAW)")
+    values = _env_values(env)
+    pgid = values.get("TRACK_PGID", "")
+    if not (pgid.isdigit() and int(pgid) > 0 and _alive(int(pgid))):
+        raise TeachError(f"{ctx.rel(env)} names a peer localizer that is not running (pgid {pgid or '?'}): "
+                         f"scripts/track_up.sh {a.robot_id} ...")
+    if values.get("TRACK_ROBOT") != a.robot_id or values.get("TRACK_OBSERVER") != observer:
+        raise TeachError(f"{ctx.rel(env)} names robot {values.get('TRACK_ROBOT')} with observer "
+                         f"{values.get('TRACK_OBSERVER')}, not {a.robot_id} with its body's observer {observer}")
+    run = Path(values.get("TRACK_DIR", ""))
+    run = run if run.is_absolute() else ctx.root / run
+    try:
+        start = json.loads((run / "start.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise TeachError(f"the peer localizer's start.json in {ctx.rel(run)}: {exc}") from None
+    if not (isinstance(start, dict) and start.get("schema") == TRACK_START_SCHEMA
+            and start.get("tracked") == a.robot_id and start.get("observer") == observer):
+        raise TeachError(f"{ctx.rel(run / 'start.json')} is not a {TRACK_START_SCHEMA} start of {a.robot_id} "
+                         f"observed by {observer}")
+    epoch, at = start.get("lease_epoch"), start.get("observer_pose")
+    if not (type(epoch) is int and epoch >= 0 and isinstance(at, dict) and all(_finite(at.get(k)) for k in "xy")):
+        raise TeachError(f"{ctx.rel(run / 'start.json')}: lease_epoch {epoch!r} / observer_pose {at!r} are not an "
+                         f"epoch and a pose")
+    files = start.get("files") if isinstance(start.get("files"), dict) else {}
+    for name in TRACK_FILES:
+        path = run / name
+        if not path.is_file() or files.get(name) != _sha256(path):
+            raise TeachError(f"{ctx.rel(path)} is missing or changed since the localizer started: restart it "
+                             f"(scripts/track_down.sh {a.robot_id}, then track_up.sh)")
+    return run, start
+
+
+def _ok_track(message, robot_id):
+    try:
+        track = track_state_of(message)
+    except ValueError as exc:
+        raise TeachError(f"track_state: {exc}") from None
+    if track.tracked != robot_id:
+        raise TeachError(f"track_state is of {track.tracked}, not {robot_id}: is this the robot's domain?")
+    if not track.ok:
+        raise TeachError(f"the track is not ok ({track.reason}): {_TRACK_HINT}")
+    return track
+
+
+def _track_map(ctx, base):
+    try:
+        return gd.load_map(base)
+    except gd.MapFileError as exc:
+        raise TeachError(f"the peer localizer's map {ctx.rel(base)}: {exc}") from None
+
+
+async def _tracked_place(ctx, sensors):
+    a, observer = ctx.args, ctx.body.observer
+    run, start = _track_run(ctx)
+    _, pose_topic, pose_type = sensors["pose"]
+    _, state_topic, state_type = sensors["localization"]
+    _, track_topic, track_type = sensors["track"]
+    async with ctx.car() as client:
+        before = _ok_state((await client.read(state_topic, state_type, a.timeout_ms)).message,
+                           "before the track check", _TRACK_HINT)
+        x, y, yaw = await _new_pose(ctx, client, pose_topic, pose_type, "the peer localizer")
+        track = _ok_track((await client.read(track_topic, track_type, a.timeout_ms)).message, a.robot_id)
+        after = _ok_state((await client.read(state_topic, state_type, a.timeout_ms)).message,
+                          "after the track check", _TRACK_HINT)
+    _same_epoch(before.epoch, (track.epoch, after.epoch), f"an epoch change of {observer}")
+    if before.epoch != start["lease_epoch"]:
+        raise TeachError(f"the peer localizer of {ctx.rel(run)} started in observer epoch {start['lease_epoch']}, "
+                         f"the localization reports epoch {before.epoch}: another localizer runs; restart it "
+                         f"(scripts/track_down.sh {a.robot_id}, then track_up.sh)")
+    nav, seen = _track_map(ctx, run / "map"), _track_map(ctx, run / "observer_map")
+    pgm = run / "map.pgm"
+    gray = cv2.imread(str(pgm), cv2.IMREAD_UNCHANGED)
+    if gray is None or gray.ndim != 2:
+        raise TeachError(f"{ctx.rel(pgm)} is not a grey map image")
+    res, origin = nav.meta.resolution, (nav.meta.origin_x, nav.meta.origin_y)
+    _map_cell(gray, res, origin, x, y)  # a pose off the map is refused before its sight line
+    ox, oy = start["observer_pose"]["x"], start["observer_pose"]["y"]
+    try:
+        blocker = gd.sight_blocker((nav, seen), (ox, oy), (x, y))
+    except ValueError as exc:
+        raise TeachError(f"the peer localizer's maps in {ctx.rel(run)}: {exc}") from None
+    if blocker is not None:
+        raise TeachError(f"{observer} at ({ox:.2f}, {oy:.2f}) cannot see {a.location_id} at ({x:.2f}, {y:.2f}): the "
+                         f"line of sight crosses the occupied cell at ({blocker[0]:.2f}, {blocker[1]:.2f}); park the "
+                         f"observer where it sees the place (scripts/observer_place.py) and start the track again")
+    return _Taught((x, y, yaw), before.epoch, pgm, gray, res, origin, f"{run.parent.name}_{run.name}_map",
+                   holds=f"observer epoch {before.epoch} lasts (re-teach it after a {observer} nav restart)",
+                   note="tracked",
+                   lines=(f"{observer} at ({ox:.2f}, {oy:.2f}) sees the place: no cell on the line of sight is "
+                          f"occupied on its map", f"pose source: the peer localizer of {ctx.rel(run)}"))
+
+
 async def _place(ctx):
     a, body = ctx.args, ctx.body
-    if body.localization != "slam":
-        raise TeachError(f"{a.robot_id}'s localization is {body.localization}, not slam: it has no map pose")
-    if "save_map" not in body.primitives:
+    if body.localization not in ("slam", "tracked"):
+        raise TeachError(f"{a.robot_id}'s localization is {body.localization}, not slam or tracked: it has no map "
+                         f"pose")
+    if body.localization == "slam" and "save_map" not in body.primitives:
         raise TeachError(f"{a.robot_id}'s body has no save_map primitive")
     if a.location_id not in _arena_ids(ctx.root, ctx.profile, "zones"):
         raise TeachError(f"{a.location_id} is not a zone id of arena.{ctx.profile}.yaml")
@@ -414,49 +618,35 @@ async def _place(ctx):
     except model.ArenaDataError as exc:
         raise TeachError(str(exc)) from None
     sensors = {kind: (sid, topic, mtype) for sid, kind, topic, mtype, _ in body.pose_sensors()}
-    pose_sid, pose_topic, pose_type = sensors["pose"]
-    _, state_topic, state_type = sensors["localization"]
-    name = ctx.dir.resolve() / f"{a.location_id}_{ctx.stamp}"
-    async with ctx.car() as client:
-        before = _ok_state((await client.read(state_topic, state_type, a.timeout_ms)).message, "before the map save")
-        first = (await client.read(pose_topic, pose_type, a.timeout_ms)).message
-        try:  # a NEW pose: AgenticROS returns the latest message, also of a topic that stopped
-            latest = await reading.read_newer(client, pose_topic, pose_type, a.timeout_ms,
-                                              after=reading.stamp_of(first))
-        except reading.NoNewMessage as exc:
-            raise TeachError(f"robot_pose is stale ({exc}): is the nav stack's pose_publisher running?") from None
-        x, y, yaw = _map_pose(latest.message)
-        await _save_map(ctx, client, name)
-        after = _ok_state((await client.read(state_topic, state_type, a.timeout_ms)).message, "after the map save")
-    if after.epoch != before.epoch:
-        raise TeachError(f"localization epoch changed from {before.epoch} to {after.epoch} while teaching (a SLAM "
-                         f"reset): teach the place again")
-    pgm, gray, res, (ox, oy) = _saved_map(name)
-    height, width = gray.shape
-    col, up = math.floor((x - ox) / res), math.floor((y - oy) / res)
-    if not (0 <= col < width and 0 <= up < height):
-        raise TeachError(f"the pose ({x:.3f}, {y:.3f}) is outside the saved map ({width}x{height} cells at {res:g} m, "
-                         f"origin ({ox:g}, {oy:g})): is this map the one the robot is localized on?")
-    row = height - 1 - up
-    cell = _CELLS.get(int(gray[row, col]), f"grey {int(gray[row, col])}")
+    read = _tracked_place if body.localization == "tracked" else _slam_place
+    t = await read(ctx, sensors)
+    x, y, yaw = t.pose
+    col, row, cell = _map_cell(t.gray, t.res, t.origin, x, y)
+    height, width = t.gray.shape
     shown = ctx.dir / f"{a.location_id}_{ctx.stamp}.place.png"
-    plot.place_png(gray, (col, row), yaw, shown,
-                   [f"{a.robot_id} at {a.location_id} ({ctx.profile}), {ctx.stamp}, epoch {before.epoch}",
+    plot.place_png(t.gray, (col, row), yaw, shown,
+                   [f"{a.robot_id} at {a.location_id} ({ctx.profile}), {ctx.stamp}, epoch {t.epoch}"
+                    + (f" ({t.note})" if t.note else ""),
                     f"map pose x {x:.3f} m, y {y:.3f} m, yaw {yaw:.3f} rad; cell {cell}"])
+    pose_sid, pose_topic, _ = sensors["pose"]
     entry = {"profile": ctx.profile, "evidence": model.TEACH_EVIDENCE[ctx.profile], "taught_at": _now(),
              "sensor": pose_sid, "topic": pose_topic, "frame_id": "map",
              "pose": {"x": round(x, 6), "y": round(y, 6), "yaw": max(-math.pi, min(math.pi, round(yaw, 6)))},
-             "epoch": before.epoch, "map": {"id": name.name, "path": ctx.rel(pgm), "sha256": _sha256(pgm)}}
+             "epoch": t.epoch, "map": {"id": t.map_id, "path": ctx.rel(t.pgm), "sha256": _sha256(t.pgm)}}
+    if t.note:
+        entry["note"] = t.note
     try:
         path = store.write_entry(ctx.root, ctx.profile, "places", a.location_id, a.robot_id, entry)
     except model.ArenaDataError as exc:
         raise TeachError(str(exc)) from None
-    ctx.say(f"pose: x {x:.3f} m, y {y:.3f} m, yaw {yaw:.3f} rad (map), localization epoch {before.epoch}")
-    ctx.say(f"map: {ctx.rel(pgm)} ({width}x{height} cells at {res:g} m); map cell at the pose: {cell}"
+    ctx.say(f"pose: x {x:.3f} m, y {y:.3f} m, yaw {yaw:.3f} rad (map), localization epoch {t.epoch}")
+    ctx.say(f"map: {ctx.rel(t.pgm)} ({width}x{height} cells at {t.res:g} m); map cell at the pose: {cell}"
             + ("" if cell == "free" else " (the robot should stand on free space: look at the plot)"))
+    for line in t.lines:
+        ctx.say(line)
     ctx.say(f"place plot: {ctx.rel(shown)}")
-    ctx.say(f"wrote teach.places.{a.location_id}.{a.robot_id} to {ctx.rel(path)}; it holds while epoch "
-            f"{before.epoch} lasts (a SLAM reset needs it taught again)")
+    ctx.say(f"wrote teach.places.{a.location_id}.{a.robot_id} to {ctx.rel(path)}"
+            + (f" (noted {t.note})" if t.note else "") + f"; it holds while {t.holds}")
 
 
 # ------------------------------------------------------------------ main

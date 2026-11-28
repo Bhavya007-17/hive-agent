@@ -90,7 +90,7 @@
         },
         "interruptible": true,
         "blocks_base": true,
-        "requires": ["base", "lidar"],
+        "requires": ["base"],
         "implementation": {
           "kind": "external_ros_node",
           "action": "navigate_to_pose",
@@ -115,7 +115,7 @@
         },
         "interruptible": true,
         "blocks_base": false,
-        "requires": ["lidar"],
+        "requires": [],
         "implementation": {
           "kind": "external_ros_node",
           "action": "compute_path_to_pose",

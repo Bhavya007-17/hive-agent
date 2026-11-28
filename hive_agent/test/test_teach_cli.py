@@ -6,13 +6,16 @@ import hashlib
 import io
 import json
 import math
+import os
 import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import pytest
+import yaml
 
 from hive_agent.act.agenticros import MissionResult
 from hive_agent.knowledge import cli as kcli
@@ -21,6 +24,9 @@ from hive_agent.teach import cli, store
 REPO = Path(__file__).resolve().parents[2]
 LIDAR, CAMERA, GRIPPER = "lidar_01", "camera_01", "gripper_01"
 N = 360
+# the root fixture copies this profile's perception: teach reads baseline_scans new scans for a route baseline
+BASELINE_SCANS = yaml.safe_load((REPO / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8"))[
+    "perception"]["scan_route"]["baseline_scans"]
 
 
 def scan_msg(k, closer=None, fill=1.5):
@@ -110,10 +116,45 @@ def test_refused(root, argv, expect):
 
 def test_a_moving_baseline_is_refused(root):
     scans = [scan_msg(0)] + [scan_msg(k, {200: 1.0, 201: 1.0, 202: 1.0, 203: 1.0} if k % 2 else None)
-                             for k in range(1, 8)]
+                             for k in range(1, BASELINE_SCANS + 3)]
     code, _, err = run(root, ["route", LIDAR, "pickup_corridor", "--bearing", "15", "30", "--distance", "0.5", "2"],
                        FakeCar(scans))
     assert code == 1 and "baseline" in err, err
+
+
+def test_a_baseline_flickering_past_the_far_edge_is_refused(root):
+    # 1.5 (in the 0.5-2 m band) and 2.5 (beyond it): a 2.5 m median would count every 1.5 m return as closer
+    scans = [scan_msg(0)] + [scan_msg(k, {200: 2.5, 201: 2.5, 202: 2.5, 203: 2.5} if k % 2 else None)
+                             for k in range(1, BASELINE_SCANS + 3)]
+    code, _, err = run(root, ["route", LIDAR, "pickup_corridor", "--bearing", "15", "30", "--distance", "0.5", "2"],
+                       FakeCar(scans))
+    assert code == 1 and "not stable" in err, err
+
+
+def test_a_baseline_flickering_nearer_than_the_region_is_taught(root):
+    # a static edge (A10: post_1 seen from lidar_01's parking pose) at 0.3 m, closer than the 0.5-2 m band, and the
+    # wall behind it at 1.5 m: no return in the band can be closer than 0.3 m, so the flicker never counts
+    scans = [scan_msg(0)] + [scan_msg(k, {200: 0.3, 201: 0.3} if k % 2 else None)
+                             for k in range(1, BASELINE_SCANS + 3)]
+    code, out, err = run(root, ["route", LIDAR, "pickup_corridor", "--bearing", "15", "30", "--distance", "0.5", "2"],
+                         FakeCar(scans))
+    assert code == 0, err
+    assert "baseline self-check: clear" in out
+
+
+def test_a_gappy_wall_gets_its_baseline_from_baseline_scans_scans(root):
+    # A10: the A1 driver's angle binning leaves about a quarter of the bins +inf in each scan (DECISIONS A0E).
+    # Beams 200-203 miss the wall in 3 of the first 5 scans: over 5 scans they would get no baseline (None), and a
+    # None beam counts every return in the band as closer, so the clear corridor would read blocked
+    assert BASELINE_SCANS >= 7
+    gap = {i: math.inf for i in range(200, 204)}
+    scans = [scan_msg(0)] + [scan_msg(k, gap if k <= 3 else None) for k in range(1, BASELINE_SCANS + 1)]
+    code, _, err = run(root, ["route", LIDAR, "pickup_corridor", "--bearing", "15", "30", "--distance", "0.5", "2"],
+                       FakeCar(scans))
+    assert code == 0, err
+    entry = store.load_view(root, "laptop").teach.route("pickup_corridor", LIDAR)
+    assert entry.baseline_scans == BASELINE_SCANS
+    assert all(b == pytest.approx(1.5) for b in entry.baseline_m), entry.baseline_m
 
 
 def test_stale_baseline_scans_are_refused(root):
@@ -125,14 +166,14 @@ def test_stale_baseline_scans_are_refused(root):
 
 def test_the_baseline_reads_past_a_repeated_latest_message(root):
     # AgenticROS returns the latest message: reads within one period repeat it (seen on the emulated lidar)
-    scans = [scan_msg(k // 2) for k in range(20)]
+    scans = [scan_msg(k // 2) for k in range(2 * BASELINE_SCANS + 4)]
     car = FakeCar(scans)
     code, _, err = run(root, ["route", LIDAR, "pickup_corridor", "--bearing", "15", "30", "--distance", "0.5", "2"],
                        car)
     assert code == 0, err
     record = json.loads((root / store.load_view(root, "laptop").teach.route("pickup_corridor", LIDAR).record)
                         .read_text(encoding="utf-8"))
-    assert [m["header"]["stamp"]["sec"] for m in record["scans"]] == [1001, 1002, 1003, 1004, 1005]
+    assert [m["header"]["stamp"]["sec"] for m in record["scans"]] == list(range(1001, 1001 + BASELINE_SCANS))
 
 
 # ------------------------------------------------------------------ writes
@@ -148,17 +189,17 @@ def test_route_plot_only_writes_the_polar_png_and_nothing_else(root):
     assert (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8") == before
 
 
-def test_route_is_taught_with_a_five_scan_baseline(root):
+def test_route_is_taught_with_a_baseline_scans_baseline(root):
     car = FakeCar()
     code, out, err = run(root, ["route", LIDAR, "pickup_corridor", "--bearing", "15", "30", "--distance", "0.5",
                                 "2"], car)
     assert code == 0, err
     entry = store.load_view(root, "laptop").teach.route("pickup_corridor", LIDAR)
-    assert entry.profile == "laptop" and entry.evidence == "emulated" and entry.baseline_scans == 5
+    assert entry.profile == "laptop" and entry.evidence == "emulated" and entry.baseline_scans == BASELINE_SCANS
     assert entry.beams == tuple(range(195, 211)) and all(b == pytest.approx(1.5) for b in entry.baseline_m)
-    assert len(car.reads) == 6 and car.reads[0][0] == "/scan"
+    assert len(car.reads) == BASELINE_SCANS + 1 and car.reads[0][0] == "/scan"
     record = json.loads((root / entry.record).read_text(encoding="utf-8"))
-    assert len(record["scans"]) == 5
+    assert len(record["scans"]) == BASELINE_SCANS
     assert "baseline self-check: clear" in out
 
 
@@ -263,6 +304,7 @@ def test_a_place_is_taught_with_the_map_it_was_taught_on(root):
     assert entry.map.sha256 == hashlib.sha256(pgm.read_bytes()).hexdigest()
     assert len(list(pgm.parent.glob("dropoff_zone_*.place.png"))) == 1
     assert "map cell at the pose: free" in out and "wrote teach.places.dropoff_zone.lidar_01" in out
+    assert entry.note is None  # a SLAM place
     # the state before and after the map save, and a pose newer than the first one read
     assert [r[0] for r in car.reads] == ["/hive/localization_state", "/hive/robot_pose", "/hive/robot_pose",
                                          "/hive/localization_state"]
@@ -273,3 +315,147 @@ def test_knowledge_cli_hands_teach_over(root, monkeypatch):
     monkeypatch.setattr(cli, "main", lambda argv, environ=None: seen.setdefault("argv", argv) and 0)
     assert kcli.main(["--root", str(root), "teach", "area", CAMERA, "work_area"], environ={}) == 0
     assert seen["argv"] == ["--root", str(root), "area", CAMERA, "work_area"]
+
+
+# ------------------------------------------------------------------ place on a tracked body (A10)
+
+STAMP, LEASE = "20261128T120000Z", 7
+OBSERVER_AT = (0.55, 1.5)  # lidar_01 parked; gripper_01 started at (0.55, 0.55)
+
+
+def _box(data, cx, cy, half):
+    for my in range(data.shape[0]):
+        for mx in range(data.shape[1]):
+            if abs((mx + 0.5) * 0.05 - cx) <= half and abs((my + 0.5) * 0.05 - cy) <= half:
+                data[my, mx] = 100
+
+
+def _write_map(run, stem, data):
+    img = np.full(data.shape, 205, dtype=np.uint8)
+    img[data == 0], img[data == 100] = 254, 0
+    cv2.imwrite(str(run / f"{stem}.pgm"), np.flipud(img))  # top row = highest y, like the localizer's pgm
+    (run / f"{stem}.yaml").write_text(json.dumps(
+        {"image": f"{stem}.pgm", "mode": "trinary", "resolution": 0.05, "origin": [0.0, 0.0, 0.0], "negate": 0,
+         "occupied_thresh": 0.65, "free_thresh": 0.25}) + "\n", encoding="utf-8")
+
+
+def _sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def tracked_run(root, blocker=None, pgid=None, observer=LIDAR, tamper=False, env=True):
+    """What track_up.sh leaves for a running localizer: runs/track/<stamp>/<tracked>/ with the observer's map as
+    received (the tracked car's start footprint on it), the tracked static map (that footprint cleared, the parked
+    observer stamped in), start.json, and runs/track/<tracked>.env. A 4 m x 3 m arena with walls at 0.05 m."""
+    run = root / "runs" / "track" / STAMP / GRIPPER
+    run.mkdir(parents=True)
+    walls = np.zeros((60, 80), dtype=np.int16)
+    walls[[0, -1], :] = 100
+    walls[:, [0, -1]] = 100
+    seen, nav = walls.copy(), walls.copy()
+    _box(seen, 0.55, 0.55, 0.15)
+    _box(nav, *OBSERVER_AT, 0.15)
+    if blocker:
+        _box(seen, *blocker, 0.05)
+        _box(nav, *blocker, 0.05)
+    _write_map(run, "map", nav)
+    _write_map(run, "observer_map", seen)
+    files = {n: _sha(run / n) for n in ("map.pgm", "map.yaml", "observer_map.pgm", "observer_map.yaml")}
+    start = {"schema": "hive.track-start.v1", "tracked": GRIPPER, "observer": LIDAR, "at": "dropoff_zone",
+             "initial": {"x": 0.55, "y": 0.55, "yaw": 0.0, "evidence": "operator"}, "lease_epoch": LEASE,
+             "since": 1764331200.0, "observer_pose": {"x": OBSERVER_AT[0], "y": OBSERVER_AT[1], "yaw": 0.0},
+             "params_sha256": "0" * 64, "files": files}
+    (run / "start.json").write_text(json.dumps(start, indent=2) + "\n", encoding="utf-8")
+    if tamper:
+        (run / "map.yaml").write_text((run / "map.yaml").read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    if env:
+        (root / "runs" / "track" / f"{GRIPPER}.env").write_text(
+            f"TRACK_PGID={os.getpgrp() if pgid is None else pgid}\nTRACK_ROBOT={GRIPPER}\n"
+            f"TRACK_OBSERVER={observer}\nTRACK_DIR={run}\n", encoding="utf-8")
+    return run
+
+
+def _dead_pgid():
+    proc = subprocess.Popen(["true"], start_new_session=True)
+    proc.wait()
+    return proc.pid
+
+
+def track_msg(ok=True, epoch=LEASE, tracked=GRIPPER):
+    reason = None if ok else "unconfirmed"
+    return {"data": json.dumps({"schema": "hive.track-state.v1", "tracked": tracked, "observer": LIDAR, "ok": ok,
+                                "reason": reason, "epoch": epoch, "confirmed": ok, "strip_free": True,
+                                "strip_m": 0.16, "lost": False, "ambiguous": False, "updates": 40, "age_s": 0.05,
+                                "sigma_xy_m": 0.01, "candidates": 1, "confirm": None})}
+
+
+def tracked_pose(k, x=0.6, y=0.62, yaw=-1.5):
+    return pose_msg(k, x=x, y=y, yaw=yaw)
+
+
+class TrackedPlaceCar(PlaceCar):
+    """A tracked body: /hive/localization_state and /hive/robot_pose from the peer localizer, /hive/track_state;
+    it has no save_map (a mission is a test failure)."""
+
+    def __init__(self, tracks=None, states=None, poses=None):
+        super().__init__(states=states or [state_msg(epoch=LEASE)] * 2,
+                         poses=poses or [tracked_pose(k) for k in range(5)])
+        self.tracks = list(tracks or [track_msg()])
+
+    async def read(self, topic, mtype, timeout_ms):
+        if topic != "/hive/track_state":
+            return await super().read(topic, mtype, timeout_ms)
+        self.reads.append((topic, mtype, timeout_ms))
+        return SimpleNamespace(message=self.tracks.pop(0) if len(self.tracks) > 1 else self.tracks[0],
+                               truncated=False)
+
+    async def mission(self, steps, *, name=None, timeout_s=None, mission_id=None):
+        raise AssertionError(f"a tracked place saves no map: {steps}")
+
+
+@pytest.mark.parametrize("make_run, make_car, expect", [
+    (lambda r: tracked_run(r, env=False), TrackedPlaceCar, "scripts/track_up.sh gripper_01 --observer lidar_01"),
+    (lambda r: tracked_run(r, pgid=_dead_pgid()), TrackedPlaceCar, "not running"),
+    (lambda r: tracked_run(r, observer=CAMERA), TrackedPlaceCar, "observer camera_01"),
+    (lambda r: tracked_run(r, tamper=True), TrackedPlaceCar, "changed since the localizer started"),
+    (tracked_run, lambda: TrackedPlaceCar(states=[state_msg(ok=False, epoch=LEASE)]), "localization is not ok"),
+    (tracked_run, lambda: TrackedPlaceCar(tracks=[track_msg(ok=False)]), "the track is not ok (unconfirmed)"),
+    (tracked_run, lambda: TrackedPlaceCar(tracks=[track_msg(tracked=CAMERA)]), "of camera_01, not gripper_01"),
+    (tracked_run, lambda: TrackedPlaceCar(tracks=[{"data": "{}"}]), "track_state"),
+    (tracked_run, lambda: TrackedPlaceCar(states=[state_msg(epoch=LEASE), state_msg(epoch=LEASE + 1)]),
+     "epoch changed from 7 to 8"),
+    (tracked_run, lambda: TrackedPlaceCar(tracks=[track_msg(epoch=LEASE + 1)]), "epoch changed from 7 to 8"),
+    (tracked_run, lambda: TrackedPlaceCar(states=[state_msg(epoch=LEASE + 1)] * 2,
+                                          tracks=[track_msg(epoch=LEASE + 1)]), "started in observer epoch 7"),
+    (tracked_run, lambda: TrackedPlaceCar(poses=[tracked_pose(0)]), "stale"),
+    (tracked_run, lambda: TrackedPlaceCar(poses=[tracked_pose(k, x=20.0) for k in range(3)]),
+     "outside the saved map"),
+    (lambda r: tracked_run(r, blocker=(0.575, 1.05)), TrackedPlaceCar, "lidar_01 at (0.55, 1.50) cannot see"),
+])
+def test_a_tracked_place_is_refused(root, make_run, make_car, expect):
+    make_run(root)
+    before = (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8")
+    code, out, err = run(root, ["place", GRIPPER, "dropoff_zone", "--timeout-ms", "200"], make_car())
+    assert code == 1 and expect in err, err
+    assert (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8") == before
+
+
+def test_a_tracked_place_is_taught_on_the_localizer_map_in_the_observer_epoch(root):
+    # the sight line from the observer crosses its own stamp on the tracked map and the gripper's start footprint
+    # on the observer's map: neither is an obstacle on both, so the place is seen
+    run_dir = tracked_run(root)
+    car = TrackedPlaceCar()
+    code, out, err = run(root, ["place", GRIPPER, "dropoff_zone"], car)
+    assert code == 0, err
+    entry = store.load_view(root, "laptop").teach.place("dropoff_zone", GRIPPER)
+    assert (entry.profile, entry.evidence, entry.note, entry.epoch) == ("laptop", "emulated", "tracked", LEASE)
+    assert (entry.sensor, entry.topic, entry.frame_id) == ("robot_pose", "/hive/robot_pose", "map")
+    assert (entry.pose.x, entry.pose.y, entry.pose.yaw) == pytest.approx((0.6, 0.62, -1.5))
+    assert entry.map.path == f"runs/track/{STAMP}/{GRIPPER}/map.pgm" and entry.map.id == f"{STAMP}_{GRIPPER}_map"
+    assert entry.map.sha256 == _sha(run_dir / "map.pgm")
+    assert car.missions == []
+    assert [r[0] for r in car.reads] == ["/hive/localization_state", "/hive/robot_pose", "/hive/robot_pose",
+                                         "/hive/track_state", "/hive/localization_state"]
+    assert len(list((root / "runs" / "teach" / "laptop" / GRIPPER).glob("dropoff_zone_*.place.png"))) == 1
+    assert "lidar_01 at (0.55, 1.50) sees the place" in out and "map cell at the pose: free" in out
+    assert "it holds while observer epoch 7 lasts" in out

@@ -11,6 +11,13 @@ Everything comes from DIR (nav-params.json and its files), nothing from literals
     final velocity on the cmd guard's /hive/cmd_vel_nav; docking_server's own cmd_vel (navigation_launch leaves it
     unremapped) is remapped node-scoped to a topic nothing subscribes, so nothing of Nav2 publishes /cmd_vel
   - hive_car_stack.pose_publisher from this source tree: /hive/robot_pose, /hive/localization_state
+
+A10, nav-params.json localization "tracked" (a body without sensors; docs/TRACKING.md): no static TF, no ICP, no
+SLAM, no pose publisher (the peer localizer publishes the pose, the state, /odom and TF map -> odom -> base). Only:
+  - nav2_map_server with map_server.yaml (the localizer's snapshot of the observer's map) and its own lifecycle
+    manager (lifecycle_manager_map, autostart): /map, transient local
+  - the same navigation_launch with nav2.yaml (static-only costmaps, collision_monitor out on the localizer's nav
+    gate) and the same docking_server remap
 """
 import json
 import os
@@ -28,13 +35,34 @@ from launch_ros.actions import Node, SetRemap
 PACKAGE_SOURCE = Path(__file__).resolve().parents[1]  # hive_car_stack/ (the python package lives below it)
 
 
+def _navigation(folder, meta):
+    nav_launch = Path(get_package_share_directory("nav2_bringup")) / "launch" / "navigation_launch.py"
+    return GroupAction([
+        SetRemap(src="docking_server:cmd_vel", dst=meta["dock_cmd_vel"]),
+        IncludeLaunchDescription(PythonLaunchDescriptionSource(str(nav_launch)), launch_arguments={
+            "params_file": str(folder / "nav2.yaml"), "use_sim_time": "false", "autostart": "true",
+            "use_composition": "False", "use_respawn": "False"}.items()),
+    ])
+
+
+def _tracked(folder, meta):
+    return [
+        Node(package="nav2_map_server", executable="map_server", name="map_server", output="screen",
+             parameters=[str(folder / "map_server.yaml")]),
+        Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="lifecycle_manager_map",
+             output="screen", parameters=[{"autostart": True, "node_names": ["map_server"]}]),
+        _navigation(folder, meta),
+    ]
+
+
 def _stack(context):
     folder = Path(LaunchConfiguration("params_dir").perform(context)).resolve()
     python = LaunchConfiguration("python").perform(context)
     meta = json.loads((folder / "nav-params.json").read_text(encoding="utf-8"))
+    if meta.get("localization") == "tracked":
+        return _tracked(folder, meta)
     frames, mount = meta["frames"], meta["mount"]
     slam_launch = Path(get_package_share_directory("slam_toolbox")) / "launch" / "online_async_launch.py"
-    nav_launch = Path(get_package_share_directory("nav2_bringup")) / "launch" / "navigation_launch.py"
     env = {"PYTHONPATH": os.pathsep.join(filter(None, [str(PACKAGE_SOURCE), os.environ.get("PYTHONPATH", "")]))}
     return [
         Node(package="tf2_ros", executable="static_transform_publisher", name="hive_tf_base_link", output="screen",
@@ -48,12 +76,7 @@ def _stack(context):
         IncludeLaunchDescription(PythonLaunchDescriptionSource(str(slam_launch)), launch_arguments={
             "slam_params_file": str(folder / "slam.yaml"), "use_sim_time": "false", "autostart": "true",
             "use_lifecycle_manager": "false"}.items()),
-        GroupAction([
-            SetRemap(src="docking_server:cmd_vel", dst=meta["dock_cmd_vel"]),
-            IncludeLaunchDescription(PythonLaunchDescriptionSource(str(nav_launch)), launch_arguments={
-                "params_file": str(folder / "nav2.yaml"), "use_sim_time": "false", "autostart": "true",
-                "use_composition": "False", "use_respawn": "False"}.items()),
-        ]),
+        _navigation(folder, meta),
         ExecuteProcess(cmd=[python, "-m", "hive_car_stack.pose_publisher", "--ros-args", "--params-file",
                             str(folder / "pose.yaml")], name="hive_pose_publisher", output="screen",
                        additional_env=env),

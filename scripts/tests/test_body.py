@@ -1157,7 +1157,8 @@ SAME_BRIDGE_INFERRED = {
 }
 TWIST = {"drive.cmd_topic": "/cmd_vel", "drive.cmd_type": "geometry_msgs/msg/Twist"}
 NEW_GROUPS_UNKNOWN = ("frames.base", "places.parked_at")  # hive.body.v1: unknown in every body file (but lidar_01's
-NAV_ROBOTS = ("lidar_01",)  # frames.base, A6) | A6: localization slam and the nav capabilities
+NAV_ROBOTS = ("lidar_01",)  # frames.base, A6; gripper_01's, A10) | A6: localization slam and the nav capabilities
+TRACKED_ROBOTS = {"gripper_01": "lidar_01"}  # A10: localization tracked, observer; nav_goal and path_check
 
 # TASK_config.md section 4: robot -> {key: (evidence, value)} for every fact of the body file.
 SPEC_BODY = {
@@ -1198,7 +1199,8 @@ SPEC_BODY = {
             "gripper.open_value": True, "gripper.position_topic": "/gripper/position",
             "gripper.position_type": "std_msgs/msg/Float32"}.items()},
         **{k: ("inferred", v) for k, v in SAME_BRIDGE_INFERRED.items()},
-        **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + DEADBAND + NEW_GROUPS_UNKNOWN + (
+        "frames.base": ("inferred", "base_footprint"),  # A10: a frame of ours (the peer localizer publishes it)
+        **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + DEADBAND + ("places.parked_at",) + (
             "gripper.node", "gripper.qos_depth", "gripper.starts_open", "gripper.actuation_s", "gripper.jaw_x_min_m",
             "gripper.jaw_x_max_m", "gripper.jaw_half_width_m",
         )},
@@ -1220,9 +1222,14 @@ SPEC_GROUPS = {
                   "navigate_to": ["check_fresh", "read", "nav_goal", "path_check", "stop", "frames.base"],
                   "map_area": ["check_fresh", "read", "nav_goal", "path_check", "save_map", "timed_move", "stop",
                                "frames.base", "lidar.range_max_m"]}),
-    "gripper_01": ([], ["drive", "gripper"], ["read", "check_fresh", "timed_move", "stop", "gripper_set", "wait"],
+    # A10: tracked by lidar_01: nav_goal and path_check (no save_map); navigate_to starts with a confirm_track
+    # timed_move; the footprint is not a requires (the localizer and nav_params refuse while it is unknown)
+    "gripper_01": ([], ["drive", "gripper"],
+                   ["read", "check_fresh", "timed_move", "stop", "gripper_set", "wait", "nav_goal", "path_check"],
                    {"pick_object": ["gripper_set", "timed_move", "gripper.topic", "gripper.type", "gripper.open_value"],
-                    "place_object": ["gripper_set", "gripper.topic", "gripper.type", "gripper.open_value"]}),
+                    "place_object": ["gripper_set", "gripper.topic", "gripper.type", "gripper.open_value"],
+                    "navigate_to": ["check_fresh", "read", "nav_goal", "path_check", "timed_move", "stop",
+                                    "frames.base"]}),
 }
 
 
@@ -1291,13 +1298,14 @@ def test_real_body_file_has_the_specified_groups(robot_id):
     assert [s["id"] for s in data["sensors"]] == sensors and [a["id"] for a in data["actuators"]] == actuators
     assert data["primitives"] == primitives
     assert {name: skill["requires"] for name, skill in data["skills"].items()} == skills
-    nav = robot_id in NAV_ROBOTS
+    nav, tracked = robot_id in NAV_ROBOTS, robot_id in TRACKED_ROBOTS
     assert data["morphology"] == "wheeled_ground"
-    assert data["localization"]["method"] == ("slam" if nav else "none")
+    assert data["localization"]["method"] == ("slam" if nav else "tracked" if tracked else "none")
+    assert data["localization"].get("observer") == TRACKED_ROBOTS.get(robot_id)
     assert data["identity"]["robot_id"] == robot_id
     assert data["agenticros"] == {"kind": "rover", "capabilities": sorted(
         ["gripper_set", "list_topics", "subscribe_once", "take_snapshot", "timed_move"]
-        + (["nav_goal", "path_check", "save_map"] if nav else []))}
+        + (["nav_goal", "path_check", "save_map"] if nav else ["nav_goal", "path_check"] if tracked else []))}
     assert {k: v for k, v in data["safety"].items() if k != "note"} == {"v_max_mps": 0.30, "w_max_radps": 2.0}
     assert "policy of ours" in data["safety"]["note"] and "not a car property" in data["safety"]["note"]
 

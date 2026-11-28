@@ -1,5 +1,6 @@
 """A saved map (map_saver's trinary .pgm + .yaml) as an OccupancyGrid-ordered array, and what map_area measures on
-it: coverage of an area, known cells near a point, unknown regions; and the area's own map file (save_area_map).
+it: coverage of an area, known cells near a point, unknown regions; and the area's own map file (save_area_map);
+the line of sight across maps (sight_blocker, A10).
 
 Pure: no ROS, no MCP. The agent reads the map it judges from a file save_map wrote (AgenticROS truncates a /map
 message), so the file is also the evidence the result names (map_ref).
@@ -235,3 +236,43 @@ def unknown_regions(grid, area, min_cells, limit=8):
                     "y_max": round(min(y0 + height * res, area.y_max), 3), "cells": cells})
     out.sort(key=lambda r: (-r["cells"], r["x_min"], r["y_min"]))
     return out[:limit]
+
+
+def segment_cells(meta, start, end):
+    """(mx, my) of every cell the segment start -> end (metres) passes through, start cell first, end cell last: a
+    grid walk (Amanatides & Woo), so a segment that cuts a sliver off a cell's corner lists that cell. Cells off the
+    map are listed too."""
+    res = meta.resolution
+    x0, y0 = (start[0] - meta.origin_x) / res, (start[1] - meta.origin_y) / res
+    x1, y1 = (end[0] - meta.origin_x) / res, (end[1] - meta.origin_y) / res
+    mx, my, ex, ey = math.floor(x0), math.floor(y0), math.floor(x1), math.floor(y1)
+    dx, dy = x1 - x0, y1 - y0
+    sx, sy = (1 if dx > 0 else -1), (1 if dy > 0 else -1)
+    tx = ((mx + (sx > 0)) - x0) / dx if dx else math.inf  # segment fraction at the next vertical cell edge
+    ty = ((my + (sy > 0)) - y0) / dy if dy else math.inf
+    step_tx, step_ty = (abs(1 / dx) if dx else math.inf), (abs(1 / dy) if dy else math.inf)
+    cells = [(mx, my)]
+    while (mx, my) != (ex, ey):  # each step moves one cell toward the end cell: |ex - mx| + |ey - my| steps
+        if mx != ex and (my == ey or tx < ty):
+            mx, tx = mx + sx, tx + step_tx
+        else:
+            my, ty = my + sy, ty + step_ty
+        cells.append((mx, my))
+    return cells
+
+
+def sight_blocker(grids, start, end):
+    """The centre (x, y) of the first cell from start on the segment start -> end that EVERY grid marks occupied,
+    or None when there is none: the line of sight of a scan from start to end on maps that each lack something the
+    other has (A10: the observer's own map lacks the observer, the tracked map lacks the tracked car's start
+    footprint). The grids share one geometry; cells off the map block nothing. Raises ValueError."""
+    grids = tuple(grids)
+    if not grids:
+        raise ValueError("no grid to check the line of sight on")
+    meta = grids[0].meta
+    if any(g.meta != meta for g in grids[1:]):
+        raise ValueError("the grids' geometry differs (size, resolution or origin)")
+    for mx, my in segment_cells(meta, start, end):
+        if fr.in_bounds(mx, my, meta.width, meta.height) and all(g.data[my, mx] == OCCUPIED for g in grids):
+            return meta.origin_x + (mx + 0.5) * meta.resolution, meta.origin_y + (my + 0.5) * meta.resolution
+    return None

@@ -50,15 +50,20 @@ AGENTICROS_KINDS = ("amr", "arm", "drone", "rover")  # Synapse's robot kinds (co
 AGENTICROS_CAPABILITIES = ("gripper_set", "list_topics", "nav_goal", "path_check", "save_map", "subscribe_once",
                            "take_snapshot", "timed_move")
 # none: no pose at all; slam: the agent machine's map + pose stack (A6: scan odometry, slam_toolbox, Nav2,
-# hive_car_stack pose_publisher) gives /hive/robot_pose and /hive/localization_state in the car's domain.
-LOCALIZATION_METHODS = ("none", "slam")
+# hive_car_stack pose_publisher) gives /hive/robot_pose and /hive/localization_state in the car's domain;
+# tracked (A10): another car's lidar tracks this one (localization.observer names it) and the agent machine's peer
+# localizer (hive_car_stack peer_localizer) publishes the same two topics plus /hive/track_state in its domain.
+LOCALIZATION_METHODS = ("none", "slam", "tracked")
 # The pseudo-sensors each method gives: (id, kind, topic, type, rate_hz). The topics are the nav stack's
 # (scripts/nav_params.py POSE_TOPIC / STATE_TOPIC, cross-checked in scripts/tests); a body sensor id is its kind
-# prefix (lidar, camera...), so these ids never collide with one.
+# prefix (lidar, camera...), so these ids never collide with one. A tracked robot_pose comes once per measurement
+# update (the observer's scan rate, at least 5 Hz while the car is seen): 5.0 is its freshness bound.
+_MAP_POSE = (("robot_pose", "pose", "/hive/robot_pose", "geometry_msgs/msg/PoseStamped", 5.0),
+             ("localization", "localization", "/hive/localization_state", "std_msgs/msg/String", 5.0))
 POSE_SENSORS = MappingProxyType({
     "none": (),
-    "slam": (("robot_pose", "pose", "/hive/robot_pose", "geometry_msgs/msg/PoseStamped", 5.0),
-             ("localization", "localization", "/hive/localization_state", "std_msgs/msg/String", 5.0)),
+    "slam": _MAP_POSE,
+    "tracked": _MAP_POSE + (("track_state", "track", "/hive/track_state", "std_msgs/msg/String", 5.0),),
 })
 
 ROBOT_ID_PATTERN = r"[a-z][a-z0-9_]*"
@@ -455,12 +460,28 @@ class Skill(_Model):
 
 class Localization(_Sparse):
     method: Literal[LOCALIZATION_METHODS]
+    observer: str | None = None  # tracked only: the robot_id of the car whose lidar tracks this one
     note: str | None = None
+
+    @field_validator("observer")
+    @classmethod
+    def _observer(cls, value):
+        if not _ROBOT_ID_RE.fullmatch(value):
+            raise ValueError(f"must match ^{ROBOT_ID_PATTERN}$, got {value!r}")
+        return value
 
     @field_validator("note", mode="before")
     @classmethod
     def _note(cls, value):
         return _text(value)
+
+    @model_validator(mode="after")
+    def _observer_for_tracked(self):
+        if self.method == "tracked" and self.observer is None:
+            raise ValueError("method tracked needs observer")
+        if self.method != "tracked" and self.observer is not None:
+            raise ValueError(f"observer is for method tracked only, got method {self.method}")
+        return self
 
 
 def _cap(value, unit):
@@ -550,8 +571,12 @@ class Body(_Model):
 
 
 def body_problems(body):
-    """The rules across groups: kinds unique, morphology, skill requirements, declared sources are listed."""
+    """The rules across groups: kinds unique, morphology, skill requirements, declared sources are listed, a
+    tracked body's observer is another robot."""
     problems = []
+    if body.localization.observer == body.identity.robot_id:
+        problems.append(f"localization.observer {body.localization.observer!r} is this robot: "
+                        "a body cannot track itself")
     for group, items in (("sensor", body.sensors), ("actuator", body.actuators)):
         kinds = [item.kind for item in items]
         problems += [f"{group} kind {kind} is listed twice (kinds are unique)"
@@ -895,7 +920,24 @@ PRIMITIVE_BINDINGS = MappingProxyType({
     "path_check": Binding("path_check", "lidar", ("lidar.topic", "lidar.type"), "slam"),
     "save_map": Binding("save_map", "lidar", ("lidar.topic", "lidar.type"), "slam"),
 })
+# A10: the bindings a localization method changes. A tracked body's Nav2 runs on the peer localizer's pose and the
+# observer's static map (scripts/nav_params.py, localization tracked): nav_goal needs no lidar of its own and
+# path_check plans on that map. save_map stays slam only: a tracked body has no map of its own to save.
+METHOD_BINDINGS = MappingProxyType({
+    ("nav_goal", "tracked"): Binding("nav_goal", "drive", ("drive.cmd_topic", "drive.cmd_type"), "tracked"),
+    ("path_check", "tracked"): Binding("path_check", None, (), "tracked"),
+})
 _FEATURE_KIND = {"camera": "sensor", "lidar": "sensor", "drive": "actuator", "gripper": "actuator"}
+
+
+def binding_of(name, method):
+    """The binding of a primitive on a body with this localization method."""
+    return METHOD_BINDINGS.get((name, method), PRIMITIVE_BINDINGS[name])
+
+
+def _binding_methods(name):
+    default = PRIMITIVE_BINDINGS[name].localization
+    return [default] + [m for (n, m) in METHOD_BINDINGS if n == name and m != default]
 
 
 def binding_problems(body):
@@ -903,12 +945,12 @@ def binding_problems(body):
     facts, present = flatten(body), features(body)
     problems = []
     for name in body.primitives:
-        binding = PRIMITIVE_BINDINGS[name]
+        binding = binding_of(name, body.localization.method)
         needs = []
         if binding.capability is not None and binding.capability not in body.agenticros.capabilities:
             needs.append(f"{binding.capability} in agenticros.capabilities")
         if binding.localization is not None and body.localization.method != binding.localization:
-            needs.append(f"localization.method {binding.localization}")
+            needs.append(f"localization.method {' or '.join(_binding_methods(name))}")
         needs += [f"a {feature} {_FEATURE_KIND[feature]}" for feature in binding.also if feature not in present]
         if binding.feature is not None and binding.feature not in present:
             needs.append(f"a {binding.feature} {_FEATURE_KIND[binding.feature]}")
@@ -928,7 +970,7 @@ def required_facts(body):
             if entry in facts:
                 out.setdefault(entry, []).append(f"skill {name}")
     for name in body.primitives:
-        binding = PRIMITIVE_BINDINGS[name]
+        binding = binding_of(name, body.localization.method)
         for key in (binding.facts if binding is not None else ()):
             if key in facts:
                 out.setdefault(key, []).append(f"primitive {name}")

@@ -162,12 +162,24 @@ BINDING_REFUSED = [
                   id=f"{name}_without_capability") for name in NAV_PRIMITIVES
 ] + [pytest.param(with_top(body(), primitives=["read", name], skills={},
                            agenticros={"kind": "rover", "capabilities": CAPABILITIES + [name]}),
-                  f"primitive '{name}' has no binding: it needs localization.method slam",
+                  f"primitive '{name}' has no binding: it needs localization.method "
+                  f"{'slam' if name == 'save_map' else 'slam or tracked'}",
                   id=f"{name}_without_slam") for name in NAV_PRIMITIVES
 ] + [pytest.param(with_top(body(), primitives=["read", name], skills={}, localization={"method": "slam"},
                            agenticros={"kind": "rover", "capabilities": CAPABILITIES + [name]}),
                   f"primitive '{name}' has no binding: it needs a lidar sensor",
-                  id=f"{name}_without_lidar") for name in NAV_PRIMITIVES]
+                  id=f"{name}_without_lidar") for name in NAV_PRIMITIVES
+] + [  # A10: a tracked body has no map of its own to save, and its nav_goal still needs a known drive
+    pytest.param(with_top(body(), primitives=["read", "save_map"], skills={}, sensors=[lidar()],
+                          localization={"method": "tracked", "observer": "lidar_x"},
+                          agenticros={"kind": "rover", "capabilities": CAPABILITIES + ["save_map"]}),
+                 "primitive 'save_map' has no binding: it needs localization.method slam", id="save_map_tracked"),
+    pytest.param(with_fact(with_top(body(), primitives=["read", "nav_goal"], skills={},
+                                    localization={"method": "tracked", "observer": "lidar_x"},
+                                    agenticros={"kind": "rover", "capabilities": CAPABILITIES + ["nav_goal"]}),
+                           "drive.cmd_type", unknown()),
+                 "primitive 'nav_goal' has no binding: it needs drive.cmd_type known", id="nav_goal_tracked_unknown"),
+]
 
 
 @pytest.mark.parametrize("base, expect", BINDING_REFUSED)
@@ -404,6 +416,20 @@ def test_a_slam_lidar_rover_with_the_nav_primitives_loads(tmp_path):
     assert lb.unknown_requirements("go") == ()
 
 
+def test_a_tracked_rover_without_a_lidar_has_nav_goal_and_path_check(tmp_path):
+    """A10: the observer's lidar localizes it; nav_goal and path_check bind without a sensor of its own."""
+    base = with_top(
+        body(), sensors=[], primitives=["read", "check_fresh", "timed_move", "stop", "wait", "nav_goal", "path_check"],
+        skills={"go": {"requires": ["nav_goal", "path_check"]}},
+        localization={"method": "tracked", "observer": "lidar_x"},
+        agenticros={"kind": "rover", "capabilities": CAPABILITIES + ["nav_goal", "path_check"]})
+    lb = load(tmp_path, base=base)
+    assert lb.localization == "tracked" and lb.observer == "lidar_x"
+    assert [s[0] for s in lb.pose_sensors()] == ["robot_pose", "localization", "track_state"]
+    assert lb.unknown_requirements("go") == ()
+    assert load(tmp_path / "slam", base=with_top(body())).observer is None
+
+
 def test_bodies_written_by_hand_as_yaml_text_load(tmp_path):
     """Flow style, anchors and quoted commits, as the real files are written."""
     folder = tmp_path / "robots"
@@ -418,7 +444,7 @@ def test_bodies_written_by_hand_as_yaml_text_load(tmp_path):
 
 REAL = {"camera_01": ("camera_post", ("capture_image", "inspect_area")),
         "lidar_01": ("lidar_post", ("scan_route", "navigate_to", "map_area")),  # A6: navigate_to, A7: map_area
-        "gripper_01": ("dropoff_zone", ("pick_object", "place_object"))}
+        "gripper_01": ("dropoff_zone", ("pick_object", "place_object", "navigate_to"))}  # A10: navigate_to (tracked)
 
 
 @pytest.mark.parametrize("robot_id", sorted(REAL))

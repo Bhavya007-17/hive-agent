@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 import nav_params
+import track_params
 
 REPO = Path(__file__).resolve().parents[2]
 NAV_PY = REPO / "scripts" / "nav_params.py"
@@ -162,6 +163,17 @@ def test_nav2_has_no_amcl_and_ends_on_the_guard_nav_input(built):
     assert '"cmd_vel"' not in text.replace('"cmd_vel_in_topic"', "").replace('"cmd_vel_out_topic"', "")
 
 
+@pytest.mark.parametrize("body", ["built", "tracked"])
+def test_the_bt_waits_for_a_loaded_server_to_acknowledge_a_goal(body, request):
+    # The base's default_server_timeout is 20 ms: with three emulated cars, ICP, SLAM and two Nav2 stacks on the
+    # laptop, planner_server acknowledged a 1 Hz replan later than that twice in 53 runs, and the BT aborted the
+    # goal (goal_status 6, error_code 0) with the planner healthy (runs/nav 20261124T053314Z, 20261128T200106Z)
+    nav = request.getfixturevalue(body)[1]["nav2.yaml"]
+    bt = nav["bt_navigator"]["ros__parameters"]
+    assert bt["default_server_timeout"] == nav_params.BT_SERVER_TIMEOUT_MS == 250
+    assert bt["wait_for_service_timeout"] >= bt["default_server_timeout"]
+
+
 def test_rpp_is_tuned_around_the_floor(built):
     doc, files, _ = built
     c = files["nav2.yaml"]["controller_server"]["ros__parameters"]
@@ -220,3 +232,205 @@ def test_the_agents_pose_sensors_are_the_nav_stacks_topics():
         "robot_pose": (nav_params.POSE_TOPIC, "geometry_msgs/msg/PoseStamped", nav_params.POSE_RATE_HZ),
         "localization": (nav_params.STATE_TOPIC, "std_msgs/msg/String", nav_params.POSE_RATE_HZ),
     }
+
+
+# ---------------------------------------------------------------- A10: a tracked body (gripper_01)
+# Its nav stack has no SLAM, no ICP and no pose publisher: map_server serves the static map its peer localizer
+# snapshotted at track_up (runs/track/<stamp>/<robot>/map.yaml, checked against that run's start.json), the pose
+# and TF come from the localizer, and Nav2's velocity goes to the localizer's nav gate (/hive/track/cmd_vel_nav),
+# which forwards it to the guard's /hive/cmd_vel_nav only while the track is ok.
+
+
+def fake_track(folder, tracked="gripper_01", tamper=False):
+    """A peer localizer's run folder as peer_localizer._write_maps leaves it (a 4x3 free map)."""
+    import hashlib
+    folder.mkdir(parents=True, exist_ok=True)
+    pgm = b"P5\n4 3\n255\n" + bytes([254] * 12)
+    text = json.dumps({"image": "map.pgm", "mode": "trinary", "resolution": 0.05, "origin": [0.0, 0.0, 0.0],
+                       "negate": 0, "occupied_thresh": 0.65, "free_thresh": 0.25}) + "\n"
+    (folder / "map.pgm").write_bytes(pgm)
+    (folder / "map.yaml").write_text(text, encoding="utf-8")
+    files = {"map.pgm": hashlib.sha256(pgm).hexdigest(), "map.yaml": hashlib.sha256(text.encode()).hexdigest()}
+    start = {"schema": "hive.track-start.v1", "tracked": tracked, "observer": "lidar_01", "at": "dropoff_zone",
+             "initial": {"x": 0.55, "y": 0.55, "yaw": 0.0, "evidence": "operator"}, "lease_epoch": 7,
+             "since": 1.0, "observer_pose": {"x": 2.6, "y": 1.6, "yaw": 1.5708}, "files": files}
+    (folder / "start.json").write_text(json.dumps(start), encoding="utf-8")
+    if tamper:
+        (folder / "map.pgm").write_bytes(pgm[:-1] + b"\x00")
+    return folder
+
+
+def tracked_refused(root, track, robot="gripper_01"):
+    with pytest.raises(nav_params.NavParamsError) as info:
+        nav_params.build(root, robot, "laptop", track_dir=track)
+    print("REJECTED: " + str(info.value))
+    return str(info.value)
+
+
+@needs_ros_files
+def test_a_tracked_body_without_its_peer_localizer_is_refused():
+    # nav_up.sh passes --track only while runs/track/<robot>.env names a live localizer
+    text = tracked_refused(REPO, None)
+    assert "peer localizer" in text and "track_up.sh" in text
+
+
+@needs_ros_files
+def test_a_slam_body_given_a_track_is_refused(tmp_path):
+    assert "tracked body" in tracked_refused(REPO, fake_track(tmp_path / "t", "lidar_01"), robot="lidar_01")
+
+
+@needs_ros_files
+@pytest.mark.parametrize("case,why", [
+    ("other", "tracks camera_01"),           # another car's localizer run: its map and lease are not this car's
+    ("tamper", "changed since"),             # the map was edited after the localizer wrote it
+    ("missing", "start.json"),               # not a localizer run folder
+])
+def test_a_track_folder_that_is_not_this_cars_localizer_run_is_refused(tmp_path, case, why):
+    folder = tmp_path / "t"
+    if case == "other":
+        fake_track(folder, tracked="camera_01")
+    elif case == "tamper":
+        fake_track(folder, tamper=True)
+    else:
+        folder.mkdir()
+    assert why in tracked_refused(REPO, folder)
+
+
+@needs_ros_files
+@pytest.mark.parametrize("key", ["body.length_m", "body.width_m", "deadband.wheel_start_mps"])
+def test_an_unknown_fact_of_the_tracked_body_is_refused(tmp_path, key):
+    root = copy_root(tmp_path)
+    edit_yaml(root / "robots" / "gripper_01.emulated.yaml", unknown_fact(key))
+    text = tracked_refused(root, fake_track(tmp_path / "t"))
+    assert key in text and "unknown" in text
+
+
+@needs_ros_files
+def test_a_tracked_body_without_the_tracked_policy_is_refused(tmp_path):
+    root = copy_root(tmp_path)
+    edit_yaml(root / "arena" / "arena.laptop.yaml",
+              lambda d: {**d, "perception": {k: v for k, v in d["perception"].items() if k != "navigate_to_tracked"}})
+    assert "navigate_to_tracked" in tracked_refused(root, fake_track(tmp_path / "t"))
+
+
+@pytest.fixture(scope="module")
+def tracked(tmp_path_factory):
+    if not nav_params.NAV2_BASE.is_file():
+        pytest.skip("Nav2 parameter files are not installed")
+    folder = fake_track(tmp_path_factory.mktemp("track") / "gripper_01")
+    out = tmp_path_factory.mktemp("nav")
+    meta, docs = nav_params.build(REPO, "gripper_01", "laptop", track_dir=folder)
+    doc = nav_params.write(out, meta, docs)
+    return doc, {name: yaml.safe_load((out / name).read_text(encoding="utf-8")) for name in docs}, out, folder
+
+
+def test_tracked_meta_names_the_localizers_map_lease_and_gate(tracked):
+    doc, files, out, folder = tracked
+    assert sorted(files) == ["map_server.yaml", "nav2.yaml"]
+    assert sorted(p.name for p in out.iterdir()) == ["map_server.yaml", "nav-params.json", "nav2.yaml"]
+    assert doc["localization"] == "tracked" and doc["domain_id"] == 93
+    assert doc["frames"] == {"map": "map", "odom": "odom", "base": "base_footprint"}
+    assert doc["track"]["dir"] == str(folder.resolve()) and doc["track"]["lease_epoch"] == 7
+    assert doc["track"]["observer"] == "lidar_01"
+    assert doc["cmd_vel_out"] == "/hive/track/cmd_vel_nav" and doc["guard_nav_in"] == "/hive/cmd_vel_nav"
+    assert "start_pose" not in doc and "scan_topic" not in doc
+    assert doc["inputs"]["body.length_m"] == {"value": 0.26, "evidence": "emulated"}
+    assert files["map_server.yaml"]["map_server"]["ros__parameters"]["yaml_filename"] == \
+        str((folder / "map.yaml").resolve())
+
+
+def test_tracked_nav2_has_no_sensor_and_ends_on_the_localizers_gate(tracked):
+    _, files, _, _ = tracked
+    nav = files["nav2.yaml"]
+    assert "amcl" not in nav and "map_server" not in nav
+    for name in ("local_costmap", "global_costmap"):
+        cm = nav[name][name]["ros__parameters"]
+        assert cm["plugins"] == ["static_layer", "inflation_layer"] and "obstacle_layer" not in cm
+        assert cm["static_layer"]["map_subscribe_transient_local"] is True
+        assert json.loads(cm["footprint"]) == [[0.13, 0.11], [0.13, -0.11], [-0.13, -0.11], [-0.13, 0.11]]
+        # no TF until confirm_track: Nav2 must wait for its first tracked TF, not fail its bringup after 60 s
+        assert cm["initial_transform_timeout"] >= 600
+        assert cm["transform_tolerance"] == nav_params.TRACKED_TRANSFORM_TOLERANCE_S
+    cmo = nav["collision_monitor"]["ros__parameters"]
+    assert cmo["cmd_vel_out_topic"] == "/hive/track/cmd_vel_nav"
+    assert all(cmo[s]["enabled"] is False for s in cmo["observation_sources"])  # no sensor of its own
+    text = json.dumps(nav)
+    assert '"/hive/cmd_vel_nav"' not in text   # only the localizer's gate writes the guard's nav input
+    assert '"cmd_vel"' not in text.replace('"cmd_vel_in_topic"', "").replace('"cmd_vel_out_topic"', "")
+
+
+def test_tracked_rpp_keeps_the_heading_observable_and_the_bt_has_no_recoveries(tracked):
+    doc, files, _, _ = tracked
+    nav = files["nav2.yaml"]
+    c = nav["controller_server"]["ros__parameters"]
+    rpp = c["FollowPath"]
+    assert rpp["use_rotate_to_heading"] is False   # no spin in place: the track's heading is seen from motion
+    assert rpp["allow_reversing"] is True           # a goal behind is reached backwards, not by driving away
+    floor = doc["derived"]["floor_mps"]
+    assert rpp["desired_linear_vel"] > floor and rpp["min_approach_linear_velocity"] == floor
+    goal = c["general_goal_checker"]
+    assert goal["xy_goal_tolerance"] == pytest.approx(0.20 / 2)        # half navigate_to_tracked.arrival_xy_m
+    assert goal["yaw_goal_tolerance"] == pytest.approx(3.14159)        # navigate_to_tracked.arrival_yaw_rad
+    bt = nav["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"]
+    xml = Path(bt).read_text(encoding="utf-8")
+    assert "RecoveryNode" not in xml and "Spin" not in xml and "BackUp" not in xml
+
+
+def test_tracked_planner_is_smac_2d_so_reversing_rpp_sees_no_false_cusps(tracked):
+    # RPP with allow_reversing cuts its lookahead at the first path cusp (two segments with a negative dot product);
+    # NavFn's gradient path wiggles below a cell, so the carrot fell to 0.03-0.22 m and the car pivoted into
+    # camera_01's cells (pilot s123): Smac 2D's smoothed A* path has no such wiggles
+    _, files, _, _ = tracked
+    grid = files["nav2.yaml"]["planner_server"]["ros__parameters"]["GridBased"]
+    assert grid["plugin"] == "nav2_smac_planner::SmacPlanner2D"
+    assert "use_astar" not in grid                     # no NavFn key left behind
+    assert grid["allow_unknown"] is True and grid["tolerance"] == pytest.approx(0.2)
+    assert grid["cost_travel_multiplier"] > 0          # the path keeps off inflated cells, not along their edge
+    assert grid["use_final_approach_orientation"] is False
+
+
+def test_tracked_global_inflation_keeps_the_path_off_the_trackers_keep_out(tracked):
+    # the tracker drops scan points within track_params.CLEARANCE_M of an occupied cell as the map's; Smac's path
+    # passed post_1 with the car's face 0.03-0.06 m outside it, RPP cut the bend's inside ~0.08 m more and the face
+    # the observer saw was erased (pilot 14 b2: track lost, LOCALIZATION_INVALID). The global costmap's inflation
+    # now reaches past half width + padding + keep-out + that cut, and is soft (cost falls slowly) so Smac pays to
+    # keep away; the local costmap (RPP's lethal-only collision check) keeps the ICP body's values
+    _, files, _, _ = tracked
+    nav = files["nav2.yaml"]
+    glob = nav["global_costmap"]["global_costmap"]["ros__parameters"]
+    local = nav["local_costmap"]["local_costmap"]["ros__parameters"]
+    reach = 0.11 + glob["footprint_padding"] + track_params.CLEARANCE_M + 0.10
+    assert glob["inflation_layer"]["inflation_radius"] >= reach
+    assert glob["inflation_layer"]["cost_scaling_factor"] <= 3.0
+    assert glob["footprint_padding"] == pytest.approx(nav_params.FOOTPRINT_PADDING_M)
+    assert local["inflation_layer"]["inflation_radius"] == pytest.approx(nav_params.INFLATION_RADIUS_M)
+    assert local["inflation_layer"]["cost_scaling_factor"] == pytest.approx(5.0)
+
+
+def test_an_icp_body_keeps_its_inflation(built):
+    _, files, _ = built
+    nav = files["nav2.yaml"]
+    for name in ("local_costmap", "global_costmap"):
+        inflation = nav[name][name]["ros__parameters"]["inflation_layer"]
+        assert inflation["inflation_radius"] == pytest.approx(nav_params.INFLATION_RADIUS_M)
+        assert inflation["cost_scaling_factor"] == pytest.approx(5.0)
+
+
+def test_an_icp_body_keeps_navfn(built):
+    _, files, _ = built
+    grid = files["nav2.yaml"]["planner_server"]["ros__parameters"]["GridBased"]
+    assert grid["plugin"] == "nav2_navfn_planner::NavfnPlanner"
+
+
+def test_the_cli_builds_the_tracked_car(tmp_path):
+    if not nav_params.NAV2_BASE.is_file():
+        pytest.skip("Nav2 is not installed")
+    folder = fake_track(tmp_path / "t")
+    out = tmp_path / "out"
+    cmd = [sys.executable, str(NAV_PY), "build", "gripper_01", "--out", str(out)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", **LAPTOP})
+    assert proc.returncode == 1 and "track_up.sh" in proc.stderr and not out.exists()
+    proc = subprocess.run(cmd + ["--track", str(folder)], capture_output=True, text=True,
+                          env={"PATH": "/usr/bin:/bin", **LAPTOP})
+    assert proc.returncode == 0, proc.stderr
+    assert "tracked by lidar_01" in proc.stdout

@@ -360,7 +360,10 @@ EXPECTED = {
         "types": {"cmd_vel": "geometry_msgs/msg/Twist", "lidar": None, "camera": None,
                   "gripper": "std_msgs/msg/Bool"},
         "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "inferred"}, "wheel_start_mps": COMMISSIONED_FLOOR,
-        "localization": "none", "workspace": None,
+        # A10: tracked by lidar_01 -> its map frame is the observer's (the arena frame): the same goal fence
+        "localization": "tracked",
+        "workspace": {"x_min": 0.0, "x_max": 4.0, "y_min": 0.0, "y_max": 3.0, "frame": "map",
+                      "source": "arena/arena.laptop.yaml boundary"},
     },
 }
 KEY_ORDER = ["schema", "robot_id", "profile", "emulated", "kind", "domain_id", "rosbridge_url", "features", "topics",
@@ -375,6 +378,10 @@ def test_slam_car_without_an_arena_file_refused(tmp_path):
     print("REJECTED: " + str(excinfo.value))
     assert "localization slam needs the arena boundary" in str(excinfo.value)
     assert car_params.resolve(root, "camera_01", "laptop")["workspace"] is None  # no slam, no arena needed
+    with pytest.raises(car_params.CarParamsError) as excinfo:
+        car_params.resolve(root, "gripper_01", "laptop")
+    print("REJECTED: " + str(excinfo.value))
+    assert "localization tracked needs the arena boundary" in str(excinfo.value)
 
 
 def test_fence_opt_out_resolves_a_slam_car_without_an_arena_file(tmp_path):

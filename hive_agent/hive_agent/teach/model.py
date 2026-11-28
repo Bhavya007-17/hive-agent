@@ -65,6 +65,7 @@ class Freshness(_Strict):
 
 class ScanRouteParams(_Strict):
     scans: StrictInt = Field(ge=1)
+    baseline_scans: StrictInt = Field(ge=1)  # teach's route baseline; its self-check classifies the first `scans`
     blocked_votes: StrictInt = Field(ge=1)
     min_points: StrictInt = Field(ge=1)
     margin_m: PositiveNumber
@@ -73,6 +74,9 @@ class ScanRouteParams(_Strict):
     def _votes(self):
         if self.blocked_votes > self.scans:
             raise ValueError(f"blocked_votes {self.blocked_votes} > scans {self.scans}")
+        if self.baseline_scans < self.scans:
+            raise ValueError(f"baseline_scans {self.baseline_scans} < scans {self.scans} (the teach self-check "
+                             f"classifies the first scans of them)")
         return self
 
 
@@ -121,6 +125,24 @@ class NavigateToParams(_Strict):
 
     arrival_xy_m: PositiveNumber
     arrival_yaw_rad: Annotated[Number, Field(gt=0, le=math.pi)]
+    path_timeout_ms: StrictInt = Field(gt=0, le=MAX_NAV_TIMEOUT_MS)
+    nav_timeout_ms: StrictInt = Field(gt=0, le=MAX_NAV_TIMEOUT_MS)
+
+
+class NavigateToTrackedParams(_Strict):
+    """navigate_to on a tracked pose (A10, docs/TRACKING.md). arrived = arrival_updates consecutive fresh pose
+    updates inside arrival_xy_m / arrival_yaw_rad of the taught place, read after Nav2's success. The peer localizer
+    (scripts/track_params.py) reads coast_scans (the track coasts this many observer scan periods, then it is lost),
+    sigma_max_m (the position sigma bound of ok) and the confirm drive (confirm_v_mps for confirm_s, a timed_move
+    inside the guard's 3 s timed input)."""
+
+    arrival_xy_m: PositiveNumber
+    arrival_yaw_rad: Annotated[Number, Field(gt=0, le=math.pi)]
+    arrival_updates: StrictInt = Field(ge=1)
+    coast_scans: StrictInt = Field(ge=1)
+    sigma_max_m: PositiveNumber
+    confirm_v_mps: PositiveNumber
+    confirm_s: Annotated[Number, Field(gt=0, le=3.0)]
     path_timeout_ms: StrictInt = Field(gt=0, le=MAX_NAV_TIMEOUT_MS)
     nav_timeout_ms: StrictInt = Field(gt=0, le=MAX_NAV_TIMEOUT_MS)
 
@@ -189,6 +211,7 @@ class Perception(_Strict):
     inspect_area: InspectAreaParams
     capture_image: CaptureImageParams
     navigate_to: Optional[NavigateToParams] = None  # absent: navigate_to is not ready on this profile
+    navigate_to_tracked: Optional[NavigateToTrackedParams] = None  # absent: not ready for a tracked body
     map_area: Optional[MapAreaParams] = None  # absent: map_area is not ready on this profile
 
 
@@ -295,12 +318,14 @@ class MapRef(_Strict):
 
 
 class PlaceTeach(_Entry):
-    """A map pose of the robot at a location, read from /hive/robot_pose, and the SLAM epoch it is valid in."""
+    """A map pose of the robot at a location, read from /hive/robot_pose, and the SLAM epoch it is valid in. Noted
+    "tracked" (A10): the pose was the peer localizer's, the map is its static map, the epoch the observer's."""
 
     frame_id: Literal["map"]
     pose: Pose2D
     epoch: StrictInt = Field(ge=0)
     map: MapRef
+    note: Optional[Literal["tracked"]] = None
 
 
 class Teach(_Strict):

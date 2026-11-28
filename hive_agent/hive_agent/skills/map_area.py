@@ -42,8 +42,8 @@ from hive_agent.teach import model as teach_model
 
 from . import reading, step_plan as sp
 from .base import (COVERAGE_INCOMPLETE, LOCALIZATION_INVALID, MAP_NOT_SAVED, NAV_CANCELED, NAV_FAILED, NO_PATH,
-                   ROUTE_BLOCKED, SENSOR_STALE, UNREACHABLE, AttemptLog, RecordingClient, Run, Skill, StepFailure,
-                   _choose, _failed, fresh_timeout_ms, plan_seconds, run_primitive)
+                   OBSERVER_LEASE, ROUTE_BLOCKED, SENSOR_STALE, UNREACHABLE, AttemptLog, RecordingClient, Run, Skill,
+                   StepFailure, _choose, _failed, fresh_timeout_ms, lease_problem, plan_seconds, run_primitive)
 from .mapping import candidates as cd, grid as gd
 from .navigate import LOCALIZATION, POSE, _is_id, _option
 
@@ -231,7 +231,7 @@ class MapArea(Skill):
     name = "map_area"
     requires = ()  # the map pose is a pose sensor of the localization method: precheck checks it
     failure_codes = (COVERAGE_INCOMPLETE, MAP_NOT_SAVED, LOCALIZATION_INVALID, SENSOR_STALE, SERVICE_UNAVAILABLE,
-                     NAV_CANCELED, COMMAND_EXPIRED, "not_ready", "bad_plan", "skill_error")
+                     NAV_CANCELED, COMMAND_EXPIRED, OBSERVER_LEASE, "not_ready", "bad_plan", "skill_error")
 
     def params_problem(self, params):
         if not isinstance(params, Mapping) or set(params) != {"area_id"}:  # the envelope's is read-only, no dict
@@ -250,7 +250,7 @@ class MapArea(Skill):
             return "not_ready", f"arena: {exc}"
         except StepFailure as failure:
             return failure.code, failure.message
-        return _located(health)
+        return lease_problem(health) or _located(health)
 
     # the A9 fleet report: precheck without the area; map_areas are perception.map_area.areas when the body can run
     report_list = "map_areas"
@@ -263,7 +263,7 @@ class MapArea(Skill):
             _speeds(env, _policy_of(env, view))
         except StepFailure as failure:
             return failure.code, failure.message
-        return _located(health)
+        return lease_problem(health) or _located(health)
 
     def listed(self, env, view, health):
         try:

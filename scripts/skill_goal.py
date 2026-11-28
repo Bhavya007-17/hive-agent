@@ -13,6 +13,8 @@ first line labels the robot from its fleet entry: SIM (sim: true) and EMULATED (
 records the wall time the cancel was sent and whether the action server accepted it (null: no cancel was sent).
 --cancel-when FILE (Phase A7) cancels it instead once FILE exists (polled every CANCEL_POLL_S; a test harness makes
 it when the moment comes, e.g. the car driving), at the latest after --timeout.
+A rejected goal (Phase A10) also records its attempt_id and the instance's rejection {code, message}, asked from
+/<robot_id>/agent/control rejection (the action's reject carries no text); null when the instance does not say.
 The caller sets the Hive environment (scripts/ros_local_env.sh, ~/hive_ws/install/setup.bash, ROS_DOMAIN_ID = the
 Hive domain). Exit status: 0 the expected outcome (succeeded; canceled with --cancel-after or --cancel-when), 1 any
 other outcome or no answer, 2 usage.
@@ -67,6 +69,32 @@ def cancel_record(sent_ts, response):
         return {"sent_ts": sent_ts, "accepted": False, "return_code": None}
     accepted = response.return_code == CANCEL_ERROR_NONE and len(response.goals_canceling) > 0
     return {"sent_ts": sent_ts, "accepted": accepted, "return_code": response.return_code}
+
+
+def rejection_record(response):
+    """{code, message} of a FleetControl rejection answer; None when there is no answer, it failed or names no code."""
+    if response is None or not response.ok:
+        return None
+    try:
+        doc = json.loads(response.result_json or "null")
+    except ValueError:
+        return None
+    if not isinstance(doc, dict) or not isinstance(doc.get("code"), str) or not doc["code"]:
+        return None
+    return {"code": doc["code"], "message": doc.get("message")}
+
+
+def _ask_rejection(node, robot_id, attempt):
+    import rclpy
+    from hive_interfaces.srv import FleetControl
+
+    client = node.create_client(FleetControl, f"/{robot_id}/agent/control")
+    if not client.wait_for_service(timeout_sec=5.0):
+        return None
+    future = client.call_async(FleetControl.Request(command="rejection",
+                                                    args_json=json.dumps({"attempt_id": attempt})))
+    rclpy.spin_until_future_complete(node, future, timeout_sec=5.0)
+    return rejection_record(future.result() if future.done() else None)
 
 
 def exit_code(status, cancel):
@@ -141,7 +169,8 @@ def run(robot_id, skill, params, timeout_s, cancel_after=None, cancel_when=None)
         rclpy.spin_until_future_complete(node, sent, timeout_sec=10.0)
         handle = sent.result() if sent.done() else None
         if handle is None or not handle.accepted:
-            return {"status": "rejected", "error": "the goal was not accepted"}
+            return {"status": "rejected", "error": "the goal was not accepted", "attempt_id": attempt,
+                    "rejection": _ask_rejection(node, robot_id, attempt) if handle is not None else None}
         result_future = handle.get_result_async()
         extra = {}
         if cancel_after is not None or cancel_when is not None:

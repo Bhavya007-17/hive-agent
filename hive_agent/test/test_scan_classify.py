@@ -12,7 +12,7 @@ N = 360
 GEOM = {"angle_min_rad": -math.pi, "angle_increment_rad": 2 * math.pi / N, "beams": N}
 BEAMS = tuple(range(20, 40))
 BASE = tuple(1.5 for _ in BEAMS)
-PARAMS = model.ScanRouteParams(scans=5, blocked_votes=3, min_points=3, margin_m=0.10)
+PARAMS = model.ScanRouteParams(scans=5, baseline_scans=5, blocked_votes=3, min_points=3, margin_m=0.10)
 
 
 def route(beams=BEAMS, baseline=BASE, distance=(0.5, 2.0)):

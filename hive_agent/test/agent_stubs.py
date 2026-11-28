@@ -18,7 +18,8 @@ class StubBody:
 
     def __init__(self, robot_id, *, skills=None, unknown=None, primitives=("read", "check_fresh", "timed_move",
                                                                             "stop", "wait"),
-                 sensors=(("scanner", "/scan", "sensor_msgs/msg/LaserScan"),), parked_at="dock", localization="none"):
+                 sensors=(("scanner", "/scan", "sensor_msgs/msg/LaserScan"),), parked_at="dock", localization="none",
+                 observer=None):
         self.robot_id = robot_id
         self.profile = "laptop"
         self.digest = "d" * 64
@@ -28,6 +29,7 @@ class StubBody:
         self.parked_at = parked_at
         self._sensors = sensors
         self.localization = localization
+        self.observer = observer
         self.facts = {}
         for sid, topic, mtype in sensors:
             self.facts[f"{sid}.topic"] = StubFact(topic)

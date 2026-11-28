@@ -7,7 +7,7 @@ CAMERA_ROBOT = "rover_c"
 
 PERCEPTION = {
     "freshness": {"periods": 3},
-    "scan_route": {"scans": 5, "blocked_votes": 3, "min_points": 3, "margin_m": 0.10},
+    "scan_route": {"scans": 5, "baseline_scans": 5, "blocked_votes": 3, "min_points": 3, "margin_m": 0.10},
     "inspect_area": {
         "hsv_profiles": {
             "red": {"hue": [[0, 6], [170, 179]], "s_min": 100, "v_min": 60},
@@ -19,6 +19,9 @@ PERCEPTION = {
     },
     "capture_image": {"min_pixel_std": 4.0},
     "navigate_to": {"arrival_xy_m": 0.2, "arrival_yaw_rad": 0.3, "path_timeout_ms": 10000, "nav_timeout_ms": 60000},
+    "navigate_to_tracked": {"arrival_xy_m": 0.2, "arrival_yaw_rad": 0.5, "arrival_updates": 3, "coast_scans": 5,
+                            "sigma_max_m": 0.08, "confirm_v_mps": 0.25, "confirm_s": 0.3, "path_timeout_ms": 10000,
+                            "nav_timeout_ms": 60000},
     "map_area": {
         "areas": {"arena": {"x_min": 0.0, "y_min": 0.0, "x_max": 4.0, "y_max": 3.0}},
         "coverage_target": 0.95, "time_budget_s": 300, "min_frontier_m": 0.25, "segment_m": 1.0, "standoff_m": 0.5,

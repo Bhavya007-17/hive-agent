@@ -58,12 +58,21 @@ def body_sensors(body):
     return tuple(out)
 
 
-def localization_topic(body):
-    """(topic, type) of the localization state of the body's localization method, None without localization."""
+def _pose_topic(body, wanted):
     for _, kind, topic, mtype, _ in body.pose_sensors():
-        if kind == "localization":
+        if kind == wanted:
             return topic, mtype
     return None
+
+
+def localization_topic(body):
+    """(topic, type) of the localization state of the body's localization method, None without localization."""
+    return _pose_topic(body, "localization")
+
+
+def track_topic(body):
+    """(topic, type) of a tracked body's /hive/track_state (A10), None for any other localization method."""
+    return _pose_topic(body, "track")
 
 
 def publish_allowlist(body):
@@ -99,7 +108,7 @@ class Instance:
     """The ExecuteSkill server of one robot body. start() / shutdown(); see the module docstring."""
 
     def __init__(self, *, robot_id, body, profile, car_factory, conformance=False, context=None, root=None,
-                 logger=None, skills=None):
+                 logger=None, skills=None, lease=False):
         self.robot_id = robot_id
         self.body = body
         self.profile = profile
@@ -119,6 +128,8 @@ class Instance:
         self._sensors = body_sensors(body)
         self._guarded = "stop" in body.primitives or "timed_move" in body.primitives
         self._localization = localization_topic(body)
+        self._track = track_topic(body)  # A10: a tracked body reads its peer localizer's track state
+        self._lease = bool(lease)  # A10: the robot is an observer (some body names it): it reads the lease
         self._seq = ar.SeqSource()
         self._client = None
         self._capabilities = ()
@@ -236,7 +247,8 @@ class Instance:
 
     async def _poll(self, client):
         self._snapshot = await hl.poll_once(client, self._sensors, guarded=self._guarded,
-                                            localization=self._localization)
+                                            localization=self._localization, lease=self._lease,
+                                            track=self._track)
         try:
             await asyncio.wait_for(self._stop_loop.wait(), hl.POLL_PERIOD_S)
         except asyncio.TimeoutError:
@@ -560,7 +572,11 @@ def main(argv=None, environ=None):
     log_dir = Path(args.log_dir or root / "runs" / "agent")
     log_dir.mkdir(parents=True, exist_ok=True)
     print(f"instance {args.robot}: profile {profile}, body_digest {body.digest}", flush=True)
-    return _serve(args, root, profile, body, log_dir, environ)
+    from hive_agent.body.loader import tracked_by
+    tracked = tracked_by(root / "robots", args.robot)
+    if tracked:
+        print(f"instance {args.robot}: observer of {', '.join(tracked)}: reads /hive/observer_lease", flush=True)
+    return _serve(args, root, profile, body, log_dir, environ, lease=bool(tracked))
 
 
 def skill_table(root, robot_id, profile, body, environ):
@@ -581,7 +597,7 @@ def skill_table(root, robot_id, profile, body, environ):
     return registry.table(env)
 
 
-def _serve(args, root, profile, body, log_dir, environ):
+def _serve(args, root, profile, body, log_dir, environ, lease=False):
     import rclpy
     from rclpy.signals import SignalHandlerOptions
 
@@ -591,7 +607,8 @@ def _serve(args, root, profile, body, log_dir, environ):
     rclpy.init(args=None, signal_handler_options=SignalHandlerOptions.NO)
     factory = default_car_factory(root, args.robot, profile, body, log_dir, environ)
     inst = Instance(robot_id=args.robot, body=body, profile=profile, car_factory=factory,
-                    conformance=args.conformance, root=root, skills=skill_table(root, args.robot, profile, body, environ))
+                    conformance=args.conformance, root=root, skills=skill_table(root, args.robot, profile, body, environ),
+                    lease=lease)
     try:
         inst.start()
         while not stop.wait(0.2) and inst.spinning():

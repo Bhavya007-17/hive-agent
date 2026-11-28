@@ -124,9 +124,24 @@ TOP_REJECTED = [
                  "skills.scan: unknown key 'timeout_s'", id="skill_unknown_key"),
     # localization, frames, places
     pytest.param(lambda: with_top(body(), localization={"method": "amcl"}),
-                 "localization.method must be one of 'none' or 'slam', got 'amcl'", id="localization_unknown_method"),
+                 "localization.method must be one of 'none', 'slam' or 'tracked', got 'amcl'",
+                 id="localization_unknown_method"),
     pytest.param(lambda: with_top(body(), localization={"method": "none", "map": "x"}),
                  "localization: unknown key 'map'", id="localization_unknown_key"),
+    # A10: a tracked body names its observer; nobody else does
+    pytest.param(lambda: with_top(body(), localization={"method": "tracked"}),
+                 "localization: method tracked needs observer", id="tracked_without_observer"),
+    pytest.param(lambda: with_top(body(), localization={"method": "slam", "observer": "lidar_x"}),
+                 "localization: observer is for method tracked only, got method slam", id="observer_on_slam"),
+    pytest.param(lambda: with_top(body(), localization={"method": "none", "observer": "lidar_x"}),
+                 "localization: observer is for method tracked only, got method none", id="observer_on_none"),
+    pytest.param(lambda: with_top(body(), localization={"method": "tracked", "observer": "Lidar-X"}),
+                 "localization.observer must match ^[a-z][a-z0-9_]*$, got 'Lidar-X'", id="observer_not_an_id"),
+    pytest.param(lambda: with_top(body(), localization={"method": "tracked", "observer": ""}),
+                 "localization.observer must match", id="observer_empty"),
+    pytest.param(lambda: with_top(body(), localization={"method": "tracked", "observer": ROBOT}),
+                 f"localization.observer {ROBOT!r} is this robot: a body cannot track itself",
+                 id="observer_is_itself"),
     pytest.param(lambda: with_top(body(), frames={}), "fact 'frames.base': missing", id="frames_base_missing"),
     pytest.param(lambda: with_top(body(), frames={"base": "base_link"}), "fact 'frames.base': must be a mapping",
                  id="frames_base_bare"),
@@ -447,6 +462,8 @@ def test_builders_are_valid():
     pytest.param(lambda: with_top(body(), skills={"idle": {"requires": []}}), id="skill_without_requirements"),
     pytest.param(lambda: with_top(body(), localization={"method": "none", "note": "no map yet"}),
                  id="localization_note"),
+    pytest.param(lambda: with_top(body(), localization={"method": "tracked", "observer": "lidar_x",
+                                                         "note": "seen by lidar_x's scans"}), id="tracked"),
     pytest.param(lambda: with_in(body(), "safety", w_max_radps=2), id="integer_cap"),
     pytest.param(lambda: with_top(body(), sources={}, sensors=[], actuators=[drive()], primitives=["wait"], skills={}),
                  id="nothing_declared_no_sources"),
@@ -506,6 +523,18 @@ def test_primitives_are_a_closed_list_and_every_one_has_a_binding_entry():
     nav = {p: b for p, b in schema.PRIMITIVE_BINDINGS.items() if b.localization is not None}
     assert {p: (b.capability, b.localization) for p, b in nav.items()} == {
         "nav_goal": ("nav_goal", "slam"), "path_check": ("path_check", "slam"), "save_map": ("save_map", "slam")}
+    # A10: a tracked body's Nav2 runs on the localizer's pose and a static map: no lidar of its own, no save_map
+    tracked = {p: schema.binding_of(p, "tracked") for p in schema.PRIMITIVES}
+    assert {p: (b.capability, b.feature, b.facts, b.also) for p, b in tracked.items() if b.localization} == {
+        "nav_goal": ("nav_goal", "drive", ("drive.cmd_topic", "drive.cmd_type"), ()),
+        "path_check": ("path_check", None, (), ()), "save_map": ("save_map", "lidar", ("lidar.topic", "lidar.type"), ())}
+    assert [p for p in schema.PRIMITIVES if tracked[p].localization == "tracked"] == ["nav_goal", "path_check"]
+    assert all(schema.binding_of(p, m) is schema.PRIMITIVE_BINDINGS[p] for p in schema.PRIMITIVES
+               for m in ("none", "slam"))
+    assert schema.LOCALIZATION_METHODS == ("none", "slam", "tracked")
+    assert [s[:2] for s in schema.POSE_SENSORS["tracked"]] == [
+        ("robot_pose", "pose"), ("localization", "localization"), ("track_state", "track")]
+    assert schema.POSE_SENSORS["tracked"][:2] == schema.POSE_SENSORS["slam"]
     assert schema.AGENTICROS_CAPABILITIES == tuple(sorted(CAPABILITIES + ["nav_goal", "path_check", "save_map"]))
     assert schema.EVIDENCE_CLASSES == ("declared", "observed", "measured", "inferred", "emulated", "unknown")
 

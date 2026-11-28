@@ -38,6 +38,9 @@ ALLOWLIST = ("gripper_set", "list_topics", "subscribe_once", "take_snapshot", "t
 # safety carries workspaceLimits = the arena boundary (Synapse rejects a nav goal outside it before Nav2 sees it,
 # core/src/external-capability.ts:191-199).
 NAV_CAPABILITIES = ("nav_goal", "path_check", "save_map")
+# A10: the nav capabilities of each map localization method (hive_agent body schema binding_of): a tracked body
+# drives Nav2 on its observer's map, fenced the same way, and has no map of its own to save.
+NAV_BY_METHOD = {"slam": NAV_CAPABILITIES, "tracked": ("nav_goal", "path_check")}
 # Builtins kept off the allowlist (core/src/capabilities.ts:101-222): drive_base publishes the literal /cmd_vel
 # (core/src/mission-bindings.ts:34-47), publish_topic publishes anywhere; the others need depth or Nav2 or keep
 # places under $HOME.
@@ -97,19 +100,19 @@ def _mapping(value, key):
 
 
 def allowlist_for(params):
-    """The capability allowlist of one car: ALLOWLIST, plus NAV_CAPABILITIES for a body with localization slam."""
-    return sorted(ALLOWLIST + (NAV_CAPABILITIES if params.get("localization") == "slam" else ()))
+    """The capability allowlist of one car: ALLOWLIST, plus its localization method's NAV_BY_METHOD entry."""
+    return sorted(ALLOWLIST + NAV_BY_METHOD.get(params.get("localization"), ()))
 
 
 def fence_for(params):
-    """Synapse workspaceLimits of a slam car (its resolved arena boundary), None for any other car. A slam car
-    without a resolved fence (car_params.resolve(..., fence=False)) is refused: nav capabilities never go out
+    """Synapse workspaceLimits of a slam or tracked car (its resolved arena boundary), None for any other car. Such a
+    car without a resolved fence (car_params.resolve(..., fence=False)) is refused: nav capabilities never go out
     unfenced."""
-    ws = params.get("workspace")
-    if params.get("localization") != "slam":
+    ws, method = params.get("workspace"), params.get("localization")
+    if method not in NAV_BY_METHOD:
         return None
     if ws is None:
-        raise ConfigError(f"{params.get('robot_id')}: localization slam without a resolved workspace (the arena "
+        raise ConfigError(f"{params.get('robot_id')}: localization {method} without a resolved workspace (the arena "
                           "boundary): the nav capabilities would go out without a goal fence")
     return {"xMax": ws["x_max"], "xMin": ws["x_min"], "yMax": ws["y_max"], "yMin": ws["y_min"]}
 
@@ -118,7 +121,8 @@ def _fence_problems(robot, params):
     fence = _mapping(robot, "safety").get("workspaceLimits")
     want = fence_for(params)
     if want is None:
-        return [] if fence is None else ["robots[0].safety.workspaceLimits only on a robot with localization slam"]
+        return [] if fence is None else [
+            "robots[0].safety.workspaceLimits only on a robot with localization slam or tracked"]
     if fence != want:
         return [f"robots[0].safety.workspaceLimits must be the arena boundary {want} (map frame = arena frame), "
                 f"got {fence!r}"]

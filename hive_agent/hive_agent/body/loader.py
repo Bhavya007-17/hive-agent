@@ -169,6 +169,27 @@ def load_body(robots_dir, robot_id, profile):
     return _loaded(robot_id, profile, merged)
 
 
+def tracked_by(robots_dir, robot_id):
+    """The ids of the robots whose body file names robot_id as its localization observer (A10), sorted: robot_id is
+    then an observer and reads /hive/observer_lease with its health. A body file that does not validate names
+    nobody: its peer localizer cannot start (scripts/track_params.py loads the tracked body)."""
+    robots_dir = Path(robots_dir)
+    if not robots_dir.is_dir():
+        return ()
+    out = []
+    for path in sorted(robots_dir.glob("*.yaml")):
+        rid = path.name[: -len(SUFFIXES["body"])]
+        if rid == robot_id or not schema._ROBOT_ID_RE.fullmatch(rid):  # an overlay (<id>.<kind>.yaml) has a dot
+            continue
+        try:
+            model, problems = _validated(robots_dir, rid, "body")
+        except BodyLoadError:
+            continue
+        if model is not None and not problems and model.localization.observer == robot_id:
+            out.append(rid)
+    return tuple(out)
+
+
 def normalized_yaml(model):
     """The text the digest is the sha256 of: the model dumped by alias in JSON mode, sorted keys, block style."""
     return yaml.safe_dump(model.model_dump(by_alias=True, mode="json"), sort_keys=True, default_flow_style=False,
@@ -212,6 +233,11 @@ class LoadedBody:
     @property
     def localization(self):
         return self.model.localization.method
+
+    @property
+    def observer(self):
+        """The robot_id whose lidar tracks this body (localization tracked), else None."""
+        return self.model.localization.observer
 
     def pose_sensors(self):
         """(id, kind, topic, type, rate_hz) of each pose pseudo-sensor the localization method gives."""

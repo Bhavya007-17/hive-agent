@@ -91,9 +91,19 @@ def test_a_robot_reports_only_the_skills_its_body_serves(root):
     view = health("lidar", "camera")
     assert set(caps(root, LIDAR, view)["skills"]) == {"map_area", "navigate_to", "scan_route"}
     assert set(caps(root, CAMERA, view)["skills"]) == {"capture_image", "inspect_area"}
-    # pick_object and place_object are declared by the gripper body, implemented by no skill: never reported
+    # pick_object and place_object are declared by the gripper body, implemented by no skill: never reported;
+    # navigate_to is served on its tracked localization (A10), with no place taught for it here
     gripper = caps(root, GRIPPER, view)
-    assert gripper["skills"] == {} and all(gripper[k] == [] for k in LISTS)
+    assert set(gripper["skills"]) == {"navigate_to"} and all(gripper[k] == [] for k in LISTS)
+
+
+def test_a_tracked_robot_lists_its_taught_places_of_the_observer_epoch(root):
+    store.write_entry(root, "laptop", "places", "pickup_zone", GRIPPER, place_entry(epoch=EPOCH))
+    store.write_entry(root, "laptop", "places", "dropoff_zone", GRIPPER, place_entry(epoch=EPOCH - 1))  # old epoch
+    gripper = caps(root, GRIPPER, health())
+    assert gripper["skills"] == {"navigate_to": READY} and gripper["places"] == ["pickup_zone"]
+    lost = caps(root, GRIPPER, health(localization=None))
+    assert lost["skills"]["navigate_to"]["code"] == "LOCALIZATION_INVALID" and lost["places"] == []
 
 
 def test_the_block_has_the_contract_shape(root):
