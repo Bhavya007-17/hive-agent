@@ -102,6 +102,9 @@ if systemctl is-active --quiet systemd-timesyncd; then
   echo "A10 SELF-CHECK: FAIL"; exit 1
 fi
 say "systemd-timesyncd: $(systemctl is-active systemd-timesyncd)"
+# the pinned Hive checkout and the v2 bridge core (A9): item g starts the Executive with --agents
+echo "\$ python scripts/hive_pin_check.py"
+"$PY" "$HERE/hive_pin_check.py" || { echo "A10 SELF-CHECK: FAIL"; exit 1; }
 # shellcheck source=scripts/ros_local_env.sh
 source "$HERE/ros_local_env.sh"
 set +u; source "$HOME/hive_ws/install/setup.bash"; set -u
