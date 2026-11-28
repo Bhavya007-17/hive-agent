@@ -1,7 +1,7 @@
 # FABLE_PROMPTS — the phase plan
 
 This file holds the plan as it was pasted into the build sessions, verbatim. It is INCOMPLETE: only
-the preamble (v1 and v1.2) and the phases below (A0, A0E, A1, A2, A3, A4, A5, A6, A7, A9) have been pasted so far. Later phases are appended here,
+the preamble (v1 and v1.2) and the phases below (A0, A0E, A1, A2, A3, A4, A5, A6, A7, A9, A10) have been pasted so far. Later phases are appended here,
 unchanged, when they are pasted. Nothing in this file is written from memory, and no phase is invented.
 
 Phase ids: the pasted phase texts carry no id. The first is filed as "A0" because the preamble and
@@ -843,4 +843,96 @@ k. timeouts_check with the desktop arena.
 
 NEVER: edit the Hive repo (rule 14); accept world/seed; report a battery number; report a skill the body does not
 serve; let a stale index or an old pin pass bootstrap.
+```
+
+## Phase A10 — the LiDAR car tracks the gripper car; navigate_to for a sensorless car (id pasted)
+
+```text
+PHASE A10 — The LiDAR car tracks the gripper car; navigate_to for a sensorless car
+
+TASK: Give gripper_01 a pose without sensors of its own. lidar_01, parked and localized on its own map, tracks the
+gripper car in its scans. A peer localizer turns that track into the gripper's map pose, localization state and TF
+in the gripper's own ROS domain. The gripper then runs the A6 nav stack (static map from the observer, no SLAM) and
+the A6 navigate_to skill. No markers.
+
+CONTEXT YOU MUST LOAD FIRST: scripts/nav_params.py, scripts/nav_up.sh, hive_car_stack/launch/nav_stack.launch.py,
+hive_car_stack/hive_car_stack/pose_publisher.py, hive_agent/hive_agent/skills/navigate.py (A6);
+hive_agent/hive_agent/skills/mapping/ (A7 maps); the A9 fleet report; robots/gripper_01.yaml and its emulated
+overlay (footprint); the emulator: cars are LiDAR-visible, set_pose exists for test setup; the teach model (places
+and epochs); the guard's inputs. Write out the data flow (domains, topics, frames) and the localization-ok rule
+before coding.
+
+METHOD:
+1. BODY: localization method "tracked" joins the closed list in body/schema.py. The observer's id lives in the
+   robot data: robots/gripper_01.yaml localization {method: tracked, observer: lidar_01}. The tracker needs the
+   tracked body's footprint: unknown → not_ready (desktop: measured in Phase D).
+2. OBSERVER LEASE: the observer must stand still while it tracks. The localizer publishes /hive/observer_lease
+   (String JSON {tracked, epoch, since}, 2 Hz) in the observer's domain. The observer's instance reads it with its
+   health: while a lease is fresh, its motion skills (navigate_to, map_area) are rejected `observer_lease` and show
+   ready false in the fleet report. scan_route stays available.
+3. TRACK CORE (hive_car_stack/track_core.py, pure; unit-tested on recorded scans with truth):
+   - Static subtraction against the observer's map: drop scan points within a clearance of an occupied cell or
+     outside the arena boundary. Clear the tracked car's own footprint at its initial pose from the map first.
+   - Euclidean clusters, then a size gate from the tracked footprint (the visible faces of a box).
+   - EKF over (x, y, yaw, v, w): predict with the twist the tracked car's guard sent (/cmd_vel in its domain; our guard
+     is its only writer); update with the cluster centre corrected for the visible-face bias. Add box-fit yaw (mod
+     pi, resolved by the prediction) when the cluster resolves it.
+   - Mahalanobis association gate. One track only: a second cluster inside the gate = ambiguous.
+4. PEER LOCALIZER (hive_car_stack/peer_localizer.py): one process with two rclpy contexts, like the emulator.
+   - Inputs, observer domain: /scan, TF map->laser, /map (snapshot at start, saved with its run as the tracked car's
+     static map), /hive/localization_state, /hive/guard_state.
+   - Input, tracked domain: /cmd_vel.
+   - Outputs, tracked domain: /hive/robot_pose, /hive/localization_state {ok, epoch (= the observer's), age_s}, TF
+     map->odom (identity) + odom->base_footprint, /odom.
+   - ok requires ALL of: observer localization ok in the same epoch; observer guard idle; track age <= k scan
+     periods; position sigma <= bound; track confirmed (item 5); not ambiguous.
+   - While not ok it stops publishing TF, so Nav2 aborts and the guard's nav deadman stops the car.
+   - Start: scripts/track_up.sh <tracked> --observer <observer> --at <location_id> --initial x,y,yaw. This is
+     operator input, evidence "operator"; on the laptop the self-check plays the operator from emulator truth, never
+     the agent. Plus track_down.sh.
+5. CONFIRM: a new track is unconfirmed (ok false, reason "unconfirmed") until the car moves under a command and the
+   track follows. navigate_to's plan for a tracked body starts with `confirm_track`: a 0.3 s timed_move forward,
+   only when the strip ahead is free on the static map. It passes when the track moved 0.5-1.5x the commanded
+   distance along the predicted heading. A decoy that doesn't move never confirms.
+6. NAV STACK FOR A TRACKED BODY: nav_params.py with localization tracked gives no icp/slam and a map_server with the
+   localizer's static map. Nav2 uses the tracked body's footprint and RPP with use_rotate_to_heading false (keeps
+   heading observable), speeds above the floor, and tolerances from a new perception.navigate_to_tracked (arrival
+   bounds, coast limit). Velocity goes /hive/cmd_vel_nav → the gripper's guard. Obstacles that appear later are caught
+   by lidar_01's scan_route, which the Executive already requires before corridor travel. nav_up.sh <tracked>
+   refuses while its localizer is down.
+7. OBSERVER PLACEMENT: rank candidate parking poses on the observer's map by ray-casting samples of the tracked car's
+   route (pickup_corridor + the pickup approach) against occupied cells, and report the visible fraction of each.
+   Park the observer at the best one with its own navigate_to (a taught place) before track_up. teach refuses a
+   tracked-car place the observer can't see.
+8. TEACH + SKILL:
+   - `hive-agent teach place gripper_01 <loc>` works on tracked localization (evidence emulated/observed, noted
+     "tracked").
+   - navigate_to verifies arrival on the tracked pose: N consecutive fresh updates inside the tracked bounds.
+   - Occlusion: coast up to the coast limit, then not ok → LOCALIZATION_INVALID, never "arrived".
+   - Places hold only for the observer's epoch; re-teach after a lidar_01 nav restart.
+9. The fleet report now lists gripper_01 navigate_to with its taught places.
+
+SELF-CHECK — LAPTOP (paste output):
+a. track_core tests, bad cases first: a map-static point kept, a car-sized cluster rejected, an ambiguity not
+   flagged.
+b. Tracking accuracy on 3 scripted gripper drives through its guard: position error vs truth (median, 95th, max) and
+   yaw error while moving. Set the thresholds from a pilot and commit them to DECISIONS BEFORE the gated run.
+c. Decoy: camera_01 set_pose beside the gripper → no confirmation of the decoy; ambiguity → ok false; never a wrong
+   pose.
+d. Occlusion: a drive behind crate_1 → coast, then ok false; navigate_to LOCALIZATION_INVALID; truth shows the car
+   stopped within the guard deadman + 0.5 s.
+e. Lease: lidar_01 navigate_to and map_area rejected observer_lease while tracking; the fleet report shows it;
+   scan_route still runs.
+f. navigate_to gripper_01 dropoff_zone → pickup_zone (route pickup_corridor) and back, 3/3 each way, arrival error vs
+   truth; a cancel mid-route ends canceled and truth shows the car stopped.
+g. Executive (--agents): the A9 fetch mission's transport stage no longer names gripper_01 navigate_to; only
+   pick_object / place_object remain unserved until A11.
+SELF-CHECK — DESKTOP (Phase D):
+h. Scan-plane check: lidar_01's A1 returns points on the parked gripper car at 1, 2 and 3 m (count per scan). None →
+   STOP: tracking is impossible with this mounting; report it to the team.
+i. Tracking error against tape marks at 4 spots; then f with the real cars (MOTION REQUEST), the operator watching.
+j. Occlusion and cancel on the real cars.
+
+NEVER: let the localizer publish a pose while not ok; read emulator truth outside the test harness; move the observer
+while it holds a lease; claim an arrival from Nav2's success alone.
 ```

@@ -110,7 +110,9 @@ Scripts:
 | `skill_goal.py <id> <skill> <params>` | A5. One ExecuteSkill goal straight to an instance in the Hive domain (no Executive, no planner); `--cancel-when` (A7). |
 | `sim_up.sh`, `sim_down.sh` | A5. One sim robot (fleet `sim: true`, headless Gazebo, not hardware) and its rosbridge (9094). State in `runs/sim/`. |
 | `a5_checks.py`, `a5_selfcheck.sh` | The A5 laptop gate (items a-d): the core on sim_amr_01. |
-| `nav_params.py`, `nav_up.sh <id>`, `nav_down.sh` | A6. A SLAM car's nav stack on the agent machine in the car's domain (icp_odometry, slam_toolbox, Nav2 without AMCL); the car must stand on its start mark. State in `runs/nav/`. |
+| `nav_params.py`, `nav_up.sh <id>`, `nav_down.sh [<id>]` | A6. A SLAM car's nav stack on the agent machine in the car's domain (icp_odometry, slam_toolbox, Nav2 without AMCL); the car must stand on its start mark. A10: a tracked car's stack (map_server with its localizer's map, Nav2, no sensor); refused while its peer localizer is down. State in `runs/nav/<id>.env`. |
+| `track_params.py`, `track_up.sh <id> --observer <obs> --at <loc> --initial x,y,yaw`, `track_down.sh [<id>]` | A10. The peer localizer of a tracked car (`hive_car_stack/peer_localizer.py`, docs/TRACKING.md); `--at`/`--initial` are operator input. State in `runs/track/`. |
+| `observer_place.py <tracked> --observer <obs> --map <stem> --route <r> --at <loc> --initial x,y,yaw [--json f]` | A10. Ranks the observer's parking poses on its saved map by ray-casting the tracked car's route (ends seen, longest unseen gap vs the coast, visible fraction); exit 0 when a pose sees both route ends. Read-only. docs/TRACKING.md "Observer placement". |
 | `a6_probe.py`, `a6_checks.py`, `a6_selfcheck.sh` | The A6 laptop gate (items a-f). The probe reads emulator truth: test harness only. |
 | `a6_cancel_probe.sh`, `a6_cancel_probe.mjs`, `nav_stub.py` | A6 test: mission_cancel aborts an in-flight nav goal through the car's AgenticROS server, against a stand-in NavigateToPose server (nothing moves). |
 | `a7_checks.py`, `a7_selfcheck.sh` | The A7 laptop gate (items a-d): map_area. |
