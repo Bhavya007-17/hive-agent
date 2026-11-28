@@ -257,16 +257,19 @@ def _baseline_entry(ctx, sid, topic, geometry, beams, bearing, distance, scans, 
     baseline = sc.baseline_of(values, beams)
     if all(b is None for b in baseline):
         raise TeachError("no baseline return in the region: the region sees nothing")
-    # Stability counts the returns at or beyond the region's near edge: one nearer than the region never counts
-    # (sc.closer_count), and nothing in the region can be closer than it, so a beam flickering between a static edge
-    # nearer than the region and what lies behind it is stable for scan_route.
-    near = distance[0]
+    # Stability counts what scan_route can count (sc.closer_count: a return inside the band, closer than the baseline
+    # by the margin). A return nearer than the region never counts, and nothing in the region can be closer than it,
+    # so it is left out. A return beyond the far edge never counts either, and any baseline at or beyond far + margin
+    # counts every return in the band as closer, so such returns are clamped there: a beam flickering between two
+    # static surfaces behind the region (A10: the parked gripper car's corner and the wall behind it) is stable.
+    near, far = distance
+    cap = far + params.margin_m
     for beam in beams:
-        finite = [v[beam] for v in values if v[beam] is not None and v[beam] >= near]
+        finite = [min(v[beam], cap) for v in values if v[beam] is not None and v[beam] >= near]
         if finite and max(finite) - min(finite) > params.margin_m:
             raise TeachError(f"baseline is not stable: beam {beam} varies by {max(finite) - min(finite):.3f} m "
-                             f"at or beyond {near:g} m (> margin {params.margin_m:g} m); is something moving in "
-                             f"the region?")
+                             f"between {near:g} m and {cap:g} m (> margin {params.margin_m:g} m); is something "
+                             f"moving in the region?")
     entry = {
         "profile": ctx.profile, "evidence": model.TEACH_EVIDENCE[ctx.profile], "taught_at": _now(),
         "sensor": sid, "topic": topic, "bearing_deg": list(bearing), "distance_m": list(distance),

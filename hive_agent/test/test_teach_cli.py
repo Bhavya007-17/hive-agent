@@ -142,6 +142,27 @@ def test_a_baseline_flickering_nearer_than_the_region_is_taught(root):
     assert "baseline self-check: clear" in out
 
 
+def test_a_baseline_flickering_wholly_beyond_the_far_edge_is_taught(root):
+    # A10 pilot 19: from lidar_01's parking pose one beam grazes the parked gripper car's corner at 2.05 m and the
+    # wall behind it at 2.8 m, both beyond the 0.69-1.82 m band. Here 2.15 and 2.8 beyond the 0.5-2 m band (margin
+    # 0.1): no return beyond the band ever counts, and either baseline counts every return in the band as closer
+    scans = [scan_msg(0)] + [scan_msg(k, {200: 2.15, 201: 2.15} if k % 2 else {200: 2.8, 201: 2.8})
+                             for k in range(1, BASELINE_SCANS + 3)]
+    code, out, err = run(root, ["route", LIDAR, "pickup_corridor", "--bearing", "15", "30", "--distance", "0.5", "2"],
+                         FakeCar(scans))
+    assert code == 0, err
+    assert "baseline self-check: clear" in out
+
+
+def test_a_baseline_flickering_just_past_the_far_edge_is_refused(root):
+    # 1.95 is in the band and 2.5 beyond it: a 2.5 m baseline would count a static 1.95 m return as closer
+    scans = [scan_msg(0)] + [scan_msg(k, {200: 1.95, 201: 1.95} if k % 2 else {200: 2.5, 201: 2.5})
+                             for k in range(1, BASELINE_SCANS + 3)]
+    code, _, err = run(root, ["route", LIDAR, "pickup_corridor", "--bearing", "15", "30", "--distance", "0.5", "2"],
+                       FakeCar(scans))
+    assert code == 1 and "not stable" in err, err
+
+
 def test_a_gappy_wall_gets_its_baseline_from_baseline_scans_scans(root):
     # A10: the A1 driver's angle binning leaves about a quarter of the bins +inf in each scan (DECISIONS A0E).
     # Beams 200-203 miss the wall in 3 of the first 5 scans: over 5 scans they would get no baseline (None), and a
