@@ -1,7 +1,9 @@
 """scripts/a10_probe.py (Phase A10): the pure parts of the probe (no ROS), judged on bad cases first."""
 import json
 import math
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -72,6 +74,33 @@ def test_bad_set_pose_refused(text):
 def test_set_poses_sorted_by_time():
     assert a10_probe.parse_set_pose(["car_b,1,2,0@5", "car_a,0.6,1.25,3.14@2.5"]) == [
         (2.5, "car_a", 0.6, 1.25, 3.14), (5.0, "car_b", 1.0, 2.0, 0.0)]
+
+
+def test_bad_set_pose_never_holds_the_watch_loop():
+    """pilot 12: set-pose run in the spin loop held the ROS callbacks ~0.6 s, so their receive times came late"""
+    got, release = [], threading.Event()
+
+    def slow(cmd, **kw):
+        release.wait(5)
+        return subprocess.CompletedProcess(cmd, 0, stdout="set car_a\n", stderr="")
+
+    thread = a10_probe.start_set_pose(("car_a", 1.0, 2.0, 0.5), got.append, runner=slow)
+    assert got == [] and thread.is_alive()  # the caller is back while set-pose runs: the watch keeps spinning
+    release.set()
+    thread.join(5)
+    (event,) = got
+    assert {k: event[k] for k in ("src", "car", "x", "y", "yaw", "rc", "out")} == {
+        "src": "set_pose", "car": "car_a", "x": 1.0, "y": 2.0, "yaw": 0.5, "rc": 0, "out": "set car_a"}
+    assert event["sent_ts"] <= event["ts"]
+
+
+def test_bad_set_pose_timeout_is_recorded_not_raised():
+    def hangs(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+    got = []
+    a10_probe.start_set_pose(("car_a", 1.0, 2.0, 0.0), got.append, runner=hangs).join(5)
+    assert got[0]["rc"] is None and "timeout" in got[0]["out"]
 
 
 def test_chunks_cut_long_legs_back_to_back():

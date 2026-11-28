@@ -52,6 +52,7 @@ TIMED_CHUNK_S = 2.5  # one timed command at most this long (the guard's timed in
 SETTLE_S = 1.5
 MIN_RANGE_M = 0.3  # route-window never starts closer than this (the observer's own body)
 WALL_MARGIN_S = 5.0  # the truth stream runs this much longer than the watch
+SET_POSE_TIMEOUT_S = 15.0
 
 
 # ------------------------------------------------------------------------------------------- pure helpers
@@ -168,6 +169,28 @@ def watch_done(elapsed_s, seconds, until):
     return elapsed_s >= seconds or (until is not None and Path(until).exists())
 
 
+def start_set_pose(what, add, runner=subprocess.run):
+    """emu_ctl.py set-pose (car, x, y, yaw) in a thread of its own; add() gets a set_pose event with when it was sent
+    and when it returned. Run in the watch's spin loop, it held the ROS callbacks ~0.6 s (pilot 12), so their receive
+    times came late."""
+    car, x, y, yaw = what
+
+    def run():
+        sent = time.time()
+        try:
+            out = runner([sys.executable, str(EMU_CTL), "set-pose", car, f"{x:g}", f"{y:g}", f"{yaw:g}"],
+                         capture_output=True, text=True, timeout=SET_POSE_TIMEOUT_S)
+            rc, text = out.returncode, (out.stdout.strip() or out.stderr.strip())[-160:]
+        except subprocess.TimeoutExpired:
+            rc, text = None, f"timeout after {SET_POSE_TIMEOUT_S:g} s"
+        add({"src": "set_pose", "ts": time.time(), "sent_ts": sent, "car": car, "x": x, "y": y, "yaw": yaw,
+             "rc": rc, "out": text})
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
 def cmd_watch(args):
     from action_msgs.msg import GoalStatusArray
     from geometry_msgs.msg import PoseStamped, Twist
@@ -225,6 +248,7 @@ def cmd_watch(args):
     plan += [(t, "set_pose", (car, x, y, yaw)) for t, car, x, y, yaw in poses]
     plan.sort(key=lambda p: p[0])
     seqs = leg_seqs()
+    setters = []
     started = time.monotonic()
     try:
         while not watch_done(time.monotonic() - started, args.seconds, args.until):
@@ -238,13 +262,11 @@ def cmd_watch(args):
                     pub.publish(String(data=json.dumps({"v": v, "w": w, "duration_s": d, "seq": seq})))
                     add({"src": "leg", "ts": time.time(), "v": v, "w": w, "duration_s": d, "seq": seq})
                 else:
-                    car, x, y, yaw = what
-                    out = subprocess.run([sys.executable, str(EMU_CTL), "set-pose", car, f"{x:g}", f"{y:g}",
-                                          f"{yaw:g}"], capture_output=True, text=True, timeout=15)
-                    add({"src": "set_pose", "ts": time.time(), "car": car, "x": x, "y": y, "yaw": yaw,
-                         "rc": out.returncode, "out": (out.stdout.strip() or out.stderr.strip())[-160:]})
+                    setters.append(start_set_pose(what, add))
             ros.rclpy.spin_once(node, timeout_sec=0.02)
     finally:
+        for thread in setters:
+            thread.join(timeout=SET_POSE_TIMEOUT_S + 1)
         ros.close()
         proc.terminate()
         try:
