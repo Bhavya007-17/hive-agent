@@ -4,7 +4,7 @@
     exec_e2e.py --command "check the corridor" [--planner baseline] [--exec URL] [--out FILE]
                 [scene, laptop only: --emu-reset --add-obstacle JSON --remove-obstacle ID --place-block JSON
                  --remove-block ID] [--fault NAME --fault-car ID --fault-duration S] [--clear-faults-after]
-                [--timeout S]
+                [--timeout S] [--approve-stages]
 
 Steps: the mission's terminal statuses from the pinned Hive commit (backend/hive_exec/executive.py TERMINAL_MISSION,
 read with git show: answered included); GET /api/exec/health; POST /api/exec/reset {world: "fixed"} (one mission per
@@ -14,7 +14,10 @@ before any mission; the scene through the emulator control channel (laptop only:
 never shown to an agent); POST /api/exec/missions {command, planner}; wait for revision 1 awaiting approval; --fault
 (laptop) is started right before the approval, so the agent accepts with a fresh cached health and meets the fault
 in its own steps; POST /api/exec/revisions/1/approve {proposal_hash}; poll GET /api/exec/state until the mission is
-terminal or a later revision waits for approval (recoveries are never approved here); GET /api/exec/export -> --out.
+terminal or a later revision waits for approval; with --approve-stages a later revision of kind continuation (the
+mission's next stage, awaiting_approval) is approved the same way and the wait goes on, while any other kind (a
+recovery, an edit, ...) or an invalid revision is never approved here and ends the run; GET /api/exec/export -> --out
+(with the approved revisions).
 
 Every run is labelled with the profile (EMULATED on the laptop, REAL on the desktop) and BASELINE, in the first
 printed line and in the saved file, which also records the export's gateway.fleet and its evidence (as the
@@ -171,7 +174,7 @@ def run(args, root, out):
                      args.timeout, "the proposal")
     m = mission_of(state)
     say(f"mission {m['mission_id']}: {m['status']}")
-    timing = {}
+    timing, approvals = {}, []
     if m["status"] == "awaiting_approval":
         rev = m["revisions"][-1]
         say(f"proposal rev {rev['revision']} {rev['proposal_hash']}: {rev['proposal']['summary']} "
@@ -183,18 +186,32 @@ def run(args, root, out):
             say(f"fault: {args.fault} on {args.fault_car or 'every car'} (emulator control channel)")
         http("POST", f"{base}/revisions/{rev['revision']}/approve", {"proposal_hash": rev["proposal_hash"]})
         timing["approved"] = time.time()
+        approvals.append({"revision": rev["revision"], "kind": rev["kind"], "proposal_hash": rev["proposal_hash"]})
         say(f"approved rev {rev['revision']}" + (f" {timing['approved'] - timing['fault_active']:.3f} s after the "
                                                  f"fault" if "fault_active" in timing else ""))
-        first = rev["revision"]
+        while True:
+            last = approvals[-1]["revision"]
 
-        def settled(s):
-            mm = mission_of(s)
-            later_wait = mm["status"] == "awaiting_approval" and mm["revisions"][-1]["revision"] > first
-            return mm["status"] in terminal or later_wait
-        state = wait_for(get_state, settled, args.timeout, "the mission to end")
-        m = mission_of(state)
-        say(f"mission {m['mission_id']}: {m['status']}" + (" (a recovery revision waits; not approved here)"
-                                                            if m["status"] == "awaiting_approval" else ""))
+            def settled(s):
+                mm = mission_of(s)
+                later_wait = mm["status"] == "awaiting_approval" and mm["revisions"][-1]["revision"] > last
+                return mm["status"] in terminal or later_wait
+            state = wait_for(get_state, settled, args.timeout, "the mission to end")
+            m = mission_of(state)
+            if m["status"] != "awaiting_approval":
+                say(f"mission {m['mission_id']}: {m['status']}")
+                break
+            nxt = m["revisions"][-1]
+            if not (args.approve_stages and nxt["kind"] == "continuation" and nxt["status"] == "awaiting_approval"):
+                say(f"mission {m['mission_id']}: {m['status']} (a {nxt['kind']} revision waits; not approved here: "
+                    f"status {nxt['status']}" + ("" if args.approve_stages else ", no --approve-stages") + ")")
+                break
+            tasks = [(t["task_id"], t["robot_id"], t["skill"]) for t in nxt["tasks"]]
+            say(f"proposal rev {nxt['revision']} {nxt['proposal_hash']} ({nxt['kind']}): "
+                f"{nxt['proposal']['summary']} tasks {tasks}")
+            http("POST", f"{base}/revisions/{nxt['revision']}/approve", {"proposal_hash": nxt["proposal_hash"]})
+            approvals.append({"revision": nxt["revision"], "kind": nxt["kind"], "proposal_hash": nxt["proposal_hash"]})
+            say(f"approved rev {nxt['revision']} ({nxt['kind']})")
     if args.fault and args.clear_faults_after:
         emu(["clear-faults"], root)
         say("faults cleared")
@@ -202,7 +219,8 @@ def run(args, root, out):
     fleet_block = (export.get("gateway") or {}).get("fleet")
     doc = {"label": label, "profile": profile, "planner": args.planner, "command": args.command,
            "fleet": fleet_block, "evidence": evidence_of(fleet_block),
-           "scene": [" ".join(op) for op in ops], "fault": args.fault, "timing": timing, "export": export}
+           "scene": [" ".join(op) for op in ops], "fault": args.fault, "timing": timing,
+           "approve_stages": args.approve_stages, "approvals": approvals, "export": export}
     path = Path(args.out) if args.out else root / "runs" / "e2e" / f"{time.strftime('%Y%m%dT%H%M%S')}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc, indent=1, sort_keys=True), encoding="utf-8")
@@ -234,6 +252,8 @@ def _parser():
     p.add_argument("--fault-duration", type=float, default=60.0, metavar="S",
                    help="simulated seconds the fault lasts (the emulator needs one; --clear-faults-after ends it)")
     p.add_argument("--clear-faults-after", action="store_true")
+    p.add_argument("--approve-stages", action="store_true",
+                   help="also approve each later revision of kind continuation (the next stage), never a recovery")
     return p
 
 
