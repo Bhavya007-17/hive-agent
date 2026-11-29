@@ -41,6 +41,7 @@ DRIVE_MIN_PATH_M = 0.3  # a drive happened (pilot 4 truth paths 0.57-0.65 m: the
 DECOY_NEAR_M = 0.5  # the decoy counts as beside the car within this distance (truth)
 AMBIGUOUS_GRACE_S = 0.5  # after the decoy leaves, an ambiguous state may still arrive
 DECOY_REACT_S = 0.5  # the decoy's next scan (~0.14 s) + one 5 Hz track state + delivery
+DECOY_REASONS = ("ambiguous", "unconfirmed")  # the decoy's not ok: an ambiguous scan also clears the confirmation
 SET_POSE_LAG_S = 1.0  # watches recorded before set_pose carried sent_ts: look this far back for the decoy's jump
 DEADMAN_S = 0.4  # the guard's nav deadman (hive_car_stack cmd guard)
 STOP_AFTER_LOSS_S = DEADMAN_S + 0.5  # last ok track state -> the truth wheels at rest
@@ -341,9 +342,16 @@ def decoy_beside_problems(events, car, decoy):
     ambiguous = [e for e in track if e.get("ambiguous") is True and t_in <= e["ts"] <= t_out + AMBIGUOUS_GRACE_S]
     if not ambiguous:
         problems.append(f"no ambiguous track state while {decoy} stood beside {car}")
-    elif ambiguous[0]["ts"] - t_in > DECOY_REACT_S:
-        problems.append(f"the first ambiguous state came {ambiguous[0]['ts'] - t_in:.2f} s after {decoy} arrived, "
-                        f"at most {DECOY_REACT_S:g} s")
+    # the reaction is the track going not ok: an ambiguous scan clears the confirmation at once, and the 5 Hz state
+    # can miss the flag itself when the next scan matches one cluster again (gated run 1: unconfirmed +0.39 s,
+    # the flag first seen +0.59 s)
+    react = next((e for e in track if e["ts"] > t_in and e.get("ok") is not True), None)
+    if react is None or react["ts"] - t_in > DECOY_REACT_S:
+        when = "never went not ok" if react is None else f"went not ok {react['ts'] - t_in:.2f} s"
+        problems.append(f"the track {when} after {decoy} arrived, at most {DECOY_REACT_S:g} s")
+    elif react.get("reason") not in DECOY_REASONS or react.get("lost") is True:
+        problems.append(f"the track went not ok for {react.get('reason')!r} (lost {react.get('lost')}) after "
+                        f"{decoy} arrived, not one of {DECOY_REASONS}")
     both = [e for e in track if e.get("ambiguous") is True and e.get("ok") is True]
     if both:
         problems.append(f"{len(both)} ambiguous track state(s) with ok true")
@@ -359,6 +367,7 @@ def decoy_beside_lines(events, car, decoy):
     lag = _beside_sets(events, decoy)[0]["ts"] - t_in
     track = _of(events, "track")
     amb = [e for e in track if e.get("ambiguous") is True and t_in <= e["ts"] <= t_out + AMBIGUOUS_GRACE_S]
+    react = next(e for e in track if e["ts"] > t_in and e.get("ok") is not True)
     rows = pose_errors(events, car)
     trace, last = [], None
     for e in track:
@@ -367,13 +376,21 @@ def decoy_beside_lines(events, car, decoy):
             trace.append(f"{'ok' if last[0] else last[1]} ({e['ts'] - t_in:+.2f} s)")
     return [f"  {decoy} beside {car} for {t_out - t_in:.1f} s, nearest {near:.3f} m (truth; its set_pose event "
             f"came {lag:+.2f} s after)",
-            f"  ambiguous in {len(amb)} state(s), the first {amb[0]['ts'] - t_in:+.2f} s after the decoy arrived; "
-            f"no ok state from +{DECOY_REACT_S:g} s until it left",
+            f"  not ok {react.get('reason')!r} {react['ts'] - t_in:+.2f} s after the decoy arrived; ambiguous in "
+            f"{len(amb)} state(s), the first {amb[0]['ts'] - t_in:+.2f} s; no ok state from +{DECOY_REACT_S:g} s "
+            f"until it left",
             "  track: " + " -> ".join(trace[:12]) + (" ..." if len(trace) > 12 else ""),
             f"  {len(rows)} poses, worst {max(r['xy'] for r in rows):.3f} m from the {car} truth; none while not ok"]
 
 
 # ------------------------------------------------------------------------------------------- d. occlusion
+
+
+def coasting(state):
+    """An ok track state that its last scan did not update: no car-sized cluster in the gate (candidates 0), or a
+    track at least COAST_MIN_S old. The 5 Hz state can step over the age band of a short coast (gated run 1, d: the
+    coast's one ok state was aged 0.179 s with no cluster, the next already not ok on sigma)."""
+    return state.get("candidates") == 0 or (state.get("age_s") or 0.0) >= COAST_MIN_S
 
 
 def occlusion_problems(outcome, events, car):
@@ -394,9 +411,9 @@ def occlusion_problems(outcome, events, car):
         problems.append(f"the track went not ok for {loss.get('reason')!r}, not an occlusion {OCCLUSION_REASONS}")
     if not any(e.get("reason") == "lost" for e in after):
         problems.append("the track was never declared lost")
-    if not any(e["ts"] >= loss["ts"] - COAST_WINDOW_S and (e.get("age_s") or 0.0) >= COAST_MIN_S for e in oks):
-        problems.append(f"no coast: no ok track state aged at least {COAST_MIN_S:g} s in the {COAST_WINDOW_S:g} s "
-                        f"before the loss")
+    if not any(e["ts"] >= loss["ts"] - COAST_WINDOW_S and coasting(e) for e in oks):
+        problems.append(f"no coast: no ok track state without a cluster or aged at least {COAST_MIN_S:g} s in the "
+                        f"{COAST_WINDOW_S:g} s before the loss")
     truth = car_truth(events, car)
     t0 = last_ok["ts"]
     if not any(_speed(e) > a6.MOVING_MPS for e in truth if t0 - a6.MOVING_BEFORE_S <= e["ts"] <= t0):
@@ -417,13 +434,14 @@ def occlusion_lines(outcome, events, car):
     oks = _ok_states(events)
     t0 = oks[-1]["ts"]
     after = [e for e in _of(events, "track") if e["ts"] > t0]
-    coast = [e for e in oks if (e.get("age_s") or 0.0) >= COAST_MIN_S and e["ts"] >= after[0]["ts"] - COAST_WINDOW_S]
+    coast = [e for e in oks if coasting(e) and e["ts"] >= after[0]["ts"] - COAST_WINDOW_S]
     truth = car_truth(events, car)
     rest = _rest_from(truth, t0)
     moving = max(_speed(e) for e in truth if t0 - a6.MOVING_BEFORE_S <= e["ts"] <= t0)
     lost = next(e for e in after if e.get("reason") == "lost")
     rows = pose_errors(events, car)
-    return [f"  coast: {len(coast)} ok state(s) aged up to {max(e['age_s'] for e in coast):.3f} s; then not ok "
+    return [f"  coast: {len(coast)} ok state(s) aged up to {max(e['age_s'] for e in coast):.3f} s "
+            f"({sum(1 for e in coast if e.get('candidates') == 0)} without a cluster); then not ok "
             f"{after[0].get('reason')!r} {after[0]['ts'] - t0:+.2f} s, 'lost' {lost['ts'] - t0:+.2f} s after the "
             f"last ok; no ok state after it ({after[-1]['ts'] - t0:.1f} s watched)",
             f"  {car} moving at up to {moving:.3f} m/s before the last ok; at rest {rest - t0:.3f} s after it "

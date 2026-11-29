@@ -102,6 +102,18 @@ def test_truth_is_interpolated_at_the_stamp_and_unknown_outside():
     assert ck.truth_at(truth, 0.5) is None and ck.truth_at(truth, 2.5) is None
 
 
+def test_bad_a_pose_before_the_truth_is_not_judged_from_it():
+    # gated run 1, b_uturn: the watch's first pose was stamped 0.125 s before its first truth sample (the car still).
+    # More than TRUTH_EDGE_S outside the truth's span is unmatched, never extrapolated (DECISIONS, before the gated run)
+    evs = [{"src": "truth", "car": CAR, "ts": 1.0, "x": 0.0, "y": 0.0, "yaw": 0.0, "vl": 0.0, "vr": 0.0},
+           {"src": "truth", "car": CAR, "ts": 1.05, "x": 0.0, "y": 0.0, "yaw": 0.0, "vl": 0.0, "vr": 0.0},
+           {"src": "pose", "ts": 0.902, "stamp": 0.875, "x": 0.0, "y": 0.0, "yaw": 0.0}]
+    assert ck.pose_errors(evs, CAR) == []
+    refused(ck.pose_problems(evs, CAR), "1 pose(s) have no gripper_01 truth around them")
+    evs[2]["stamp"] = 1.0 - ck.TRUTH_EDGE_S / 2  # inside the edge allowance: the nearest sample judges it
+    (row,) = ck.pose_errors(evs, CAR)
+    assert row["xy"] == pytest.approx(0.0)
+
 # ------------------------------------------------------------------------------------------- b. accuracy
 
 
@@ -242,6 +254,42 @@ def test_bad_decoy_beside_refuses_an_ambiguity_flagged_late():
     refused(ck.decoy_beside_problems(evs, CAR, DECOY), "ok while")
 
 
+def _run1_shape(evs):
+    """gated run 1, c2: an ambiguous scan cleared the confirmation at once (not ok 'unconfirmed' +0.39 s after the
+    decoy arrived), but the next scan matched one cluster again, so the 5 Hz track state showed the ambiguous flag
+    itself only at +0.59 s. The pilot's not-ok states in the first 0.55 s become that."""
+    t_in = _decoy_arrival(evs)
+    early = [e for e in track_events(evs) if t_in < e["ts"] <= t_in + 0.55 and e["ok"] is not True]
+    assert early and early[0]["ts"] - t_in <= ck.DECOY_REACT_S
+    for e in early:
+        e.update(ambiguous=False, reason="unconfirmed")
+    later = [e for e in track_events(evs) if e["ts"] > t_in + 0.55 and e.get("ambiguous")]
+    assert later and later[0]["ts"] - t_in > ck.DECOY_REACT_S
+    return t_in, early
+
+
+def test_decoy_beside_reaction_is_the_track_going_not_ok_not_the_sampled_flag():
+    evs = events("c_beside")
+    _run1_shape(evs)
+    passed(ck.decoy_beside_problems(evs, CAR, DECOY))
+
+
+def test_bad_decoy_beside_refuses_a_track_that_went_not_ok_late():
+    evs = events("c_beside")
+    t_in, early = _run1_shape(evs)
+    for e in early:
+        e.update(ok=True, reason=None)
+    refused(ck.decoy_beside_problems(evs, CAR, DECOY), "went not ok", "at most 0.5 s")
+
+
+def test_bad_decoy_beside_refuses_a_not_ok_that_is_not_the_decoy():
+    evs = events("c_beside")
+    _, early = _run1_shape(evs)
+    for e in early:
+        e.update(reason="sigma")
+    refused(ck.decoy_beside_problems(evs, CAR, DECOY), "'sigma'")
+
+
 def test_decoy_beside_window_comes_from_the_decoy_truth_not_the_set_pose_return():
     """pilot 12: the set_pose event is stamped 0.19 s after the decoy's truth jumped beside the car"""
     evs = events("c_beside")
@@ -293,11 +341,36 @@ def test_bad_occlusion_refuses_a_car_that_kept_driving():
     refused(ck.occlusion_problems(doc("d_hide"), evs, CAR), "stopped")
 
 
+def _updated_by_every_scan(evs):
+    """every ok track state matched one cluster on its scan and is fresh: no coast anywhere"""
+    oks = [e for e in track_events(evs) if e["ok"]]
+    for e in oks:
+        e.update(age_s=min(e.get("age_s") or 0.0, 0.1), candidates=1)
+    return oks
+
+
 def test_bad_occlusion_refuses_a_loss_without_a_coast():
     evs = events("d_hide")
-    for e in track_events(evs):
-        if e["ok"]:
-            e["age_s"] = min(e.get("age_s") or 0.0, 0.1)
+    _updated_by_every_scan(evs)
+    refused(ck.occlusion_problems(doc("d_hide"), evs, CAR), "coast")
+
+
+def test_occlusion_coast_is_an_ok_state_without_a_cluster():
+    """gated run 1, d: the one ok state of the coast was aged 0.179 s (no cluster on its scan, candidates 0); the
+    next 5 Hz state was already not ok (sigma, aged 0.378 s), so no ok state reached COAST_MIN_S"""
+    evs = events("d_hide")
+    oks = _updated_by_every_scan(evs)
+    oks[-1].update(candidates=0, age_s=0.179)
+    passed(ck.occlusion_problems(doc("d_hide"), evs, CAR))
+    assert any("coast: 1 ok state(s)" in line for line in ck.occlusion_lines(doc("d_hide"), evs, CAR))
+
+
+def test_bad_occlusion_refuses_a_coast_long_before_the_loss():
+    evs = events("d_hide")
+    oks = _updated_by_every_scan(evs)
+    loss_ts = next(e["ts"] for e in track_events(evs) if e["ts"] > oks[-1]["ts"])
+    early = [e for e in oks if e["ts"] < loss_ts - ck.COAST_WINDOW_S]
+    early[-1]["candidates"] = 0
     refused(ck.occlusion_problems(doc("d_hide"), evs, CAR), "coast")
 
 
