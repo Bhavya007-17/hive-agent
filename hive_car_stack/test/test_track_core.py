@@ -246,6 +246,133 @@ def test_bad_block_beside_the_car_is_never_a_second_candidate(smap):
     assert duplicates >= 3 and linked >= 1, (duplicates, linked)  # both cases exercised, not missed
 
 
+# A11 gate run 4, L3 (runs/selfcheck/a11/20261129T151603): lidar_01 parked at (2.3843, 1.462), the gripper car
+# backing south (0.13 m of a commanded 0.25 m) from red_block_1, released straight ahead of it at (3.326, 1.908)
+A11_L3_LIDAR = (2.3843, 1.462)
+A11_L3_BLOCK = (3.326, 1.908, 0.0)
+A11_L3_FROM, A11_L3_TO = (3.320, 1.745, 1.483), (3.310, 1.613, 1.503)
+
+
+def test_bad_block_ahead_of_the_backing_car_is_never_a_second_body(smap):
+    """A released block straight ahead of the backing car, seen apart from it: its own cluster (4 returns, 6 cm)
+    is car sized and its box fit, about 0.14 m off the car and inside the gate, holds those returns (support 0.75
+    to 1), so the support rule alone took it for a second body. It is crowded by the car: it spans less, the
+    car's fit is the body nearest the prediction, and no box that holds the block's returns and fits nearly as
+    well as its best clears the car's fitted centre by the room (half the box's short side less room_err_m), so
+    no second car fits there. The car stays the one update all through the back-off. Before that rule 16 of these
+    220 scans were ambiguous, and run 4's L3 ended uncertain on the unconfirmed track."""
+    p = fx.params()
+    small_bodies = 0
+    for k in range(11):
+        car = tuple(a + k / 10 * (b - a) for a, b in zip(A11_L3_FROM, A11_L3_TO))
+        for seed in range(20):
+            rng = np.random.default_rng(seed)
+            scan = _raycast_bodies(A11_L3_LIDAR, [(fx.GRIPPER, car), (BLOCK_5CM, A11_L3_BLOCK)], rng)
+            state = dataclasses.replace(tc.initial_state(car, 0.0, sigma_xy=0.03), confirmed=True)
+            new, ob = tc.observe(state, scan, smap, p, 0.0)
+            assert not ob.ambiguous and ob.candidates == 1, (k, seed, ob)
+            assert math.hypot(ob.z[0] - car[0], ob.z[1] - car[1]) < 0.03, (k, seed, ob.z)
+            assert new.confirmed
+            dyn = scan.subset(smap.dynamic(scan.xy))
+            for g in tc.clusters(dyn.xy, dyn.ranges, scan.angle_increment, p.cluster):
+                if not BLOCK_5CM.contains(dyn.xy[g], A11_L3_BLOCK[0], A11_L3_BLOCK[1], 0.0, margin=0.03).all():
+                    continue
+                fit = tc.fit_centre(scan, dyn.beam[g], fx.GRIPPER, car[2], p)
+                rz = fit.cov + np.eye(2) * tc.meas_sigma(p, 1.0) ** 2
+                if tc.size_class(dyn.xy[g], fx.GRIPPER, p.cluster) == "car" and fit.support >= p.min_support and \
+                        tc.mahalanobis2(state, fit.centre, rz) <= p.gate_chi2:
+                    small_bodies += 1  # the block alone holds its own fit in the gate: the case exercised
+    assert small_bodies >= 10, small_bodies
+
+
+# Two cars 90 degrees apart (the A11 room sweep, DECISIONS.md): from lidar_01 the tracked car, west of the
+# other, is mostly hidden behind it
+TWO_CARS_LIDAR = (2.0 + 0.8 * math.cos(math.radians(30.0)), 1.9)
+TWO_CARS_OTHER = (2.0, 1.5, 0.0)
+
+
+@pytest.mark.parametrize("gap, sigma, room_err", [(0.02, 0.08, 0.04), (0.05, 0.10, 0.05)])
+def test_bad_crowded_body_leaves_room_for_the_fit_error(smap, gap, sigma, room_err):
+    """The crowded rule falsified at its room: the tracked car turned 90 degrees, gap m west of a second car that
+    hides most of it, both in a wide gate. The tracked car's visible part fits 0.10 to 0.15 m off its centre, so a
+    room bigger than the default (room_err_m 0.04 or 0.05, not 0.06) takes the second car, which spans less, for
+    crowded, and the update lands that far off the car. With the default both stay bodies: ambiguous."""
+    p = fx.params()
+    tracked = (TWO_CARS_OTHER[0] - (0.242 + gap), TWO_CARS_OTHER[1], math.pi / 2)
+    scan = _raycast_bodies(TWO_CARS_LIDAR, [(fx.GRIPPER, TWO_CARS_OTHER), (fx.GRIPPER, tracked)],
+                           np.random.default_rng(1))
+    state = dataclasses.replace(tc.initial_state(tracked, 0.0, sigma_xy=sigma), confirmed=True)
+    new, ob = tc.observe(state, scan, smap, p, 0.0)
+    assert ob.ambiguous and ob.candidates == 2 and ob.z is None, ob
+    assert not new.confirmed
+    _, weak = tc.observe(state, scan, smap, dataclasses.replace(p, room_err_m=room_err), 0.0)
+    assert not weak.ambiguous and math.hypot(weak.z[0] - tracked[0], weak.z[1] - tracked[1]) > 0.08, weak
+
+
+def test_bad_small_body_with_room_beside_the_other_is_still_ambiguous(smap):
+    """A small body is crowded only when no box holding its returns clears the bigger one's fitted centre: a
+    tracked car seen only as a 6 cm fragment (the rest hidden) beside a second car 0.30 m away stays two bodies,
+    ambiguous, never the second car."""
+    p = fx.params()
+    origin = (2.6, 1.6)
+    tracked, other = (1.8, 1.0), (1.8 + 0.30, 1.0)
+    corners = fx.GRIPPER.corners(tracked[0], tracked[1], 0.0)
+    west = np.linspace(corners[0], corners[1], 12)
+    west = west[np.argsort(west[:, 0])][:3]  # the tracked car's north face, its west end only
+    oc = fx.GRIPPER.corners(other[0], other[1], 0.0)
+    pts = np.concatenate([west, np.linspace(oc[0], oc[1], 12)])
+    scan = _synthetic_scan(origin, pts)
+    assert smap.dynamic(scan.xy).all()
+    dyn = scan.subset(smap.dynamic(scan.xy))
+    groups = tc.clusters(dyn.xy, dyn.ranges, scan.angle_increment, p.cluster)
+    assert len(groups) == 2
+    small, big = sorted(groups, key=lambda g: tc.diameter(dyn.xy[g]))
+    assert tc.diameter(dyn.xy[small]) < tc.diameter(dyn.xy[big]) and \
+        tc.fit_centre(scan, dyn.beam[small], fx.GRIPPER, 0.0, p).support >= p.min_support  # a small body
+    state = dataclasses.replace(tc.initial_state((tracked[0], tracked[1], 0.0), 0.0, sigma_xy=0.20), confirmed=True)
+    new, ob = tc.observe(state, scan, smap, p, 0.0)
+    assert ob.candidates == 2 and ob.ambiguous and ob.z is None, ob
+    assert not new.confirmed
+
+
+def test_bad_crowded_needs_the_body_nearest_the_prediction(smap):
+    """A body is crowded only by the body nearest the prediction. Tracking the uncovered car of the two-car scene
+    (the other turned 90 degrees, 0.02 m west of it): the hidden car's cluster, which takes in the west end of the
+    tracked car's north face, spans more than the tracked car's own, and its fit, pulled toward the tracked car,
+    leaves the tracked car's boxes no room, so a rule without that guard drops the tracked car and the update
+    lands 0.17 m off it. With it both stay bodies: ambiguous."""
+    p = fx.params()
+    other = (TWO_CARS_OTHER[0] - (0.242 + 0.02), TWO_CARS_OTHER[1], math.pi / 2)
+    scan = _raycast_bodies(TWO_CARS_LIDAR, [(fx.GRIPPER, TWO_CARS_OTHER), (fx.GRIPPER, other)],
+                           np.random.default_rng(1))
+    dyn = scan.subset(smap.dynamic(scan.xy))
+    groups = tc.clusters(dyn.xy, dyn.ranges, scan.angle_increment, p.cluster)
+    small, big = sorted(groups, key=lambda g: tc.diameter(dyn.xy[g]))
+    assert tc.diameter(dyn.xy[small]) < tc.diameter(dyn.xy[big]) and \
+        fx.GRIPPER.contains(dyn.xy[small], *TWO_CARS_OTHER, margin=0.03).all()  # the tracked car spans less
+    state = dataclasses.replace(tc.initial_state(TWO_CARS_OTHER, 0.0, sigma_xy=0.08), confirmed=True)
+    new, ob = tc.observe(state, scan, smap, p, 0.0)
+    assert ob.ambiguous and ob.candidates == 2 and ob.z is None, ob
+    assert not new.confirmed
+
+
+def test_bad_crowded_needs_the_smaller_body(smap):
+    """A body is crowded only by a body that spans more. The L3 back-off with the prediction 0.10 m off toward
+    the block: the block's fit is now the body nearest the prediction, and no box of the car clears it by the
+    room, so a rule without that guard drops the car and the update lands on the block's fit, 0.14 m off the car.
+    With it the car is never crowded by the block, and the block is not crowded by a car that is not the
+    nearest: ambiguous (uncertain, never the block)."""
+    p = fx.params()
+    car = tuple(a + 0.4 * (b - a) for a, b in zip(A11_L3_FROM, A11_L3_TO))
+    toward = np.subtract(A11_L3_BLOCK[:2], car[:2]) / math.dist(A11_L3_BLOCK[:2], car[:2])
+    predicted = (car[0] + 0.10 * toward[0], car[1] + 0.10 * toward[1], car[2])
+    scan = _raycast_bodies(A11_L3_LIDAR, [(fx.GRIPPER, car), (BLOCK_5CM, A11_L3_BLOCK)], np.random.default_rng(1))
+    state = dataclasses.replace(tc.initial_state(predicted, 0.0, sigma_xy=0.05), confirmed=True)
+    new, ob = tc.observe(state, scan, smap, p, 0.0)
+    assert ob.ambiguous and ob.candidates == 2 and ob.z is None, ob
+    assert not new.confirmed
+
+
 def test_bad_decoy_beside_the_car_is_still_ambiguous_with_support(smap):
     """The support rule keeps a real second car: camera_01 0.30 m beside the backing car, both their fits on
     their own returns, both in a wide gate: ambiguous, no update."""
@@ -320,6 +447,23 @@ def test_bad_pick_candidate_needs_exactly_one_body():
     assert merged is a and n == 1
     merged, n = tc.pick_candidate([b, a], lambda idx: True, never)
     assert list(merged) == [0, 1, 5, 6] and n == 1
+
+
+def test_bad_pick_candidate_drops_only_a_crowded_body():
+    """Two bodies or more: a body crowded by another body is dropped; the one left is the update. None crowded,
+    each crowded, or a body crowded only by a cluster that is no body: ambiguous."""
+    a, b, c = np.array([0, 1]), np.array([5, 6]), np.array([9, 10])
+    never = lambda idx: False  # noqa: E731
+    body = lambda idx: True  # noqa: E731
+    merged, n = tc.pick_candidate([a, b], never, body, crowded=lambda s, o: s is a)
+    assert merged is b and n == 1
+    merged, n = tc.pick_candidate([b, a], never, body, crowded=lambda s, o: s is a and o is b)
+    assert merged is b and n == 1
+    assert tc.pick_candidate([a, b], never, body, crowded=lambda s, o: False) == (None, 2)
+    assert tc.pick_candidate([a, b], never, body, crowded=lambda s, o: True) == (None, 2)
+    assert tc.pick_candidate([a, b, c], never, body, crowded=lambda s, o: s is a) == (None, 3)
+    assert tc.pick_candidate([a, b, c], never, lambda idx: idx is not c, crowded=lambda s, o: o is c) == (None, 3)
+    assert tc.pick_candidate([a, b], never, body) == (None, 2)  # no crowded rule: two bodies
 
 
 def test_decoy_ahead_outside_the_gate_is_not_ambiguous(doc, smap):

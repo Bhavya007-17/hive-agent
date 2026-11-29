@@ -57,7 +57,7 @@ mutant size_gate_tiny "$T" 'if diameter(pts) > box.diagonal + 3.0 * params.noise
 mutant oversize_never "$T" 'return "oversize"' 'return "car"'
 # self-check a, bad case 3: an ambiguity is not flagged
 mutant ambiguity_off "$T" 'ambiguous = oversize or candidates >= 2' 'ambiguous = False'
-mutant gate_off "$T" 'inside = mahalanobis2(state, z, Rz) <= params.gate_chi2' 'inside = True'
+mutant gate_off "$T" 'inside = dist <= params.gate_chi2' 'inside = True'
 mutant reacquire_uncapped "$T" 'gate_r = min(gate_r, params.reacquire_m)' 'gate_r = gate_r'
 # a body needs its own box fit (A11 run 1: a released block beside the car): off, the split never, the split blind
 mutant support_rule_off "$T" 'return len(idx) >= params.cluster.min_points and fit_of(idx).support >= params.min_support' 'return len(idx) >= params.cluster.min_points'
@@ -66,6 +66,13 @@ mutant split_hides_second_car "$T" '!= "car" or is_body(rest) or \' '!= "car" or
 mutant split_hides_long_rest "$T" 'diameter(pts[rest]) >= min(params.box.length_m, params.box.width_m):' 'False:'
 mutant body_pick_off "$T" 'if len(bodies) == 1:' 'if False:'
 mutant body_pick_any "$T" 'if len(bodies) == 1:' 'if len(bodies) <= 1:'
+# a crowded body is dropped (A11 run 4: a block ahead of the car): off, any small body, a room past the fit error,
+# without its guards
+mutant crowded_off "$T" 'is_body, crowded if room > 0.0 else None)' 'is_body, None)'
+mutant crowded_any "$T" 'return float(np.max(np.hypot(ex, ey))) < room' 'return True'
+mutant crowded_room_wide "$T" '/ 2.0 - params.room_err_m' '/ 2.0 - 0.04'
+mutant crowded_not_nearest "$T" $' or \\\n                nearness[big.tobytes()] > min(nearness[g.tobytes()] for g in in_gate):' ':'
+mutant crowded_bigger_too "$T" 'if diameter(pts[small]) >= diameter(pts[big]) or \' 'if False or \'
 # the measurement: occluders, beams past the box, the spread
 mutant fit_occluder_costs "$T" 'occluded = (r < t - params.occlusion_tol_m) & ~is_own' 'occluded = np.zeros(r.shape, dtype=bool) & ~is_own'
 mutant fit_ignores_beyond "$T" 'use = np.isfinite(t) & np.isfinite(r) & ~occluded' 'use = np.isfinite(t) & np.isfinite(r) & ~occluded & (r <= t)'

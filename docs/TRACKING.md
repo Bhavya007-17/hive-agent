@@ -140,11 +140,25 @@ commanded distance + 0.05 m ahead holds no occupied cell of the static map and s
    fitted box (`Fit.support`). Two or more candidates whose union is still car sized are fragments of one car
    (a post in front of it) and merge; otherwise the one body among them is the car: a block beside the car is a
    candidate whose fit lands on the car (the car's returns share its window, its own returns are off that box).
-   Two bodies in the gate is `ambiguous`: no update. An oversize cluster touching the gate splits into its
-   returns on its fitted box and the rest: when that part is car sized and the rest is no body and shorter than
-   the box's short side (a block the car touches), the part is the candidate; otherwise (a second car, a wall,
-   a long unmapped object) it is `ambiguous`. (A11 run 1: place_object's back-off from a released 5 cm block
-   went ambiguous both ways.)
+   A body is crowded by another, and dropped, when no car fits where it is: it spans less, the other is nearest
+   the prediction of all the clusters in the gate (smallest gate distance), and no box at the gate's yaw that
+   holds its returns (support ≥ 0.5) and fits nearly as well as its best (cost within `fit_cap`, one stray beam)
+   clears the other's fitted centre by the room, half the box's short side less `room_err_m` 0.06 (0.05 m for the
+   gripper car). While that centre is within `room_err_m` of its car, a disc of the room's radius around it lies
+   inside that car, so every such box overlaps it: two cars never overlap, so the crowded body is an object
+   beside the car (a block released straight ahead holds its own box fit there). A car hidden down to a fragment
+   keeps a box clear of the other's centre and stays a second body. Both guards are needed: without the nearest
+   one, a tracked car whose hidden neighbour's cluster spans more is dropped (the update 0.17 m off); without the
+   smaller one, a car whose prediction is 0.10 m off toward the block is dropped for it (0.14 m off). There the
+   block's fit is the nearest, so the scan stays ambiguous: uncertain, never the block. Two bodies in the gate is
+   `ambiguous`: no update. An oversize cluster touching the gate splits into its returns on its fitted box and the rest: when
+   that part is car sized and the rest is no body and shorter than the box's short side (a block the car
+   touches), the part is the candidate; otherwise (a second car, a wall, a long unmapped object) it is
+   `ambiguous`. (A11 run 1: place_object's back-off from a released 5 cm block went ambiguous both ways; run 4: a
+   block straight ahead of the backing car, 0.20-0.26 m from its centre, held its own fit. A partly hidden car's
+   fit can be 0.10-0.15 m off: a room of 0.06 m or more took the other car for crowded in the two-car sweep, so
+   the margin is 0.01 m either side: in the run 4 replay the block's boxes clear the car's centre by at most
+   0.04 m.)
 
 ## Observer placement (scripts/observer_place.py)
 

@@ -316,6 +316,9 @@ class Fit:
     cost: float  # the best candidate's cost (sum of capped squared residuals in sigmas)
     support: float = 0.0  # the fraction of the cluster's own returns on the best candidate's faces
     on_box: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))  # those returns' beams
+    centres: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # (C, 2) every candidate centre
+    costs: np.ndarray = field(default_factory=lambda: np.zeros(0))  # (C,) their costs
+    supports: np.ndarray = field(default_factory=lambda: np.zeros(0))  # (C,) their supports
 
 
 def fit_centre(scan, beams, box, yaw, params):
@@ -371,10 +374,11 @@ def fit_centre(scan, beams, box, yaw, params):
     mean = w @ centres
     dev = centres - mean
     cov = (dev * w[:, None]).T @ dev + np.eye(2) * params.fit_step_m ** 2 / 12.0
-    t_own, r_own = t[k, own_cols], scan.beam_range[window[own_cols]]
+    t_own, r_own = t[:, own_cols], scan.beam_range[window[own_cols]][None, :]
     with np.errstate(invalid="ignore"):
         on = np.isfinite(t_own) & (np.abs(r_own - t_own) <= params.support_sigmas * params.fit_sigma_m)
-    return Fit(mean, 0.5 * (cov + cov.T), best, float(on.mean()) if len(on) else 0.0, window[own_cols][on])
+    supports = on.mean(axis=1) if on.shape[1] else np.zeros(len(centres))
+    return Fit(mean, 0.5 * (cov + cov.T), best, float(supports[k]), window[own_cols][on[k]], centres, cost, supports)
 
 
 def box_fit_yaw(points, step_rad=math.radians(1.0)):
@@ -422,6 +426,8 @@ class TrackParams:
     fit_cap: float = 25.0  # a beam's cost cap, in sigmas squared (one stray return is 5 sigmas at most)
     support_sigmas: float = 3.0  # a return within this x fit_sigma_m of the fitted box is on it (Fit.support)
     min_support: float = 0.5  # a cluster is a body (a candidate, a second car) when its fit holds this fraction
+    room_err_m: float = 0.06  # a fitted centre's error budget in the crowded rule (observe): the room is half the
+    # box's short side less this
     yaw_sigma_rad: float = 0.04  # the box-fit yaw's sigma floor (yaw_sigma)
     yaw_sigma_scale: float = 2.0
     yaw_min_points: int = 6
@@ -565,11 +571,12 @@ def _gate_radius_box(state, R, chi2):
     return math.sqrt(chi2 * float(np.max(np.linalg.eigvalsh(S))))
 
 
-def pick_candidate(in_gate, car_sized, is_body):
+def pick_candidate(in_gate, car_sized, is_body, crowded=None):
     """(the update's indices or None, the candidate count) of the clusters in the gate (index arrays). One: it. Two
     or more: their union when car_sized(union) (fragments of one car, a post in front of it); else the one among
-    them that is_body (a block beside the car is a candidate whose fit lands on the car); no body or two bodies:
-    None with the count, ambiguous."""
+    them that is_body (a block beside the car is a candidate whose fit lands on the car), less each body that is
+    crowded(body, other body) (a block ahead of the car holds its own fit, but no car fits there); no body or two
+    bodies: None with the count, ambiguous."""
     if len(in_gate) == 1:
         return in_gate[0], 1
     if len(in_gate) >= 2:
@@ -577,6 +584,8 @@ def pick_candidate(in_gate, car_sized, is_body):
         if car_sized(union):
             return union, 1
         bodies = [g for g in in_gate if is_body(g)]
+        if len(bodies) >= 2 and crowded is not None:
+            bodies = [g for g in bodies if not any(crowded(g, o) for o in bodies if o is not g)]
         if len(bodies) == 1:
             return bodies[0], 1
     return None, len(in_gate)
@@ -625,6 +634,27 @@ def observe(state, scan, static_map, params, t):
             return None
         return part
 
+    room = min(params.box.length_m, params.box.width_m) / 2.0 - params.room_err_m
+    nearness = {}  # each in-gate cluster's gate distance (its key: the indices' bytes)
+
+    def crowded(small, big):
+        """small is no second car beside big: small spans less, big is nearest the prediction of all the clusters
+        in the gate, and no box that holds small's returns (min_support) and fits nearly as well as its best (within
+        fit_cap: one stray beam) clears big's fitted centre by room. While that centre is within room_err_m of
+        big's car, a disc of radius room around it lies inside the car, so every such box overlaps the car: no car
+        fits there."""
+        if diameter(pts[small]) >= diameter(pts[big]) or \
+                nearness[big.tobytes()] > min(nearness[g.tobytes()] for g in in_gate):
+            return False
+        fs = fit_of(small)
+        ok = (fs.supports >= params.min_support) & (fs.costs - fs.cost <= params.fit_cap)
+        if not ok.any():
+            return False
+        d = (fit_of(big).centre - fs.centres[ok]) @ _box_frame(yaw).T
+        ex = np.maximum(np.abs(d[:, 0]) - params.box.length_m / 2.0, 0.0)
+        ey = np.maximum(np.abs(d[:, 1]) - params.box.width_m / 2.0, 0.0)
+        return float(np.max(np.hypot(ex, ey))) < room
+
     in_gate, oversize = [], False
     for g in groups:
         cp = pts[g]
@@ -641,13 +671,16 @@ def observe(state, scan, static_map, params, t):
             continue
         z, Rz = centre_of(g)
         if state.lost:
-            inside = float(np.linalg.norm(z - centre)) <= gate_r
+            dist = float(np.linalg.norm(z - centre))
+            inside = dist <= gate_r
         else:
-            inside = mahalanobis2(state, z, Rz) <= params.gate_chi2
+            dist = mahalanobis2(state, z, Rz)
+            inside = dist <= params.gate_chi2
         if inside:
             in_gate.append(g)
+            nearness[g.tobytes()] = dist
     merged, candidates = pick_candidate(in_gate, lambda idx: size_class(pts[idx], params.box, params.cluster) == "car",
-                                        is_body)
+                                        is_body, crowded if room > 0.0 else None)
     ambiguous = oversize or candidates >= 2
     base = dict(t=float(t), candidates=candidates, oversize_in_gate=oversize, ambiguous=ambiguous,
                 n_dynamic=int(len(pts)), clusters=len(groups))
