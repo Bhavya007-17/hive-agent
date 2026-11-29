@@ -463,11 +463,15 @@ else
 fi
 hive_stop
 echo "e truth after: $(world "$OUT/e_truth_after.json")"
-mutate "$OUT/e.json" "$OUT/e_bad.json" \
-  'objs = (doc.get("export") or doc)["world"]["objects"]; [o.update(held_by=None) for o in objs]'
-expect_fail "an export without the possession record" judge exec-pick --camera "$CAMERA" --car "$TRACKED" \
-  --label "$LABEL" "$OUT/e_bad.json" || ok=0
-judge exec-pick --camera "$CAMERA" --car "$TRACKED" --label "$LABEL" "$OUT/e.json" || ok=0
+if [ -s "$OUT/e.json" ]; then
+  mutate "$OUT/e.json" "$OUT/e_bad.json" \
+    'objs = (doc.get("export") or doc)["world"]["objects"]; [o.update(held_by=None) for o in objs]'
+  expect_fail "an export without the possession record" judge exec-pick --camera "$CAMERA" --car "$TRACKED" \
+    --label "$LABEL" "$OUT/e_bad.json" || ok=0
+  judge exec-pick --camera "$CAMERA" --car "$TRACKED" --label "$LABEL" "$OUT/e.json" || ok=0
+else
+  ok=0; say "e: no mission export, so no judge runs (a bad case refused on a missing file shows nothing)"
+fi
 [ "$ok" -eq 1 ] && pass e || fail e "the Executive's pick mission"
 
 # ===== d. camera_blackout during a pick
@@ -499,14 +503,18 @@ fi
 hive_stop
 echo "d truth after: $(world "$OUT/d_truth_after.json")"
 emu clear-faults
-mutate "$OUT/d.json" "$OUT/d_bad.json" \
-  'm = (doc.get("export") or doc)["mission"]; m["status"] = "completed"; m["outcome"] = {"status": "completed", "reason": "Possession confirmed"}'
-expect_fail "a mission that completed after the blackout" judge exec-blocked --camera "$CAMERA" --car "$TRACKED" \
-  --label "$LABEL" --fault "$OUT/d_fault.json" "$OUT/d_bad.json" || ok=0
-mutate "$OUT/d_fault.json" "$OUT/d_fault_bad.json" 'doc["fault"]["wall"] = doc["close"]["wall"] - 5.0'
-expect_fail "a blackout that started before the close" judge exec-blocked --camera "$CAMERA" --car "$TRACKED" \
-  --label "$LABEL" --fault "$OUT/d_fault_bad.json" "$OUT/d.json" || ok=0
-judge exec-blocked --camera "$CAMERA" --car "$TRACKED" --label "$LABEL" --fault "$OUT/d_fault.json" "$OUT/d.json" || ok=0
+if [ -s "$OUT/d.json" ] && [ -s "$OUT/d_fault.json" ]; then
+  mutate "$OUT/d.json" "$OUT/d_bad.json" \
+    'm = (doc.get("export") or doc)["mission"]; m["status"] = "completed"; m["outcome"] = {"status": "completed", "reason": "Possession confirmed"}'
+  expect_fail "a mission that completed after the blackout" judge exec-blocked --camera "$CAMERA" --car "$TRACKED" \
+    --label "$LABEL" --fault "$OUT/d_fault.json" "$OUT/d_bad.json" || ok=0
+  mutate "$OUT/d_fault.json" "$OUT/d_fault_bad.json" 'doc["fault"]["wall"] = doc["close"]["wall"] - 5.0'
+  expect_fail "a blackout that started before the close" judge exec-blocked --camera "$CAMERA" --car "$TRACKED" \
+    --label "$LABEL" --fault "$OUT/d_fault_bad.json" "$OUT/d.json" || ok=0
+  judge exec-blocked --camera "$CAMERA" --car "$TRACKED" --label "$LABEL" --fault "$OUT/d_fault.json" "$OUT/d.json" || ok=0
+else
+  ok=0; say "d: no mission export or fault record, so no judge runs (a bad case refused on a missing file shows nothing)"
+fi
 [ "$ok" -eq 1 ] && pass d || fail d "the blackout pick"
 
 echo "truth at the end: $(world "$OUT/end_truth.json")"
