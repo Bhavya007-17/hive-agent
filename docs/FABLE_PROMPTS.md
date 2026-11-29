@@ -1,7 +1,7 @@
 # FABLE_PROMPTS — the phase plan
 
 This file holds the plan as it was pasted into the build sessions, verbatim. It is INCOMPLETE: only
-the preamble (v1 and v1.2) and the phases below (A0, A0E, A1, A2, A3, A4, A5, A6, A7, A9, A10) have been pasted so far. Later phases are appended here,
+the preamble (v1 and v1.2) and the phases below (A0, A0E, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11) have been pasted so far. Later phases are appended here,
 unchanged, when they are pasted. Nothing in this file is written from memory, and no phase is invented.
 
 Phase ids: the pasted phase texts carry no id. The first is filed as "A0" because the preamble and
@@ -935,4 +935,71 @@ j. Occlusion and cancel on the real cars.
 
 NEVER: let the localizer publish a pose while not ok; read emulator truth outside the test harness; move the observer
 while it holds a lease; claim an arrival from Nav2's success alone.
+```
+
+## Phase A11 — pick and place with honest verification (id pasted)
+
+```text
+PHASE A11 — Pick and place with honest verification (gripper_01 + peer camera + tracker)
+
+TASK: pick_object and place_object for the gripper car. The gripper has no sensor. The agent locates the object
+through READ-ONLY access to camera_01's view (a floor homography gives its arena position), drives on its tracked
+pose (A10), grasps, and verifies with two independent witnesses: the camera (the object moved with the car) and the
+tracker (the car moved as commanded). Anything unverified is uncertain, never succeeded.
+
+CONTEXT YOU MUST LOAD FIRST: fake_world.py pick/place (keys object_id, held, released, location_id; codes
+already_holding, not_holding, wrong_location); executive.py _apply_effects (held/released are commit points;
+uncertain blocks with no retry); hive_agent/hive_agent/skills/{camera.py,vision.py} and the teach areas (A4); the A10
+localizer and navigate internals; robots/gripper_01.yaml gripper group (jaw geometry unknown); the AgenticROS client's
+tool and publish gates (act/agenticros.py). Semester rule: no markers during trials; calibration marks are removed
+before any trial.
+
+METHOD:
+1. FLOOR HOMOGRAPHY: `hive-agent teach floor <camera_robot>` takes at least 4 floor marks with arena coordinates
+   (laptop: the self-check places marker blocks at known spots through the emulator control channel and types their
+   coordinates; desktop: tape marks you measure), detected as blobs or clicked. It stores H, the marks and the
+   reprojection RMS (refused above perception.floor.max_reprojection_px), with evidence emulated or observed. When a
+   camera has a floor teach, inspect_area adds attrs.xy_m and attrs.xy_sigma_m (the floor contact point through H);
+   no other key changes.
+2. PEER SENSING (read-only): robots/gripper_01.yaml gets verification_sources [{robot: camera_01, sensor: camera}]. The
+   instance opens a second AgenticROS session to that robot's server with tool allowlist {ros2_camera_snapshot,
+   ros2_subscribe_once} and an EMPTY publish allowlist; any other call raises before MCP. Peer reads are logged as
+   peer.
+3. pick_object(object_id):
+   - precheck: not holding; gripper localization ok; exactly one blob of the object's label inside the taught location
+     polygon right now (several → ambiguous_object, none → object_not_present); the pre-grasp pose (a standoff along
+     the approach, facing the object) is free on the static map.
+   - plan: path_check + nav_goal to the pre-grasp pose → re-observe → final approach, a straight timed_move for the
+     remaining distance (<= perception.pick.max_final_m, at the floor speed) → mark_effect → gripper_set close → wait
+     actuation_s → timed_move back pick.backoff_m → peer snapshot → verify.
+   - verify held: the camera shows the blob after back-off within jaw_radius of the jaw position projected from the
+     tracked pose (through H inverse), AND it moved >= 0.7 x backoff_m from its pre-grasp spot; AND the tracker shows
+     the car moved back >= 0.7 x backoff_m.
+   - outcomes: all pass → succeeded {object_id, held: true, location_id}. Blob still at its old spot → failed
+     grasp_missed. Camera stale, occluded or ambiguous, or tracker not ok → uncertain GRASP_UNCONFIRMED.
+4. place_object(object_id, location_id):
+   - precheck: holding; at location_id (tracked pose within the taught place); the location is taught as an area on a
+     verification source. If it isn't, reject place_unverifiable. The fleet report's place_locations lists only
+     verifiable ones, so the Executive never plans a place it can't check.
+   - plan: gripper_set open → wait → timed_move back place.backoff_m → peer snapshot → verify released.
+   - outcomes: blob inside the location polygon and clear of the jaw → succeeded {object_id, released: true,
+     location_id} + object_seen. Otherwise uncertain release_unconfirmed.
+5. Image-pair tests (held, slipped, occluded) from emulator renders before any motion; Phase D records them again
+   from the real camera.
+
+SELF-CHECK — LAPTOP (paste output):
+a. Homography: the reprojection RMS; a mark with a wrong coordinate is refused.
+b. Image pairs: held passes; slipped fails grasp_missed; occluded → uncertain.
+c. 5 picks + 3 places on the emulated cars vs truth: zero "held" while truth has the block free, zero "released"
+   while it is attached.
+d. camera_blackout during a pick → uncertain; the Executive blocks with no retry.
+e. Executive (--agents): "pick up the red block" (object_held goal) → find stage (camera) → gripper drive + pick →
+   completed EMULATED; the export holds the plan, the result and the possession record.
+SELF-CHECK — DESKTOP (Phase D):
+f. Floor marks taped and measured; teach floor; the reprojection RMS.
+g. Real image pairs; b again.
+h. 5 picks + 3 places on the real cars (MOTION REQUEST each), the operator watching; a covered camera → uncertain.
+
+NEVER: report held because a close command was sent; publish anything through the peer session; retry a pick after
+uncertain without new evidence; leave calibration marks in the arena during a trial.
 ```
