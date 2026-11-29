@@ -72,12 +72,13 @@ def scan_values(message, geometry):
 
 
 def baseline_of(values_per_scan, beams):
-    """Per beam the median of the finite ranges, None when fewer than half of the scans had a return there."""
+    """Per beam the median of the finite ranges, None when no scan had a return there. A11: the driver's angle
+    binning left wall beams empty in 8 of 15 scans, and a None beam counts every later return in the band; returns
+    that disagree are teach's to refuse (its stability check)."""
     out = []
-    need = math.ceil(len(values_per_scan) / 2)
     for i in beams:
         finite = [values[i] for values in values_per_scan if values[i] is not None]
-        out.append(statistics.median(finite) if len(finite) >= need and finite else None)
+        out.append(statistics.median(finite) if finite else None)
     return tuple(out)
 
 

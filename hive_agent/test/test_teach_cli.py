@@ -19,7 +19,7 @@ import yaml
 
 from hive_agent.act.agenticros import MissionResult
 from hive_agent.knowledge import cli as kcli
-from hive_agent.skills import floor
+from hive_agent.skills import floor, scan_classify as sc
 from hive_agent.teach import cli, store
 from teach_builders import FLOOR_XY, floor_project
 
@@ -178,6 +178,47 @@ def test_a_gappy_wall_gets_its_baseline_from_baseline_scans_scans(root):
     entry = store.load_view(root, "laptop").teach.route("pickup_corridor", LIDAR)
     assert entry.baseline_scans == BASELINE_SCANS
     assert all(b == pytest.approx(1.5) for b in entry.baseline_m), entry.baseline_m
+
+
+# A11 run 1, live: from lidar_01's parking pose wall beams (x a return, . +inf from the driver's binning) of the
+# 15 baseline scans of pickup_corridor
+A11_GAPS = ".x...xx..xxxx.."
+
+
+def a11_gappy_scans(beams=range(200, 206)):
+    pattern = (A11_GAPS * 2)[:BASELINE_SCANS]
+    gap = {i: math.inf for i in beams}
+    return [scan_msg(0)] + [scan_msg(k, None if pattern[k - 1] == "x" else gap) for k in range(1, BASELINE_SCANS + 1)]
+
+
+def test_a_wall_seen_in_fewer_than_half_the_baseline_scans_keeps_its_baseline(root):
+    # A11 run 1: those beams returned in 7 of 15 scans, got a None baseline and voted the clear corridor blocked
+    code, _, err = run(root, ["route", LIDAR, "pickup_corridor", "--bearing", "15", "30", "--distance", "0.5", "2"],
+                       FakeCar(a11_gappy_scans()))
+    assert code == 0, err
+    entry = store.load_view(root, "laptop").teach.route("pickup_corridor", LIDAR)
+    assert all(b == pytest.approx(1.5) for b in entry.baseline_m), entry.baseline_m
+    params = store.load_view(root, "laptop").perception.scan_route
+    live = [scan_msg(100 + k) for k in range(params.scans)]  # the wall back in every beam
+    assert sc.classify(live, entry, params).status == "clear"
+
+
+def test_the_baseline_self_check_judges_every_baseline_scan(root, monkeypatch):
+    # falsification of the self-check: the A4 rule (None when fewer than half the scans returned) patched back in.
+    # The first `scans` baseline scans classify clear (1 vote); later ones vote blocked against their own baseline
+    def a4_baseline_of(values_per_scan, beams):
+        need = math.ceil(len(values_per_scan) / 2)
+        out = []
+        for i in beams:
+            finite = [v[i] for v in values_per_scan if v[i] is not None]
+            out.append(sorted(finite)[len(finite) // 2] if len(finite) >= need else None)
+        return tuple(out)
+
+    monkeypatch.setattr(sc, "baseline_of", a4_baseline_of)
+    code, _, err = run(root, ["route", LIDAR, "pickup_corridor", "--bearing", "15", "30", "--distance", "0.5", "2"],
+                       FakeCar(a11_gappy_scans()))
+    assert code == 1 and "baseline self-check" in err and "closer than their own baseline" in err, err
+    assert store.load_view(root, "laptop").teach.route("pickup_corridor", LIDAR) is None
 
 
 def test_stale_baseline_scans_are_refused(root):

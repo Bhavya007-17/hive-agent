@@ -297,7 +297,15 @@ def _baseline_entry(ctx, sid, topic, geometry, beams, bearing, distance, scans, 
     if verdict.status != "clear":
         raise TeachError(f"baseline self-check: the baseline scans classify {verdict.status} against their own "
                          f"baseline ({verdict.reason})")
-    ctx.say(f"baseline self-check: clear ({verdict.reason})")
+    # classify reads only the first `scans`: no baseline scan may vote blocked against its own baseline (A11 run 1:
+    # beams empty in most baseline scans had no baseline, and the later scans where they returned voted blocked)
+    counts = [sc.closer_count(v, route, params.margin_m) for v in values]
+    voting = [k + 1 for k, c in enumerate(counts) if c >= params.min_points]
+    if voting:
+        raise TeachError(f"baseline self-check: baseline scans {voting} each hold >= {params.min_points} returns "
+                         f"closer than their own baseline (counts {counts})")
+    ctx.say(f"baseline self-check: clear ({verdict.reason}; all {len(counts)} baseline scans hold < "
+            f"{params.min_points} closer returns)")
     record = {"schema": "hive.teach-record.v1", "robot_id": ctx.args.robot_id, "route_id": ctx.args.route_id,
               "profile": ctx.profile, "bearing_deg": list(bearing), "distance_m": list(distance), "scans": scans}
     return entry, record

@@ -38,7 +38,8 @@ start_poses:
 #   scan_route                blocked = at least blocked_votes of `scans` scans each hold at least min_points
 #                             returns inside the taught region closer than the baseline by more than margin_m.
 #                             teach takes the baseline from baseline_scans scans (15: the driver's binning drops
-#                             ~25% of the bins a scan, so over 5 scans wall beams lost their baseline, A10)
+#                             ~25% of the bins a scan, so over 5 scans wall beams lost their baseline, A10); a
+#                             beam has a baseline when any baseline scan returned there (A11: walls 7 of 15)
 #   inspect_area              OpenCV HSV (hue 0..179); red is two hue bands OR'd. The crate's hue reaches 10 in
 #                             the emulated frames, so red stops at 6; red's s_min is 150 (A11: the gripper car's
 #                             body, S ~113, made a false red blob in camera_01's view). min_blob_fraction is of the

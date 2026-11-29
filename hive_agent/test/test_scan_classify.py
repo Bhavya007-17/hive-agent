@@ -104,9 +104,11 @@ def test_region_beams_with_and_without_wrap():
     assert sc.region_beams(g, (10.2, 10.7)) == ()
 
 
-def test_baseline_is_the_median_and_none_when_most_scans_had_no_return():
-    a = [scan(k, {20: 1.0 + 0.1 * k, 21: None if k < 3 else 2.0}) for k in range(5)]
+def test_baseline_is_the_median_and_none_only_when_no_scan_had_a_return():
+    # A11 run 1: the driver's angle binning left wall beams empty in 8 of 15 baseline scans. A None baseline counts
+    # every later return in the band as closer, so a beam that returned at all keeps its surface (beam 21: 2 of 5)
+    a = [scan(k, {20: 1.0 + 0.1 * k, 21: None if k < 3 else 2.0, 23: None}) for k in range(5)]
     g = model.ScanGeometry(**GEOM)
     values = [sc.scan_values(m, g) for m in a]
-    base = sc.baseline_of(values, (20, 21, 22))
-    assert base == (pytest.approx(1.2), None, pytest.approx(1.5))
+    base = sc.baseline_of(values, (20, 21, 22, 23))
+    assert base == (pytest.approx(1.2), pytest.approx(2.0), pytest.approx(1.5), None)
