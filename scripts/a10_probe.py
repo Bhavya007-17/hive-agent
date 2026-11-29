@@ -53,6 +53,7 @@ SETTLE_S = 1.5
 MIN_RANGE_M = 0.3  # route-window never starts closer than this (the observer's own body)
 WALL_MARGIN_S = 5.0  # the truth stream runs this much longer than the watch
 SET_POSE_TIMEOUT_S = 15.0
+TRUTH_START_S = 15.0  # the watch waits this long for its first truth sample before it subscribes to anything
 
 
 # ------------------------------------------------------------------------------------------- pure helpers
@@ -191,6 +192,27 @@ def start_set_pose(what, add, runner=subprocess.run):
     return thread
 
 
+def start_truth(cmd, cars, add, timeout_s, popen=subprocess.Popen):
+    """Start the emulator's truth stream (`cmd`, an `emu_ctl.py watch`) and a thread that add()s each truth sample of
+    the cars; return (proc, ok) once the first sample is recorded, ok False after timeout_s. The watch subscribes to
+    the car's topics only after this, so its first pose never comes before its first truth sample (gated run 1: in
+    every watch the first pose did, by 0.01-0.15 s, and one more than 0.1 s outside the truth is unmatched)."""
+    proc = popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    first = threading.Event()
+
+    def read_truth():
+        for line in proc.stdout:
+            ts = time.time()
+            for car in cars:
+                event = a6_probe.truth_event(line, car, ts)
+                if event is not None:
+                    event["car"] = car
+                    add(event)
+                    first.set()
+
+    threading.Thread(target=read_truth, daemon=True).start()
+    return proc, first.wait(timeout_s)
+
 def cmd_watch(args):
     from action_msgs.msg import GoalStatusArray
     from geometry_msgs.msg import PoseStamped, Twist
@@ -208,20 +230,13 @@ def cmd_watch(args):
         with lock:
             events.append(event)
 
-    proc = subprocess.Popen([sys.executable, "-u", str(EMU_CTL), "watch", "--seconds",
-                             f"{args.seconds + WALL_MARGIN_S:g}", "--hz", f"{args.hz:g}"],
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-
-    def read_truth():
-        for line in proc.stdout:
-            ts = time.time()
-            for car in args.car:
-                event = a6_probe.truth_event(line, car, ts)
-                if event is not None:
-                    event["car"] = car
-                    add(event)
-
-    threading.Thread(target=read_truth, daemon=True).start()
+    proc, ok = start_truth([sys.executable, "-u", str(EMU_CTL), "watch", "--seconds",
+                            f"{args.seconds + WALL_MARGIN_S + TRUTH_START_S:g}", "--hz", f"{args.hz:g}"],
+                           args.car, add, TRUTH_START_S)
+    if not ok:
+        proc.terminate()
+        print(f"watch: no truth of {', '.join(args.car)} within {TRUTH_START_S:g} s", file=sys.stderr)
+        return 1
     ros = a6_probe.Ros("a10_probe_watch")
     node = ros.node
 

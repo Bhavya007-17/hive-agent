@@ -94,6 +94,50 @@ def test_bad_set_pose_never_holds_the_watch_loop():
     assert event["sent_ts"] <= event["ts"]
 
 
+TRUTH_LINE = "emulated truth t=1.00 | car_a x=1.0000 y=2.0000 yaw=+0.0000 vl=+0.000 vr=+0.000 pwm=0/0 blocked=0\n"
+
+
+def _truth_popen(lines, release):
+    """a fake `emu_ctl.py watch` process: its stdout gives `lines` once `release` is set"""
+    class Proc:
+        def __init__(self, cmd, **kw):
+            self.cmd, self.stdout = cmd, self._lines()
+
+        @staticmethod
+        def _lines():
+            release.wait(5)
+            yield from lines
+
+    return Proc
+
+
+def test_bad_a_watch_starts_only_once_its_truth_flows():
+    """gated run 1, b_uturn: the pose subscription came up before the truth stream's first line, so the watch's first
+    pose had no truth before it. start_truth returns only after a truth sample of a watched car is recorded."""
+    got, release = [], threading.Event()
+    threading.Timer(0.3, release.set).start()
+    t0 = time.monotonic()
+    proc, ok = a10_probe.start_truth(["emu"], ("car_a",), got.append, 5.0, popen=_truth_popen([TRUTH_LINE], release))
+    assert ok and time.monotonic() - t0 >= 0.3 and proc.cmd == ["emu"]
+    assert [(e["src"], e["car"], e["x"]) for e in got] == [("truth", "car_a", 1.0)]
+
+
+def test_bad_a_truth_stream_that_never_starts_fails_in_time():
+    release = threading.Event()
+    t0 = time.monotonic()
+    _, ok = a10_probe.start_truth(["emu"], ("car_a",), [].append, 0.3, popen=_truth_popen([TRUTH_LINE], release))
+    release.set()
+    assert not ok and time.monotonic() - t0 < 2
+
+
+def test_bad_truth_of_other_cars_does_not_start_the_watch():
+    release = threading.Event()
+    release.set()
+    got = []
+    _, ok = a10_probe.start_truth(["emu"], ("car_b",), got.append, 0.5, popen=_truth_popen([TRUTH_LINE], release))
+    assert not ok and got == []
+
+
 def test_bad_set_pose_timeout_is_recorded_not_raised():
     def hangs(cmd, **kw):
         raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
