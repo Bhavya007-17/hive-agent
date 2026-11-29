@@ -426,8 +426,8 @@ class TrackParams:
     fit_cap: float = 25.0  # a beam's cost cap, in sigmas squared (one stray return is 5 sigmas at most)
     support_sigmas: float = 3.0  # a return within this x fit_sigma_m of the fitted box is on it (Fit.support)
     min_support: float = 0.5  # a cluster is a body (a candidate, a second car) when its fit holds this fraction
-    room_err_m: float = 0.06  # a fitted centre's error budget in the crowded rule (observe): the room is half the
-    # box's short side less this
+    crowd_overlap_m: float = 0.02  # the crowded rule (observe): every box of the smaller body's overlaps every box
+    # of the other's by more than this (overlap depth, m)
     yaw_sigma_rad: float = 0.04  # the box-fit yaw's sigma floor (yaw_sigma)
     yaw_sigma_scale: float = 2.0
     yaw_min_points: int = 6
@@ -634,26 +634,29 @@ def observe(state, scan, static_map, params, t):
             return None
         return part
 
-    room = min(params.box.length_m, params.box.width_m) / 2.0 - params.room_err_m
     nearness = {}  # each in-gate cluster's gate distance (its key: the indices' bytes)
+
+    def plausible(fit):
+        """The centres of fit's boxes that hold its returns (min_support) and fit nearly as well as its best (within
+        fit_cap: one stray beam): where its car may be."""
+        ok = (fit.supports >= params.min_support) & (fit.costs - fit.cost <= params.fit_cap)
+        return fit.centres[ok]
 
     def crowded(small, big):
         """small is no second car beside big: small spans less, big is nearest the prediction of all the clusters
-        in the gate, and no box that holds small's returns (min_support) and fits nearly as well as its best (within
-        fit_cap: one stray beam) clears big's fitted centre by room. While that centre is within room_err_m of
-        big's car, a disc of radius room around it lies inside the car, so every such box overlaps the car: no car
-        fits there."""
+        in the gate, and every plausible box of small's overlaps every plausible box of big's by more than
+        crowd_overlap_m, at the gate's yaw. Two cars never overlap, so when both are cars each has a plausible box
+        near its own place and those two clear each other: no car fits beside big. Both are bodies, so each one's
+        best box is plausible; an empty set is never crowded (the safe side: the scan stays ambiguous)."""
         if diameter(pts[small]) >= diameter(pts[big]) or \
                 nearness[big.tobytes()] > min(nearness[g.tobytes()] for g in in_gate):
             return False
-        fs = fit_of(small)
-        ok = (fs.supports >= params.min_support) & (fs.costs - fs.cost <= params.fit_cap)
-        if not ok.any():
+        cs, cb = plausible(fit_of(small)), plausible(fit_of(big))
+        if not len(cs) or not len(cb):
             return False
-        d = (fit_of(big).centre - fs.centres[ok]) @ _box_frame(yaw).T
-        ex = np.maximum(np.abs(d[:, 0]) - params.box.length_m / 2.0, 0.0)
-        ey = np.maximum(np.abs(d[:, 1]) - params.box.width_m / 2.0, 0.0)
-        return float(np.max(np.hypot(ex, ey))) < room
+        d =(cb[None, :, :] - cs[:, None, :]) @ _box_frame(yaw).T
+        depth = np.minimum(params.box.length_m - np.abs(d[..., 0]), params.box.width_m - np.abs(d[..., 1]))
+        return float(np.min(depth)) > params.crowd_overlap_m
 
     in_gate, oversize = [], False
     for g in groups:
@@ -680,7 +683,7 @@ def observe(state, scan, static_map, params, t):
             in_gate.append(g)
             nearness[g.tobytes()] = dist
     merged, candidates = pick_candidate(in_gate, lambda idx: size_class(pts[idx], params.box, params.cluster) == "car",
-                                        is_body, crowded if room > 0.0 else None)
+                                        is_body, crowded)
     ambiguous = oversize or candidates >= 2
     base = dict(t=float(t), candidates=candidates, oversize_in_gate=oversize, ambiguous=ambiguous,
                 n_dynamic=int(len(pts)), clusters=len(groups))

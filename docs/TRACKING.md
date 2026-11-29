@@ -140,14 +140,15 @@ commanded distance + 0.05 m ahead holds no occupied cell of the static map and s
    fitted box (`Fit.support`). Two or more candidates whose union is still car sized are fragments of one car
    (a post in front of it) and merge; otherwise the one body among them is the car: a block beside the car is a
    candidate whose fit lands on the car (the car's returns share its window, its own returns are off that box).
-   A body is crowded by another, and dropped, when no car fits where it is: it spans less, the other is nearest
-   the prediction of all the clusters in the gate (smallest gate distance), and no box at the gate's yaw that
-   holds its returns (support ≥ 0.5) and fits nearly as well as its best (cost within `fit_cap`, one stray beam)
-   clears the other's fitted centre by the room, half the box's short side less `room_err_m` 0.06 (0.05 m for the
-   gripper car). While that centre is within `room_err_m` of its car, a disc of the room's radius around it lies
-   inside that car, so every such box overlaps it: two cars never overlap, so the crowded body is an object
-   beside the car (a block released straight ahead holds its own box fit there). A car hidden down to a fragment
-   keeps a box clear of the other's centre and stays a second body. Both guards are needed: without the nearest
+   A body is crowded by another, and dropped, when no car fits beside the other: it spans less, the other is
+   nearest the prediction of all the clusters in the gate (smallest gate distance), and every plausible box of
+   its own overlaps every plausible box of the other's by more than `crowd_overlap_m` 0.02 m. A plausible box is
+   one at the gate's yaw that holds the cluster's returns (support ≥ 0.5) and fits nearly as well as its best
+   (cost within `fit_cap`, one stray beam); the overlap of two boxes is min(L − |dx|, W − |dy|) in the box frame.
+   A body's best box is plausible, so neither set is empty (an empty one would never be crowded). Two cars never overlap:
+   when both clusters are cars each has a plausible box near its own place, and those two clear each other, so
+   the crowded body is an object beside the car (a block released straight ahead holds its own box fit there).
+   A car hidden down to a fragment keeps a box clear of the other's and stays a second body. Both guards are needed: without the nearest
    one, a tracked car whose hidden neighbour's cluster spans more is dropped (the update 0.17 m off); without the
    smaller one, a car whose prediction is 0.10 m off toward the block is dropped for it (0.14 m off). There the
    block's fit is the nearest, so the scan stays ambiguous: uncertain, never the block. Two bodies in the gate is
@@ -155,10 +156,12 @@ commanded distance + 0.05 m ahead holds no occupied cell of the static map and s
    that part is car sized and the rest is no body and shorter than the box's short side (a block the car
    touches), the part is the candidate; otherwise (a second car, a wall, a long unmapped object) it is
    `ambiguous`. (A11 run 1: place_object's back-off from a released 5 cm block went ambiguous both ways; run 4: a
-   block straight ahead of the backing car, 0.20-0.26 m from its centre, held its own fit. A partly hidden car's
-   fit can be 0.10-0.15 m off: a room of 0.06 m or more took the other car for crowded in the two-car sweep, so
-   the margin is 0.01 m either side: in the run 4 replay the block's boxes clear the car's centre by at most
-   0.04 m.)
+   block straight ahead of the backing car, 0.20-0.26 m from its centre, held its own fit; run 5: a rule that
+   measured the block's boxes against the car's fitted centre with a fixed room left 31-46 % of the back-off
+   scans in a wide gate ambiguous (the pair rule 0-2 %), and L1 ended uncertain. A partly hidden car's cluster can take in its
+   neighbour's returns and fit 0.10-0.15 m off; its plausible boxes nearest its true place still clear the
+   neighbour's by 0.015-0.026 m in the two-car test scene, so an overlap of -0.02 m, or the neighbour weighed
+   against that car's best box only, took the neighbour for crowded.)
 
 ## Observer placement (scripts/observer_place.py)
 

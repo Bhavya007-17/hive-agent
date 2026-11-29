@@ -66,11 +66,12 @@ mutant split_hides_second_car "$T" '!= "car" or is_body(rest) or \' '!= "car" or
 mutant split_hides_long_rest "$T" 'diameter(pts[rest]) >= min(params.box.length_m, params.box.width_m):' 'False:'
 mutant body_pick_off "$T" 'if len(bodies) == 1:' 'if False:'
 mutant body_pick_any "$T" 'if len(bodies) == 1:' 'if len(bodies) <= 1:'
-# a crowded body is dropped (A11 run 4: a block ahead of the car): off, any small body, a room past the fit error,
-# without its guards
-mutant crowded_off "$T" 'is_body, crowded if room > 0.0 else None)' 'is_body, None)'
-mutant crowded_any "$T" 'return float(np.max(np.hypot(ex, ey))) < room' 'return True'
-mutant crowded_room_wide "$T" '/ 2.0 - params.room_err_m' '/ 2.0 - 0.04'
+# a crowded body is dropped (A11 runs 4-5: a block ahead of the car): off, any small body, an overlap short of the
+# fit error, the bigger body's best box only, without its guards
+mutant crowded_off "$T" 'is_body, crowded)' 'is_body, None)'
+mutant crowded_any "$T" 'return float(np.min(depth)) > params.crowd_overlap_m' 'return True'
+mutant crowded_overlap_weak "$T" 'return float(np.min(depth)) > params.crowd_overlap_m' 'return float(np.min(depth)) > -0.02'
+mutant crowded_big_best "$T" 'cs, cb = plausible(fit_of(small)), plausible(fit_of(big))' 'cs, cb = plausible(fit_of(small)), fit_of(big).centre[None, :]'
 mutant crowded_not_nearest "$T" $' or \\\n                nearness[big.tobytes()] > min(nearness[g.tobytes()] for g in in_gate):' ':'
 mutant crowded_bigger_too "$T" 'if diameter(pts[small]) >= diameter(pts[big]) or \' 'if False or \'
 # the measurement: occluders, beams past the box, the spread

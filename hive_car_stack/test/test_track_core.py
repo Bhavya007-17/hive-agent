@@ -257,10 +257,10 @@ def test_bad_block_ahead_of_the_backing_car_is_never_a_second_body(smap):
     """A released block straight ahead of the backing car, seen apart from it: its own cluster (4 returns, 6 cm)
     is car sized and its box fit, about 0.14 m off the car and inside the gate, holds those returns (support 0.75
     to 1), so the support rule alone took it for a second body. It is crowded by the car: it spans less, the
-    car's fit is the body nearest the prediction, and no box that holds the block's returns and fits nearly as
-    well as its best clears the car's fitted centre by the room (half the box's short side less room_err_m), so
-    no second car fits there. The car stays the one update all through the back-off. Before that rule 16 of these
-    220 scans were ambiguous, and run 4's L3 ended uncertain on the unconfirmed track."""
+    car's fit is nearest the prediction, and every box that holds the block's returns and fits nearly as well as
+    its best overlaps every such box of the car's by more than crowd_overlap_m, so no second car fits there. The
+    car stays the one update all through the back-off. Before that rule 16 of these 220 scans were ambiguous, and
+    run 4's L3 ended uncertain on the unconfirmed track."""
     p = fx.params()
     small_bodies = 0
     for k in range(11):
@@ -285,18 +285,54 @@ def test_bad_block_ahead_of_the_backing_car_is_never_a_second_body(smap):
     assert small_bodies >= 10, small_bodies
 
 
-# Two cars 90 degrees apart (the A11 room sweep, DECISIONS.md): from lidar_01 the tracked car, west of the
+# A11 gate run 5, L1 (runs/selfcheck/a11/20261129T190441): lidar_01 parked at (2.4684, 1.5552), the gripper car
+# backing from red_block_1, released 0.17 m straight ahead of it at (3.3224, 2.0978), to (3.2629, 1.8101)
+A11_L1_LIDAR = (2.4684, 1.5552)
+A11_L1_BLOCK = (3.3224, 2.0978, 0.1019)
+A11_L1_FROM, A11_L1_TO = (3.3053, 1.9287, 1.47), (3.2629, 1.8101, 1.460)
+
+
+@pytest.mark.parametrize("sigma, ahead", [(0.05, 0.0), (0.08, 0.0), (0.05, 0.03)])
+def test_bad_block_ahead_in_a_wide_gate_is_crowded(smap, sigma, ahead):
+    """Run 5's L1 back-off in the gate the live track had (sigma 0.05 to 0.08, the prediction up to 0.03 m ahead
+    of the car): the block's boxes that hold its returns overlap the car, but the farthest of them clears the car's
+    fitted centre by 0.051 to 0.064 m, past the room (0.05 m) of the room rule, which left 34 to 51 of 110 such
+    scans ambiguous, and run 5's L1 ended uncertain. Every plausible box of the block's overlaps every plausible
+    box of the car's by more than crowd_overlap_m (no car fits beside it), so it is crowded: the car stays the
+    update."""
+    p = fx.params()
+    ambiguous = []
+    for k in range(11):
+        car = tuple(a + k / 10 * (b - a) for a, b in zip(A11_L1_FROM, A11_L1_TO))
+        predicted = (car[0] + ahead * math.cos(car[2]), car[1] + ahead * math.sin(car[2]), car[2])
+        for seed in range(3):
+            scan = _raycast_bodies(A11_L1_LIDAR, [(fx.GRIPPER, car), (BLOCK_5CM, A11_L1_BLOCK)],
+                                   np.random.default_rng(seed))
+            state = dataclasses.replace(tc.initial_state(predicted, 0.0, sigma_xy=sigma), confirmed=True)
+            new, ob = tc.observe(state, scan, smap, p, 0.0)
+            if ob.ambiguous:
+                ambiguous.append((k, seed, ob.candidates))
+                continue
+            assert ob.candidates == 1 and math.hypot(ob.z[0] - car[0], ob.z[1] - car[1]) < 0.03, (k, seed, ob)
+    assert len(ambiguous) <= 1, ambiguous
+
+
+# Two cars 90 degrees apart (the A11 crowded sweeps, DECISIONS.md): from lidar_01 the tracked car, west of the
 # other, is mostly hidden behind it
 TWO_CARS_LIDAR = (2.0 + 0.8 * math.cos(math.radians(30.0)), 1.9)
 TWO_CARS_OTHER = (2.0, 1.5, 0.0)
 
 
-@pytest.mark.parametrize("gap, sigma, room_err", [(0.02, 0.08, 0.04), (0.05, 0.10, 0.05)])
-def test_bad_crowded_body_leaves_room_for_the_fit_error(smap, gap, sigma, room_err):
-    """The crowded rule falsified at its room: the tracked car turned 90 degrees, gap m west of a second car that
-    hides most of it, both in a wide gate. The tracked car's visible part fits 0.10 to 0.15 m off its centre, so a
-    room bigger than the default (room_err_m 0.04 or 0.05, not 0.06) takes the second car, which spans less, for
-    crowded, and the update lands that far off the car. With the default both stay bodies: ambiguous."""
+@pytest.mark.parametrize("gap, sigma, weak_overlap", [(0.02, 0.08, -0.02), (0.05, 0.10, -0.04)])
+def test_bad_crowded_body_leaves_room_for_the_fit_error(smap, gap, sigma, weak_overlap):
+    """The crowded rule falsified at its overlap: the tracked car turned 90 degrees, gap m west of a second car
+    that hides most of it, both in a wide gate. The tracked car's cluster takes in some of the second car's
+    returns (so it spans more) and its best box lands 0.10 to 0.15 m off its centre, overlapping the second
+    car's plausible boxes by 0.04 to 0.06 m; its plausible boxes that come nearest its true place clear them by
+    0.015 to 0.026 m. A rule that calls a body crowded when the boxes merely come near (crowd_overlap_m -0.02 or
+    -0.04) takes the second car, which spans less, for crowded, and the update lands that far off the car. So
+    does one that weighs only the tracked car's best box (runs/scratch/a11/s136-s137). With the default both stay
+    bodies: ambiguous."""
     p = fx.params()
     tracked = (TWO_CARS_OTHER[0] - (0.242 + gap), TWO_CARS_OTHER[1], math.pi / 2)
     scan = _raycast_bodies(TWO_CARS_LIDAR, [(fx.GRIPPER, TWO_CARS_OTHER), (fx.GRIPPER, tracked)],
@@ -305,7 +341,7 @@ def test_bad_crowded_body_leaves_room_for_the_fit_error(smap, gap, sigma, room_e
     new, ob = tc.observe(state, scan, smap, p, 0.0)
     assert ob.ambiguous and ob.candidates == 2 and ob.z is None, ob
     assert not new.confirmed
-    _, weak = tc.observe(state, scan, smap, dataclasses.replace(p, room_err_m=room_err), 0.0)
+    _, weak = tc.observe(state, scan, smap, dataclasses.replace(p, crowd_overlap_m=weak_overlap), 0.0)
     assert not weak.ambiguous and math.hypot(weak.z[0] - tracked[0], weak.z[1] - tracked[1]) > 0.08, weak
 
 
@@ -338,9 +374,9 @@ def test_bad_small_body_with_room_beside_the_other_is_still_ambiguous(smap):
 def test_bad_crowded_needs_the_body_nearest_the_prediction(smap):
     """A body is crowded only by the body nearest the prediction. Tracking the uncovered car of the two-car scene
     (the other turned 90 degrees, 0.02 m west of it): the hidden car's cluster, which takes in the west end of the
-    tracked car's north face, spans more than the tracked car's own, and its fit, pulled toward the tracked car,
-    leaves the tracked car's boxes no room, so a rule without that guard drops the tracked car and the update
-    lands 0.17 m off it. With it both stay bodies: ambiguous."""
+    tracked car's north face, spans more than the tracked car's own, and its plausible boxes, pulled toward the
+    tracked car, overlap every plausible box of the tracked car's, so a rule without that guard drops the tracked
+    car and the update lands 0.17 m off it. With it both stay bodies: ambiguous."""
     p = fx.params()
     other = (TWO_CARS_OTHER[0] - (0.242 + 0.02), TWO_CARS_OTHER[1], math.pi / 2)
     scan = _raycast_bodies(TWO_CARS_LIDAR, [(fx.GRIPPER, TWO_CARS_OTHER), (fx.GRIPPER, other)],
@@ -358,8 +394,9 @@ def test_bad_crowded_needs_the_body_nearest_the_prediction(smap):
 
 def test_bad_crowded_needs_the_smaller_body(smap):
     """A body is crowded only by a body that spans more. The L3 back-off with the prediction 0.10 m off toward
-    the block: the block's fit is now the body nearest the prediction, and no box of the car clears it by the
-    room, so a rule without that guard drops the car and the update lands on the block's fit, 0.14 m off the car.
+    the block: the block's fit is now the body nearest the prediction, and every plausible box of the car's
+    overlaps every one of the block's, so a rule without that guard drops the car and the update lands on the
+    block's fit, 0.14 m off the car.
     With it the car is never crowded by the block, and the block is not crowded by a car that is not the
     nearest: ambiguous (uncertain, never the block)."""
     p = fx.params()
