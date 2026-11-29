@@ -73,7 +73,35 @@ hive_stop() {
   rm -f "$OUT/hive.pid"
   sleep 2
 }
+WATCH_PID=
+watch_stop() {  # ends the track watch of c, e and d; prints each change of the tracker's ok and reason (no verdict)
+  [ -n "$WATCH_PID" ] || return 0
+  touch "$OUT/track_watch.stop"
+  wait "$WATCH_PID" 2>/dev/null
+  WATCH_PID=
+  tail -1 "$OUT/track_watch.txt"
+  "$PY" - "$OUT/track_watch.jsonl" <<'PY'
+import json, sys
+try:
+    events = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+except OSError as exc:
+    sys.exit(f"track watch: {exc}")
+track = [e for e in events if e.get("src") == "track"]
+t0 = events[0]["ts"] if events else 0.0
+last, changes = None, []
+for e in track:
+    key = (e.get("ok"), e.get("reason"))
+    if key != last:
+        changes.append(e)
+        last = key
+print(f"track watch: {len(track)} track_state messages, {len(changes)} changes of (ok, reason)")
+for e in changes[:60]:
+    print(f"  +{e['ts'] - t0:7.1f} s ok={e.get('ok')} reason={e.get('reason')} candidates={e.get('candidates')} "
+          f"sigma={e.get('sigma_xy_m')} ambiguous={e.get('ambiguous')} lost={e.get('lost')}")
+PY
+}
 cleanup() {
+  watch_stop >/dev/null 2>&1
   hive_stop
   bash "$HERE/track_down.sh" >/dev/null 2>&1
   bash "$HERE/nav_down.sh" >/dev/null 2>&1
@@ -360,6 +388,12 @@ expect_fail "the truth with the marks still placed" judge marks-gone "$OUT/a_tru
 judge marks-gone "$OUT/a_truth_clean.json" || ok=0
 [ "$ok" -eq 1 ] && pass a || fail a "the floor homography or the marks"
 
+# the tracker's track_state through c, e and d (evidence only: a failed item then names why the track was not ok)
+echo "\$ a10_probe.py watch --car $TRACKED --out track_watch.jsonl (background, until d ends)"
+ontrk "$PY" "$HERE/a10_probe.py" watch --seconds 1800 --hz 2 --car "$TRACKED" --until "$OUT/track_watch.stop" \
+  --out "$OUT/track_watch.jsonl" >"$OUT/track_watch.txt" 2>&1 &
+WATCH_PID=$!
+
 # ===== c. 5 picks + 3 places vs truth
 say "===== c. 5 picks + 3 places by $TRACKED through its instance; every outcome against emulator truth"
 ok=1
@@ -517,6 +551,8 @@ else
 fi
 [ "$ok" -eq 1 ] && pass d || fail d "the blackout pick"
 
+say "the tracker's track_state through c, e and d"
+watch_stop
 echo "truth at the end: $(world "$OUT/end_truth.json")"
 say "stopping the localizer, both nav stacks and the fleet"
 run bash "$HERE/track_down.sh" | tail -1
