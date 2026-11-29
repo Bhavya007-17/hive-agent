@@ -59,10 +59,17 @@ mutant oversize_never "$T" 'return "oversize"' 'return "car"'
 mutant ambiguity_off "$T" 'ambiguous = oversize or candidates >= 2' 'ambiguous = False'
 mutant gate_off "$T" 'inside = mahalanobis2(state, z, Rz) <= params.gate_chi2' 'inside = True'
 mutant reacquire_uncapped "$T" 'gate_r = min(gate_r, params.reacquire_m)' 'gate_r = gate_r'
+# a body needs its own box fit (A11 run 1: a released block beside the car): off, the split never, the split blind
+mutant support_rule_off "$T" 'return len(idx) >= params.cluster.min_points and fit_of(idx).support >= params.min_support' 'return len(idx) >= params.cluster.min_points'
+mutant oversize_split_off "$T" 'g = car_part(g)' 'g = None'
+mutant split_hides_second_car "$T" '!= "car" or is_body(rest) or \' '!= "car" or \'
+mutant split_hides_long_rest "$T" 'diameter(pts[rest]) >= min(params.box.length_m, params.box.width_m):' 'False:'
+mutant body_pick_off "$T" 'if len(bodies) == 1:' 'if False:'
+mutant body_pick_any "$T" 'if len(bodies) == 1:' 'if len(bodies) <= 1:'
 # the measurement: occluders, beams past the box, the spread
 mutant fit_occluder_costs "$T" 'occluded = (r < t - params.occlusion_tol_m) & ~is_own' 'occluded = np.zeros(r.shape, dtype=bool) & ~is_own'
 mutant fit_ignores_beyond "$T" 'use = np.isfinite(t) & np.isfinite(r) & ~occluded' 'use = np.isfinite(t) & np.isfinite(r) & ~occluded & (r <= t)'
-mutant fit_spread_dropped "$T" 'return Fit(mean, 0.5 * (cov + cov.T), best)' 'return Fit(mean, np.eye(2) * params.fit_step_m ** 2, best)'
+mutant fit_spread_dropped "$T" 'return Fit(mean, 0.5 * (cov + cov.T), best,' 'return Fit(mean, np.eye(2) * params.fit_step_m ** 2, best,'
 # the EKF and coasting
 mutant predict_ignores_command "$T" 'tv, tw = gv * vc, gw * wc' 'tv, tw = 0.0 * gv, 0.0 * gw'
 mutant coast_forever "$T" $'lost = state.lost or (t - state.last_update) > params.coast_s\n        new = replace(state' $'lost = state.lost\n        new = replace(state'

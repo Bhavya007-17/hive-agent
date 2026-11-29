@@ -182,6 +182,146 @@ def _synthetic_scan(origin, pts, beams=360):
     return tc.scan_points(ranges, -math.pi, inc, 0.05, 12.0, (origin[0], origin[1], 0.0))
 
 
+def _raycast_bodies(origin, bodies, rng, beams=360):
+    """A scan from origin of boxes [(box, (x, y, yaw))] inside the arena's boundary walls, range noise NOISE_SIGMA
+    from rng."""
+    inc = 2 * math.pi / beams
+    theta = -math.pi + np.arange(beams) * inc
+    dirs = np.stack([np.cos(theta), np.sin(theta)], axis=1)
+    x0, y0, x1, y1 = fx.boundary()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        walls = [(lim - origin[k]) / dirs[:, k] for k, lim in ((0, x0), (0, x1), (1, y0), (1, y1))]
+    ranges = np.min([np.where(w > 0, w, np.inf) for w in walls], axis=0)
+    for box, pose in bodies:
+        ranges = np.minimum(ranges, tc.ray_boxes(origin, dirs, box, [pose[:2]], pose[2])[0])
+    ranges = ranges + rng.normal(0.0, fx.NOISE_SIGMA, beams)
+    return tc.scan_points(ranges, -math.pi, inc, 0.05, 12.0, (origin[0], origin[1], 0.0))
+
+
+# A11 self-check c, place_object's back-off (runs/selfcheck/a11, run 1): lidar_01 at (2.375, 1.5625), the gripper
+# car backing away from a 5 cm block it released; the block's own cluster fitted to the car behind it
+A11_LIDAR = (2.375, 1.5625)
+A11_YAW = 2.7878
+A11_BLOCK = (3.2055, 1.9374, 0.0)
+BLOCK_5CM = tc.Box(0.05, 0.05)
+
+
+def _backing_car(back_m, jaw_m=0.17):
+    c, s = math.cos(A11_YAW), math.sin(A11_YAW)
+    return A11_BLOCK[0] - (jaw_m + back_m) * c, A11_BLOCK[1] - (jaw_m + back_m) * s, A11_YAW
+
+
+def test_bad_block_beside_the_car_is_never_a_second_candidate(smap):
+    """A released block beside the car: first linked into the car's cluster (oversize: split into the returns on
+    the fitted box and the block, which is no body), then its own car-sized cluster (2 points or more, small) whose
+    fit_centre lands on the car itself: the car's returns explain the window and the block's own returns are off
+    the fitted box. It is no candidate, so the car stays the one update all through the back-off. Before the
+    support rule this was `ambiguous` at 0.05 m (oversize) and from 0.10 m on (two candidates, their union not car
+    sized), and the place's pose check failed."""
+    p = fx.params()
+    rng = np.random.default_rng(7)
+    duplicates = linked = 0
+    for back in (0.0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30):
+        car = _backing_car(back)
+        scan = _raycast_bodies(A11_LIDAR, [(fx.GRIPPER, car), (BLOCK_5CM, A11_BLOCK)], rng)
+        state = dataclasses.replace(tc.initial_state(car, 0.0, sigma_xy=0.03), confirmed=True)
+        new, ob = tc.observe(state, scan, smap, p, 0.0)
+        assert not ob.ambiguous and ob.candidates == 1, (back, ob)
+        assert math.hypot(ob.z[0] - car[0], ob.z[1] - car[1]) < 0.03, (back, ob.z)
+        assert new.confirmed
+        dyn = scan.subset(smap.dynamic(scan.xy))
+        for g in tc.clusters(dyn.xy, dyn.ranges, scan.angle_increment, p.cluster):
+            on_block = BLOCK_5CM.contains(dyn.xy[g], A11_BLOCK[0], A11_BLOCK[1], 0.0, margin=0.03)
+            if on_block.any() and not on_block.all() and tc.size_class(dyn.xy[g], fx.GRIPPER, p.cluster) == \
+                    "oversize":
+                linked += 1  # the block still linked to the car's cluster: oversize, split by its fit
+            if not on_block.all():
+                continue
+            fit = tc.fit_centre(scan, dyn.beam[g], fx.GRIPPER, A11_YAW, p)
+            rz = fit.cov + np.eye(2) * tc.meas_sigma(p, 1.0) ** 2
+            if tc.size_class(dyn.xy[g], fx.GRIPPER, p.cluster) == "car" and tc.mahalanobis2(state, fit.centre, rz) \
+                    <= p.gate_chi2:
+                duplicates += 1  # the block alone: sized as a car and its fit in the gate
+                assert fit.support < p.min_support, (back, fit.support)
+    assert duplicates >= 3 and linked >= 1, (duplicates, linked)  # both cases exercised, not missed
+
+
+def test_bad_decoy_beside_the_car_is_still_ambiguous_with_support(smap):
+    """The support rule keeps a real second car: camera_01 0.30 m beside the backing car, both their fits on
+    their own returns, both in a wide gate: ambiguous, no update."""
+    p = fx.params()
+    rng = np.random.default_rng(11)
+    car = _backing_car(0.25)
+    c, s = math.cos(A11_YAW), math.sin(A11_YAW)
+    decoy = (car[0] - 0.30 * s, car[1] + 0.30 * c, A11_YAW)
+    scan = _raycast_bodies(A11_LIDAR, [(fx.GRIPPER, car), (fx.CAMERA_CAR, decoy)], rng)
+    state = dataclasses.replace(tc.initial_state(car, 0.0, sigma_xy=0.20), confirmed=True)
+    new, ob = tc.observe(state, scan, smap, p, 0.0)
+    assert ob.ambiguous and ob.z is None, ob
+    assert not new.confirmed
+
+
+def _beside(car, lateral_m):
+    c, s = math.cos(car[2]), math.sin(car[2])
+    return car[0] - lateral_m * s, car[1] + lateral_m * c, car[2]
+
+
+def test_bad_second_car_touching_the_car_is_ambiguous_with_a_short_rest(smap):
+    """camera_01 touching the backing car's side: one oversize cluster whose fit lands on camera_01 (0.23 m off).
+    The rest, the car's own visible returns, is shorter than the box's short side but holds its own box fit (a
+    body): ambiguous, never the part, which a wide gate would take."""
+    p = fx.params()
+    car = _backing_car(0.25)
+    split = 0
+    for seed in (3, 4, 5):
+        rng = np.random.default_rng(seed)
+        scan = _raycast_bodies(A11_LIDAR, [(fx.GRIPPER, car), (fx.CAMERA_CAR, _beside(car, 0.24))], rng)
+        state = dataclasses.replace(tc.initial_state(car, 0.0, sigma_xy=0.20), confirmed=True)
+        new, ob = tc.observe(state, scan, smap, p, 0.0)
+        assert ob.ambiguous and ob.z is None, (seed, ob)
+        assert not new.confirmed
+        split += ob.oversize_in_gate
+    assert split >= 1  # the oversize split exercised, not missed
+
+
+def test_bad_long_unmapped_plank_touching_the_car_is_ambiguous(smap):
+    """An unmapped 0.8 m plank along the backing car's side, linked into one oversize cluster with it, whose fit is
+    pulled along the plank. The rest off the fitted box is no body (a line does not hold the car's box) but longer
+    than the box's short side: ambiguous, never the part. (A scan whose plank breaks into car-sized pieces is A10's
+    case, not this rule's: at seed 5 one piece fits 0.11 m off and is taken, before and after the rule.)"""
+    p = fx.params()
+    car = _backing_car(0.25)
+    linked = 0
+    for seed in range(3, 9):
+        rng = np.random.default_rng(seed)
+        scan = _raycast_bodies(A11_LIDAR, [(fx.GRIPPER, car), (tc.Box(0.8, 0.04), _beside(car, 0.13))], rng)
+        dyn = scan.subset(smap.dynamic(scan.xy))
+        if not any(tc.size_class(dyn.xy[g], fx.GRIPPER, p.cluster) == "oversize"
+                   for g in tc.clusters(dyn.xy, dyn.ranges, scan.angle_increment, p.cluster)):
+            continue
+        linked += 1
+        state = dataclasses.replace(tc.initial_state(car, 0.0, sigma_xy=0.03), confirmed=True)
+        new, ob = tc.observe(state, scan, smap, p, 0.0)
+        assert ob.ambiguous and ob.z is None, (seed, ob)
+        assert not new.confirmed
+    assert linked >= 3, linked
+
+
+def test_bad_pick_candidate_needs_exactly_one_body():
+    """Unmergeable candidates: the one body is the update; no body or two bodies is none (ambiguous)."""
+    a, b, c = np.array([0, 1]), np.array([5, 6]), np.array([9, 10])
+    never = lambda idx: False  # noqa: E731
+    assert tc.pick_candidate([a, b], never, never) == (None, 2)
+    assert tc.pick_candidate([a, b, c], never, lambda idx: idx is not c) == (None, 3)
+    assert tc.pick_candidate([], never, never) == (None, 0)
+    merged, n = tc.pick_candidate([a, b], never, lambda idx: idx is b)
+    assert merged is b and n == 1
+    merged, n = tc.pick_candidate([a], never, never)
+    assert merged is a and n == 1
+    merged, n = tc.pick_candidate([b, a], lambda idx: True, never)
+    assert list(merged) == [0, 1, 5, 6] and n == 1
+
+
 def test_decoy_ahead_outside_the_gate_is_not_ambiguous(doc, smap):
     """A decoy 0.7 m ahead is outside the gate of a fresh track: the gripper's cluster is the update."""
     seg = fx.segment(doc, "decoy_ahead")

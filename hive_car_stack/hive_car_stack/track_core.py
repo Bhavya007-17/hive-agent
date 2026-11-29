@@ -10,8 +10,10 @@ The observer stands still on its own map; its scans go into the map frame with i
     size_class(points, box, params)         "car" | "small" | "oversize" against the tracked footprint
     initial_state(pose, t)                  a new, unconfirmed track at the operator's pose
     predict(state, t, cmd, params)          the EKF (x, y, yaw, v, w, gv, gw) predicted with the commanded twist
-    observe(state, scan, static_map, ...)   subtract, cluster, size-gate, associate (Mahalanobis gate, one track
-                                            only), update with fit_centre's box centre and a box-fit yaw
+    observe(state, scan, static_map, ...)   subtract, cluster, size-gate (an oversize cluster split from a small
+                                            rest that is no body), associate (Mahalanobis gate, one track only; of
+                                            unmergeable candidates the one body, whose own box fit holds its
+                                            returns), update with fit_centre's box centre and a box-fit yaw
     coast(state, t, params)                 no scan: lost once the last update is older than the coast limit
     ConfirmMonitor                          command episodes vs the measured displacement (a decoy never confirms)
     ok_rule(...)                            the localization-ok rule and its reason
@@ -312,6 +314,8 @@ class Fit:
     centre: np.ndarray  # (2,) the likelihood-weighted mean centre
     cov: np.ndarray  # (2, 2) its spread: large along a direction the scan does not fix
     cost: float  # the best candidate's cost (sum of capped squared residuals in sigmas)
+    support: float = 0.0  # the fraction of the cluster's own returns on the best candidate's faces
+    on_box: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))  # those returns' beams
 
 
 def fit_centre(scan, beams, box, yaw, params):
@@ -326,7 +330,9 @@ def fit_centre(scan, beams, box, yaw, params):
     subtracted (it lies on the box: a small residual). A return of the cluster that the box would not see costs
     its distance to the box's outline. The weights exp(-cost / 2) give the centre (mean) and its spread (cov):
     along a face whose ends are hidden the spread is wide and the EKF keeps its prediction there. The prediction
-    gives only the yaw: the centre is the data's."""
+    gives only the yaw: the centre is the data's. support: the fraction of the cluster's own returns within
+    support_sigmas x fit_sigma_m of the best candidate's faces (on_box, their beams). A cluster that is no car
+    (a block beside one) fits to the car whose returns share its window: its own returns are off that box."""
     own = np.unique(np.asarray(beams, dtype=int))
     o = np.asarray(scan.origin, dtype=float)
     dirs = np.stack([np.cos(scan.beam_theta), np.sin(scan.beam_theta)], axis=1)
@@ -358,13 +364,17 @@ def fit_centre(scan, beams, box, yaw, params):
         d2 = (_outline_distance(o + dirs[window[own_cols]] * scan.beam_range[window[own_cols]][:, None], box, centres,
                                 yaw) / params.fit_sigma_m) ** 2
         cost = cost + np.where(miss, np.minimum(d2, params.fit_cap), 0.0).sum(axis=1)
-    best = float(cost.min())
+    k = int(np.argmin(cost))
+    best = float(cost[k])
     w = np.exp(-0.5 * (cost - best))
     w = w / w.sum()
     mean = w @ centres
     dev = centres - mean
     cov = (dev * w[:, None]).T @ dev + np.eye(2) * params.fit_step_m ** 2 / 12.0
-    return Fit(mean, 0.5 * (cov + cov.T), best)
+    t_own, r_own = t[k, own_cols], scan.beam_range[window[own_cols]]
+    with np.errstate(invalid="ignore"):
+        on = np.isfinite(t_own) & (np.abs(r_own - t_own) <= params.support_sigmas * params.fit_sigma_m)
+    return Fit(mean, 0.5 * (cov + cov.T), best, float(on.mean()) if len(on) else 0.0, window[own_cols][on])
 
 
 def box_fit_yaw(points, step_rad=math.radians(1.0)):
@@ -410,6 +420,8 @@ class TrackParams:
     fit_half_m: float = 0.20  # fit_centre's candidate grid: half width
     fit_step_m: float = 0.01
     fit_cap: float = 25.0  # a beam's cost cap, in sigmas squared (one stray return is 5 sigmas at most)
+    support_sigmas: float = 3.0  # a return within this x fit_sigma_m of the fitted box is on it (Fit.support)
+    min_support: float = 0.5  # a cluster is a body (a candidate, a second car) when its fit holds this fraction
     yaw_sigma_rad: float = 0.04  # the box-fit yaw's sigma floor (yaw_sigma)
     yaw_sigma_scale: float = 2.0
     yaw_min_points: int = 6
@@ -553,6 +565,23 @@ def _gate_radius_box(state, R, chi2):
     return math.sqrt(chi2 * float(np.max(np.linalg.eigvalsh(S))))
 
 
+def pick_candidate(in_gate, car_sized, is_body):
+    """(the update's indices or None, the candidate count) of the clusters in the gate (index arrays). One: it. Two
+    or more: their union when car_sized(union) (fragments of one car, a post in front of it); else the one among
+    them that is_body (a block beside the car is a candidate whose fit lands on the car); no body or two bodies:
+    None with the count, ambiguous."""
+    if len(in_gate) == 1:
+        return in_gate[0], 1
+    if len(in_gate) >= 2:
+        union = np.sort(np.concatenate(in_gate))
+        if car_sized(union):
+            return union, 1
+        bodies = [g for g in in_gate if is_body(g)]
+        if len(bodies) == 1:
+            return bodies[0], 1
+    return None, len(in_gate)
+
+
 def observe(state, scan, static_map, params, t):
     """(new state, Observation) of one scan at time t; state must already be predicted to t."""
     dyn = scan.subset(static_map.dynamic(scan.xy))
@@ -567,10 +596,34 @@ def observe(state, scan, static_map, params, t):
     if state.lost:
         gate_r = min(gate_r, params.reacquire_m)
 
+    fits = {}
+
+    def fit_of(idx):
+        key = np.asarray(idx).tobytes()
+        if key not in fits:
+            fits[key] = fit_centre(scan, dyn.beam[idx], params.box, yaw, params)
+        return fits[key]
+
     def centre_of(idx):
         """(z, R): the fitted centre and its covariance plus the floor R."""
-        fit = fit_centre(scan, dyn.beam[idx], params.box, yaw, params)
+        fit = fit_of(idx)
         return fit.centre, fit.cov + R
+
+    def is_body(idx):
+        """A cluster is a body (a car) only when its own box fit holds its returns: a block beside the car fits to
+        the car's returns in its window, its own off that box."""
+        return len(idx) >= params.cluster.min_points and fit_of(idx).support >= params.min_support
+
+    def car_part(idx):
+        """An oversize cluster's returns on its fitted box when they are car sized and the rest is no body and
+        smaller than the box's short side (a block the car touches); None otherwise (a second car, a wall, a long
+        unmapped object: ambiguous)."""
+        on = np.isin(dyn.beam[idx], fit_of(idx).on_box)
+        part, rest = idx[on], idx[~on]
+        if size_class(pts[part], params.box, params.cluster) != "car" or is_body(rest) or \
+                diameter(pts[rest]) >= min(params.box.length_m, params.box.width_m):
+            return None
+        return part
 
     in_gate, oversize = [], False
     for g in groups:
@@ -578,10 +631,13 @@ def observe(state, scan, static_map, params, t):
         near = float(np.min(np.linalg.norm(cp - centre, axis=1)))
         cls = size_class(cp, params.box, params.cluster)
         if cls == "oversize":
-            if near <= gate_r + params.box.diagonal / 2.0:
+            if near > gate_r + params.box.diagonal / 2.0:
+                continue
+            g = car_part(g)
+            if g is None:
                 oversize = True
-            continue
-        if cls != "car":
+                continue
+        elif cls != "car":
             continue
         z, Rz = centre_of(g)
         if state.lost:
@@ -590,15 +646,8 @@ def observe(state, scan, static_map, params, t):
             inside = mahalanobis2(state, z, Rz) <= params.gate_chi2
         if inside:
             in_gate.append(g)
-    # fragments of one car (a post in front of it): merge when their union is still car sized
-    candidates = len(in_gate)
-    merged = None
-    if candidates >= 2:
-        union = np.sort(np.concatenate(in_gate))
-        if size_class(pts[union], params.box, params.cluster) == "car":
-            merged, candidates = union, 1
-    elif candidates == 1:
-        merged = in_gate[0]
+    merged, candidates = pick_candidate(in_gate, lambda idx: size_class(pts[idx], params.box, params.cluster) == "car",
+                                        is_body)
     ambiguous = oversize or candidates >= 2
     base = dict(t=float(t), candidates=candidates, oversize_in_gate=oversize, ambiguous=ambiguous,
                 n_dynamic=int(len(pts)), clusters=len(groups))

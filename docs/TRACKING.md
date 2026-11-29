@@ -135,9 +135,16 @@ commanded distance + 0.05 m ahead holds no occupied cell of the static map and s
    (filter constant 0.2 s); gv, gw are the achieved / commanded speed gains, estimated online (prior 1 ± 0.4,
    bounded 0.2..2.0, random walk 0.01 /s), because the command is a direction, not a known speed (deadband, motor
    model). Process noise grows with the commanded speed.
-6. Association: Mahalanobis gate (χ², 2 dof, 99.7 %). Size-gated clusters in the gate whose union is still car
-   sized are fragments of one car (a post in front of it) and merge. Two or more car-sized candidates in the gate,
-   or an oversize cluster touching it, is `ambiguous`: no update.
+6. Association: Mahalanobis gate (χ², 2 dof, 99.7 %). Each car-sized cluster in the gate is a candidate.
+   A cluster is a body only when its own box fit holds at least half its returns within 3 × 0.02 m of the
+   fitted box (`Fit.support`). Two or more candidates whose union is still car sized are fragments of one car
+   (a post in front of it) and merge; otherwise the one body among them is the car: a block beside the car is a
+   candidate whose fit lands on the car (the car's returns share its window, its own returns are off that box).
+   Two bodies in the gate is `ambiguous`: no update. An oversize cluster touching the gate splits into its
+   returns on its fitted box and the rest: when that part is car sized and the rest is no body and shorter than
+   the box's short side (a block the car touches), the part is the candidate; otherwise (a second car, a wall,
+   a long unmapped object) it is `ambiguous`. (A11 run 1: place_object's back-off from a released 5 cm block
+   went ambiguous both ways.)
 
 ## Observer placement (scripts/observer_place.py)
 
