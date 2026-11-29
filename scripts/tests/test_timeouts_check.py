@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 import timeouts_check as tc
-from hive_agent.skills import base, registry
+from hive_agent.skills import base, pickplace, registry
 
 REPO = Path(__file__).resolve().parents[2]
 PINNED = {"navigate_to": 240.0, "inspect_area": 60.0, "capture_image": 60.0, "scan_route": 60.0,
@@ -59,6 +59,24 @@ def test_map_area_fails_the_pinned_480_s_at_a_300_s_budget(tmp_path):
     assert (row.verdict, row.bound_s, row.timeout_s) == ("FAIL", pytest.approx(606.0), 480.0)
 
 
+@pytest.mark.parametrize("skill", ["pick_object", "place_object"])
+def test_a_catalog_copy_with_a_pick_or_place_timeout_below_its_bound_fails(tmp_path, skill):
+    root = tree(tmp_path)
+    env = tc.env_of(root, "laptop", "gripper_01")
+    bound = pickplace.elapsed_bound(env, env.view(), skill)
+    row = by_key(tc.check(root, ["laptop"], {**PINNED, skill: bound - 1}))[("laptop", "gripper_01", skill)]
+    assert (row.verdict, row.bound_s) == ("FAIL", pytest.approx(bound))
+    row = by_key(tc.check(root, ["laptop"], {**PINNED, skill: bound}))[("laptop", "gripper_01", skill)]
+    assert row.verdict == "PASS" and "every plan of one attempt" in row.note
+
+
+def test_pick_and_place_fit_the_pinned_catalog(tmp_path):
+    rows = by_key(tc.check(tree(tmp_path), ["laptop"], PINNED))
+    for skill in ("pick_object", "place_object"):
+        row = rows[("laptop", "gripper_01", skill)]
+        assert row.verdict == "PASS" and row.bound_s <= PINNED[skill], row
+
+
 def test_every_served_skill_passes_the_pinned_catalog_at_a_150_s_budget(tmp_path, capsys):
     root = tree(tmp_path)
     rows = tc.check(root, ["laptop"], PINNED)
@@ -74,8 +92,8 @@ def test_the_rows_are_the_bodies_served_skills_only(tmp_path):
     rows = tc.check(tree(tmp_path), ["laptop"], PINNED)
     served = {(r.robot, r.skill) for r in rows}
     assert ("lidar_01", "map_area") in served and ("camera_01", "capture_image") in served
-    # pick/place are not served by this core; navigate_to is, on the tracked localization (A10)
-    assert {s for r, s in served if r == "gripper_01"} == {"navigate_to"}
+    # navigate_to on the tracked localization (A10), pick/place on the verification source (A11)
+    assert {s for r, s in served if r == "gripper_01"} == {"navigate_to", "pick_object", "place_object"}
     assert all(s in registry.SKILLS for _, s in served)
 
 
@@ -103,7 +121,8 @@ def test_navigate_to_is_bounded_on_a_stand_in_place_that_is_never_written(tmp_pa
 def test_probe_params_are_the_skills_own_params():
     for name, params in tc.PROBE_PARAMS.items():
         assert registry.SKILLS[name].params_problem(params) is None, name
-    assert set(tc.PROBE_PARAMS) | {"map_area"} == set(registry.SKILLS)
+    assert set(tc.PROBE_PARAMS) | set(tc.OWN_BOUND) == set(registry.SKILLS)
+    assert not set(tc.PROBE_PARAMS) & set(tc.OWN_BOUND) and set(tc.OWN_BOUND) == set(registry.RUNNERS)
 
 
 def test_a_served_skill_missing_from_the_catalog_fails(tmp_path):

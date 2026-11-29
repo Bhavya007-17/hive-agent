@@ -4,6 +4,7 @@ Per robot: the capabilities block of an instance (core/report.py over each skill
 field, the stale-sensor robot among them; the status reply around it (no battery_pct, location_id null when
 unknown). The fleet: the fleet block and an unreachable robot (hive_side/fleet_supervisor.py). Real laptop bodies,
 a temp arena (the real perception section + teach entries made here)."""
+import shutil
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ from hive_agent.core.instance import Instance
 from hive_agent.hive_side.fleet_supervisor import Aggregator, unreachable_status
 from hive_agent.skills import base, registry
 from hive_agent.teach import store
-from teach_builders import area_entry, place_entry, route_entry
+from teach_builders import area_entry, floor_entry, place_entry, route_entry
 
 REPO = Path(__file__).resolve().parents[2]
 LIDAR, CAMERA, GRIPPER = "lidar_01", "camera_01", "gripper_01"
@@ -91,17 +92,18 @@ def test_a_robot_reports_only_the_skills_its_body_serves(root):
     view = health("lidar", "camera")
     assert set(caps(root, LIDAR, view)["skills"]) == {"map_area", "navigate_to", "scan_route"}
     assert set(caps(root, CAMERA, view)["skills"]) == {"capture_image", "inspect_area"}
-    # pick_object and place_object are declared by the gripper body, implemented by no skill: never reported;
-    # navigate_to is served on its tracked localization (A10), with no place taught for it here
+    # navigate_to is served on its tracked localization (A10), pick_object / place_object on its verification
+    # source's camera (A11), with no place taught for it here
     gripper = caps(root, GRIPPER, view)
-    assert set(gripper["skills"]) == {"navigate_to"} and all(gripper[k] == [] for k in LISTS)
+    assert set(gripper["skills"]) == {"navigate_to", "pick_object", "place_object"}
+    assert all(gripper[k] == [] for k in LISTS)
 
 
 def test_a_tracked_robot_lists_its_taught_places_of_the_observer_epoch(root):
     store.write_entry(root, "laptop", "places", "pickup_zone", GRIPPER, place_entry(epoch=EPOCH))
     store.write_entry(root, "laptop", "places", "dropoff_zone", GRIPPER, place_entry(epoch=EPOCH - 1))  # old epoch
     gripper = caps(root, GRIPPER, health())
-    assert gripper["skills"] == {"navigate_to": READY} and gripper["places"] == ["pickup_zone"]
+    assert gripper["skills"]["navigate_to"] == READY and gripper["places"] == ["pickup_zone"]
     lost = caps(root, GRIPPER, health(localization=None))
     assert lost["skills"]["navigate_to"]["code"] == "LOCALIZATION_INVALID" and lost["places"] == []
 
@@ -233,8 +235,19 @@ def test_map_areas_lists_perception_map_area_areas(root):
     assert caps(root, LIDAR, health("lidar"))["map_areas"] == ["arena"]
 
 
-def test_place_locations_stay_empty_until_a11(root):
-    assert all(caps(root, r, health("lidar", "camera"))["place_locations"] == [] for r in (LIDAR, CAMERA, GRIPPER))
+def test_place_locations_need_a_verification_source_that_sees_them(root):
+    lists = [caps(root, r, health("lidar", "camera"))["place_locations"] for r in (LIDAR, CAMERA, GRIPPER)]
+    assert lists == [[], [], []]  # no floor taught, and the gripper's source body is not under this root
+    shutil.copytree(REPO / "robots", root / "robots")  # the verification source's body (camera_01) loads from the root
+    topic = env_of(root, CAMERA).sensor("camera")[1]
+    store.write_floor(root, "laptop", CAMERA, floor_entry(topic=topic))
+    for loc in ("work_area", "pickup_zone", "dropoff_zone"):  # pickup_zone's area: another topic; dropoff: no area
+        store.write_entry(root, "laptop", "places", loc, GRIPPER, place_entry(epoch=EPOCH))
+    gripper = caps(root, GRIPPER, health("camera"))
+    assert gripper["place_locations"] == ["work_area"]
+    assert gripper["places"] == ["dropoff_zone", "pickup_zone", "work_area"]  # navigate_to: every taught place
+    assert caps(root, LIDAR, health("lidar"))["place_locations"] == []  # no place_object on the lidar body
+    assert caps(root, GRIPPER, health("camera", localization=None))["place_locations"] == []
 
 
 def test_a_robot_lists_no_ids_for_skills_it_does_not_serve(root):
