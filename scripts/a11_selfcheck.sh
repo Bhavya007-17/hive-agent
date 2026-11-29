@@ -183,6 +183,25 @@ nav() {  # tag location route_json: navigate_to for the tracked car
   echo "$1: $(outcome "$OUT/$1.json")"
   outcome "$OUT/$1.json" >/dev/null
 }
+empty_handed() {  # nav outcome file: 0 when the car reports carried_object null (the agent's belief is the scene's)
+  "$PY" - "$1" <<'EOF'
+import json, sys
+result = json.load(open(sys.argv[1])).get("result")
+if not isinstance(result, dict) or "carried_object" not in result:
+    print("no carried_object in the outcome (the navigation gave no result): the belief is unknown")
+    sys.exit(1)
+carried = result["carried_object"]
+print(f"carried_object {carried!r}" + ("" if carried is None else
+      ": the agent still believes the car holds it (only a verified release clears that), not the scene asked"))
+sys.exit(0 if carried is None else 1)
+EOF
+}
+scene_empty() {  # tag: the car's belief before a mission must be empty-handed, its bad case refused first
+  mutate "$OUT/$1.json" "$OUT/$1_bad.json" "doc['result'] = {**(doc.get('result') or {}), 'carried_object': '$OID'}"
+  expect_fail "a car that still believes it holds $OID" empty_handed "$OUT/$1_bad.json" || return 1
+  echo "\$ empty_handed $1.json"
+  empty_handed "$OUT/$1.json"
+}
 operator_track() {  # zone: track_up from the operator's initial pose (the harness reads it from truth)
   local init rc
   init="$(truth "$TRACKED")"
@@ -435,8 +454,9 @@ emu remove-block "$OID"
 emu place-block "$(block_json "$OID" "$LABEL" red "${BLOCK_XY[@]}")"
 nav e_nav_pickup "$PICKUP" null || ok=0
 nav e_nav_start "$START" "\"$ROUTE\"" || ok=0
+scene_empty e_nav_start || { ok=0; say "e: the mission is not run (the scene is not the one asked)"; }
 echo "e truth before: $(world "$OUT/e_truth_before.json")"
-if hive_start e; then
+if [ "$ok" -eq 1 ] && hive_start e; then
   mission e
 else
   ok=0
@@ -460,8 +480,9 @@ echo "d_release: $(outcome "$OUT/d_release.json")" || ok=0
 emu remove-block "$OID"
 emu place-block "$(block_json "$OID" "$LABEL" red "${BLOCK_XY[@]}")"
 nav d_nav_start "$START" "\"$ROUTE\"" || ok=0
+scene_empty d_nav_start || { ok=0; say "d: the mission is not run (the scene is not the one asked)"; }
 echo "d truth before: $(world "$OUT/d_truth_before.json")"
-if hive_start d; then
+if [ "$ok" -eq 1 ] && hive_start d; then
   echo "\$ python3 scripts/a11_probe.py fault-on-close --car $TRACKED --camera $CAMERA --duration 30 --timeout 900 --out d_fault.json &"
   "$PY" "$HERE/a11_probe.py" fault-on-close --car "$TRACKED" --camera "$CAMERA" --duration 30 --timeout 900 \
     --out "$OUT/d_fault.json" >"$OUT/d_fault.txt" 2>&1 &
