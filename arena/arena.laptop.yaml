@@ -40,8 +40,9 @@ start_poses:
 #                             teach takes the baseline from baseline_scans scans (15: the driver's binning drops
 #                             ~25% of the bins a scan, so over 5 scans wall beams lost their baseline, A10)
 #   inspect_area              OpenCV HSV (hue 0..179); red is two hue bands OR'd. The crate's hue reaches 10 in
-#                             the emulated frames, so red stops at 6. min_blob_fraction is of the area polygon's
-#                             pixel area; morph_kernel_px the square open/close kernel
+#                             the emulated frames, so red stops at 6; red's s_min is 150 (A11: the gripper car's
+#                             body, S ~113, made a false red blob in camera_01's view). min_blob_fraction is of the
+#                             area polygon's pixel area; morph_kernel_px the square open/close kernel
 #   capture_image             a frame whose grey levels have a smaller standard deviation is unusable (blackout)
 #   navigate_to               arrived = the map pose read after Nav2's success is within arrival_xy_m and
 #                             arrival_yaw_rad of the taught place (the phase's 0.2 m / 0.3 rad); path_timeout_ms
@@ -63,12 +64,25 @@ start_poses:
 #                             max_probes get a path_check a round; sensing_range_m = slam_toolbox's max_laser_range
 #                             (scripts/nav_params.py); unknown regions >= region_min_m2 are reported; the 0.3 m
 #                             back-off runs at backoff_speed_mps (2 s, inside the guard's 3 s timed input)
+#   pick / place              A11 (skills/pickplace.py): the gripper car on its tracked pose, the object located in a
+#                             verification source's camera through the floor teach. pick: the pre-grasp pose lies
+#                             across the camera's line of sight, standoff_m short of the jaw's reach; arrived = the
+#                             mean of pose_reads tracked poses within arrival_xy_m (Nav2's tracked goal tolerance is
+#                             navigate_to_tracked.arrival_xy_m / 2); turns until the bearing error <= heading_tol_rad
+#                             (max_turns), forward moves until the reach error <= final_tol_m (max_moves, each <=
+#                             move_max_s; a final reach of at most max_final_m), close, back off backoff_m. held =
+#                             one blob within jaw_radius_m of the jaw (from the tracked pose), gone >= 0.7 x
+#                             backoff_m from its spot, and the car backed >= 0.7 x backoff_m. place: released = one
+#                             blob left within jaw_radius_m of the release jaw inside the location's polygon and none
+#                             at the jaw after backing off backoff_m (the car too >= 0.7 x backoff_m).
+#                             Every loop at its most fits the catalog timeout_s (scripts/timeouts_check.py):
+#                             max_turns 3 bounds pick at 280 s of 300
 perception:
   freshness: {periods: 5}
   scan_route: {scans: 5, baseline_scans: 15, blocked_votes: 3, min_points: 3, margin_m: 0.10}
   inspect_area:
     hsv_profiles:
-      red: {hue: [[0, 6], [170, 179]], s_min: 100, v_min: 60}
+      red: {hue: [[0, 6], [170, 179]], s_min: 150, v_min: 60}
       green: {hue: [[50, 85]], s_min: 100, v_min: 60}
       blue: {hue: [[100, 130]], s_min: 100, v_min: 60}
     labels: {red_block: red, green_block: green, blue_block: blue}
@@ -99,6 +113,11 @@ perception:
     backoff_speed_mps: 0.15
     path_timeout_ms: 10000
     nav_timeout_ms: 60000
+  pick: {standoff_m: 0.15, arrival_xy_m: 0.15, max_final_m: 0.45, final_tol_m: 0.02, heading_tol_rad: 0.08,
+         backoff_m: 0.25, jaw_radius_m: 0.075, max_turns: 3, max_moves: 5, move_max_s: 2.5, pose_reads: 3,
+         path_timeout_ms: 10000, nav_timeout_ms: 60000}
+  place: {arrival_xy_m: 0.15, backoff_m: 0.25, jaw_radius_m: 0.075, final_tol_m: 0.02, max_moves: 5, move_max_s: 2.5,
+          pose_reads: 3}
 # ---- teach: written by `hive-agent teach` (hive_agent/hive_agent/teach/cli.py); do not edit by hand.
 teach:
   areas:

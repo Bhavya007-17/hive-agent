@@ -7,7 +7,8 @@ this module, so the agent and the lint judge them the same way.
 perception  the thresholds of the skills on this profile, a policy of ours (scan_route votes and margin, the HSV
             profiles of inspect_area, the freshness bound of check_fresh, the flat-frame floor of an image, the
             arrival tolerance and nav timeouts of navigate_to, map_area's areas, coverage target and candidate
-            policy, the floor teach's acceptance).
+            policy, the floor teach's acceptance, pick_object's and place_object's approach and verification
+            bounds).
 teach       regions taught by `hive-agent teach` on this profile's sensors: routes.<route_id>.<robot_id> (a scan
             region and its empty-corridor baseline), areas.<area_id>.<robot_id> (an image polygon),
             places.<location_id>.<robot_id> (a map pose, the SLAM epoch it holds in, the map it was taught on) and
@@ -22,7 +23,7 @@ from typing import Annotated, Literal, Optional, Union
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr, \
     ValidationError, field_validator, model_validator
 
-from hive_agent.skills.step_plan import MAX_NAV_TIMEOUT_MS
+from hive_agent.skills.step_plan import GUARD_TIMED_MAX_S, MAX_NAV_TIMEOUT_MS
 from hive_agent.skills.vision import HsvProfile
 
 ID_RE = re.compile(r"[a-z][a-z0-9_]*")
@@ -220,6 +221,76 @@ class FloorParams(_Strict):
     min_mark_gap_px: PositiveNumber
 
 
+MOVED_FRACTION = 0.7  # A11 (phase text): held = the object and the car each moved >= this share of the back-off
+
+
+def _check_back_off(p, why):
+    """A back-off that stops final_tol_m short must still show MOVED_FRACTION x backoff_m on the tracker, and leave
+    the jaw's and the spot's jaw_radius_m circles apart."""
+    need = MOVED_FRACTION * p.backoff_m
+    if not 2 * p.jaw_radius_m + p.final_tol_m < need:
+        raise ValueError(f"2 x jaw_radius_m + final_tol_m ({2 * p.jaw_radius_m + p.final_tol_m:g}) must be < "
+                         f"{MOVED_FRACTION} x backoff_m ({need:g}): after the back-off {why}")
+    if not p.final_tol_m < p.backoff_m - need:
+        raise ValueError(f"final_tol_m {p.final_tol_m:g} must be < (1 - {MOVED_FRACTION}) x backoff_m "
+                         f"({p.backoff_m - need:g}): a back-off that stops final_tol_m short would never show "
+                         f"{MOVED_FRACTION} x backoff_m on the tracker")
+
+
+class PickParams(_Strict):
+    """pick_object (A11, skills/pickplace.py). Pre-grasp: the jaw centre standoff_m short of the object, approaching
+    across the camera's line of sight (the back-off then moves the object sideways in the image, where one pixel is a
+    few millimetres, not along the line of sight, where it is centimetres), on the side whose pre-grasp and back-off
+    poses both have a path, facing the object; arrived when the mean tracked pose is within arrival_xy_m of it
+    (Nav2's success is never the evidence). Then turns in place until the bearing error is at most heading_tol_rad
+    (at most max_turns) and straight moves at the floor speed until the object is within final_tol_m of the jaw
+    centre (at most max_moves; the final approach covers at most max_final_m), close, and a back-off of backoff_m
+    (at most max_moves). One move lasts at most move_max_s (inside the guard's timed input); a pose at rest is the
+    mean of pose_reads fresh poses. held: one blob within jaw_radius_m of the jaw after the back-off that moved >=
+    MOVED_FRACTION x backoff_m, the car too. The jaw and the object's old spot must stay apart: 2 x jaw_radius_m +
+    final_tol_m < MOVED_FRACTION x backoff_m."""
+
+    standoff_m: PositiveNumber
+    arrival_xy_m: PositiveNumber
+    max_final_m: PositiveNumber
+    final_tol_m: PositiveNumber
+    heading_tol_rad: Annotated[Number, Field(gt=0, le=0.5)]
+    backoff_m: PositiveNumber
+    jaw_radius_m: PositiveNumber
+    max_turns: StrictInt = Field(ge=1, le=8)
+    max_moves: StrictInt = Field(ge=1, le=8)
+    move_max_s: Annotated[Number, Field(gt=0, le=GUARD_TIMED_MAX_S)]
+    pose_reads: StrictInt = Field(ge=1, le=10)
+    path_timeout_ms: StrictInt = Field(gt=0, le=MAX_NAV_TIMEOUT_MS)
+    nav_timeout_ms: StrictInt = Field(gt=0, le=MAX_NAV_TIMEOUT_MS)
+
+    @model_validator(mode="after")
+    def _jaw_and_spot_apart(self):
+        _check_back_off(self, "a blob could be near both the jaw and the object's old spot")
+        return self
+
+
+class PlaceParams(_Strict):
+    """place_object (A11): at the taught place when the mean tracked pose is within arrival_xy_m of it; open, then a
+    back-off of backoff_m, closed loop to final_tol_m (at most max_moves moves of at most move_max_s); released: one
+    blob of the object's label within jaw_radius_m of the release spot, inside the location's polygon, none within
+    jaw_radius_m of the jaw (2 x jaw_radius_m + final_tol_m < MOVED_FRACTION x backoff_m: after a back-off that
+    stops final_tol_m short, the two circles are apart and the tracker shows MOVED_FRACTION x backoff_m)."""
+
+    arrival_xy_m: PositiveNumber
+    backoff_m: PositiveNumber
+    jaw_radius_m: PositiveNumber
+    final_tol_m: PositiveNumber
+    max_moves: StrictInt = Field(ge=1, le=8)
+    move_max_s: Annotated[Number, Field(gt=0, le=GUARD_TIMED_MAX_S)]
+    pose_reads: StrictInt = Field(ge=1, le=10)
+
+    @model_validator(mode="after")
+    def _clear_of_the_jaw(self):
+        _check_back_off(self, "a released object would not clear the jaw")
+        return self
+
+
 class Perception(_Strict):
     freshness: Freshness
     scan_route: ScanRouteParams
@@ -229,6 +300,8 @@ class Perception(_Strict):
     navigate_to_tracked: Optional[NavigateToTrackedParams] = None  # absent: not ready for a tracked body
     map_area: Optional[MapAreaParams] = None  # absent: map_area is not ready on this profile
     floor: Optional[FloorParams] = None  # absent: no floor teach on this profile (inspect_area adds no xy_m)
+    pick: Optional[PickParams] = None  # absent: pick_object is not ready on this profile
+    place: Optional[PlaceParams] = None  # absent: place_object is not ready on this profile
 
 
 # ------------------------------------------------------------------ teach

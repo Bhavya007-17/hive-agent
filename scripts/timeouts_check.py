@@ -11,6 +11,8 @@ profile's arena is
                       written: the plan's time does not depend on the pose)
     map_area          map_area.elapsed_bound: the time budget, the longest tail past the last budget check, the
                       final save; the worst of perception.map_area.areas
+    pick_object,      pickplace.elapsed_bound: every plan one attempt can publish, each loop (turns, moves) at its
+    place_object      most iterations (A11); no LLM choice and no recovery
 A step counts at its own timeout (save_map SAVE_MAP_TIMEOUT_S, timed_move its duration + settle), each plan adds
 LOCAL_STEP_S, each LLM choice the client's timeout; the transport's margins past a timeout are not counted
 (DECISIONS A9). The catalog is backend/hive_exec/catalog.py of the pinned Hive commit (scripts/pins.sh, read with
@@ -31,7 +33,7 @@ _AGENT_PACKAGE = str(ROOT / "hive_agent")
 if _AGENT_PACKAGE not in sys.path:  # the agent package is used from the checkout, not installed
     sys.path.insert(0, _AGENT_PACKAGE)
 from hive_agent.body.loader import BodyLoadError, load_body  # noqa: E402
-from hive_agent.skills import base, map_area, navigate, registry  # noqa: E402
+from hive_agent.skills import base, map_area, navigate, pickplace, registry  # noqa: E402
 from hive_agent.teach import model as teach_model  # noqa: E402
 
 PROFILES = ("laptop", "desktop")
@@ -41,6 +43,7 @@ PROBE_PARAMS = {"navigate_to": {"location_id": PROBE, "route_id": None},
                 "inspect_area": {"area_id": PROBE, "object_query": {"label": PROBE}},
                 "capture_image": {"area_id": PROBE},
                 "scan_route": {"route_id": PROBE}}
+OWN_BOUND = ("map_area", "pick_object", "place_object")  # registry.RUNNERS: an attempt that is not a template plan
 
 
 @dataclasses.dataclass(frozen=True)
@@ -102,6 +105,8 @@ def skill_bound(env, view, name):
         worst = max(bounds, key=bounds.get)
         return bounds[worst], (f"area {worst}: time_budget_s {policy.time_budget_s:g} + the longest tail + the "
                                f"final save")
+    if name in ("pick_object", "place_object"):
+        return pickplace.elapsed_bound(env, view, name), "every plan of one attempt, each loop at its most"
     skill, note = registry.SKILLS[name], "A4 formula"
     if name == "navigate_to":
         view, note = _stand_in_place(env, view), note + " on a stand-in place"

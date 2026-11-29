@@ -10,7 +10,7 @@ at the pinned commit):
 skills are the body's skills this core implements: never one the body does not serve. A skill that is not ready
 carries the acceptance code and reason any goal of it would get now, whatever its params: acceptance.readiness over
 the cached health snapshot and the skill's param-free precheck (never MCP). The id lists are what the served skills
-can run on now (each skill's report); place_locations stays empty until place_object exists (A11).
+can run on now (each skill's report); place_locations lists only the places place_object can verify (A11).
 evidence follows the profile: the laptop's cars are emulated, the desktop's are real."""
 from . import acceptance
 
@@ -44,7 +44,6 @@ def capabilities(served, *, catalog, health):
         for key, values in ids.items():
             if key in lists:
                 lists[key].update(values)
-    lists["place_locations"] = set()  # A11: place_object
     return {"schema": CAPABILITIES_SCHEMA, "skills": skills, **{key: sorted(lists[key]) for key in REPORT_LISTS}}
 
 
