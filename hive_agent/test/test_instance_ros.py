@@ -408,3 +408,36 @@ def test_a_skill_gets_the_peer_session_and_sets_the_carried_belief():
     finally:
         harness.close()
     assert (peer.sessions, peer.closed) == (1, 1)  # the exit closes the peer session
+
+
+def test_a_skill_precheck_judges_the_beliefs_at_acceptance():
+    """A11: pick/place prechecks read the carried and location beliefs (fake_world rejects already_holding at
+    acceptance); the instance attaches them to the HealthView it judges, read under the run lock."""
+    from hive_agent.core.outcome import Outcome
+
+    async def skill(ctx, params):
+        ctx.set_carried("red_block_1")
+        return Outcome("succeeded", {"object_id": "red_block_1", "held": True, "location_id": "dock"})
+
+    def precheck(params, health):
+        if health.beliefs is None:
+            return "not_ready", "beliefs unknown"
+        if health.beliefs["carried_object"] is not None:
+            return "already_holding", f"holding {health.beliefs['carried_object']}"
+        return None
+    body = StubBody(ROBOT, skills={"pick_t": ["read"]})
+    harness = Harness(body, skills={"pick_t": (lambda params: None, skill, precheck)})
+    try:
+        harness.reset()
+        assert harness.inst.health_view().beliefs == {"carried_object": None, "location_id": "dock"}
+        status, res = harness.goal(skill="pick_t", params={}).result()
+        assert res.status == "succeeded", res
+        assert harness.inst.health_view().beliefs["carried_object"] == "red_block_1"
+        second = harness.goal(skill="pick_t", params={})
+        assert not second.accepted
+        ok, st = harness.call("status")
+        assert ok and st["carried_object"] == "red_block_1"
+        ok, rej = harness.call("rejection", attempt_id=second.attempt)
+        assert ok and rej["code"] == "already_holding", rej
+    finally:
+        harness.close()

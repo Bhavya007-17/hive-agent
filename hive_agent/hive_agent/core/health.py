@@ -134,6 +134,7 @@ class HealthView:
     observer_lease: str = ""  # why the robot must stand still (a fresh or unknown observer lease); "" = it need not
     track: object = None  # TrackState of a snapshot that is not stale (a tracked body), else None
     track_error: str = ""  # why track is None
+    beliefs: object = None  # A11: the instance's beliefs {carried_object, location_id} at judgment time; None = unknown
 
     @property
     def ok(self):

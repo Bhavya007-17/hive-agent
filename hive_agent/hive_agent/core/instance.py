@@ -307,7 +307,9 @@ class Instance:
             pass
 
     def health_view(self):
-        return hl.evaluate(self._snapshot, time.monotonic(), shutting_down=self._exiting.is_set())
+        """The cached health at this moment, with the beliefs (A11: pick/place prechecks judge them)."""
+        view = hl.evaluate(self._snapshot, time.monotonic(), shutting_down=self._exiting.is_set())
+        return replace(view, beliefs=self.state.beliefs())
 
     def _health_json(self):
         view, snap = self.health_view(), self._snapshot
@@ -350,8 +352,9 @@ class Instance:
         fields = acceptance.GoalFields(goal.run_id, goal.attempt_id, goal.robot_id, goal.skill, goal.envelope_json)
         view = self.health_view()
 
-        def decide(run):
-            return acceptance.decide(fields, robot_id=self.robot_id, run=run, catalog=self.catalog, health=view)
+        def decide(run):  # under the run lock: the beliefs a skill set before this goal are the ones judged
+            return acceptance.decide(fields, robot_id=self.robot_id, run=run, catalog=self.catalog,
+                                     health=replace(view, beliefs=self.state.beliefs()))
         rejection = self.state.admit(goal.attempt_id, decide)
         if rejection is not None:
             self._info(f"reject {goal.attempt_id}: {rejection.code} {rejection.message}")
