@@ -74,7 +74,8 @@ mutant confirm_ignores_ambiguity "$T" 'lateral <= p.max_lateral * commanded and 
 mutant confirm_no_min_distance "$T" 'if commanded < p.min_distance_m:' 'if False:'
 # the ok rule (item 4)
 mutant ok_ignores_epoch "$T" 'if lease_epoch is None or observer.localization_epoch != lease_epoch:' 'if lease_epoch is None:'
-mutant ok_ignores_observer_motion "$T" 'if observer.guard_mode != "idle" or observer.guard_age_s is None' 'if observer.guard_age_s is None'
+mutant ok_ignores_observer_motion "$T" 'return observer.guard_mode == "idle" or (observer.guard_mode == "estop" and observer.guard_before_estop == "idle")' 'return True'
+mutant ok_estop_after_motion "$T" 'observer.guard_mode == "estop" and observer.guard_before_estop == "idle")' 'observer.guard_mode == "estop")'
 mutant ok_ignores_ambiguity "$T" $'if state.ambiguous:\n        return False, "ambiguous"' $'if False:\n        return False, "ambiguous"'
 mutant ok_ignores_sigma "$T" 'if state.sigma_xy > params.sigma_max_m:' 'if False:'
 mutant ok_ignores_confirmation "$T" 'if not state.confirmed:' 'if False:'
