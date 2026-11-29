@@ -253,3 +253,100 @@ def test_stale_judge(tmp_path, monkeypatch):
     assert a4_checks.judge_stale(stale_case(tmp_path, monkeypatch, "llm"), "llm") == 0
     assert a4_checks.judge_stale(stale_case(tmp_path, monkeypatch, "fallback"), "llm") == 1
     assert a4_checks.judge_stale(stale_case(tmp_path, monkeypatch, "fallback"), "fallback") == 0
+
+
+# ------------------------------------------------------------------ --approve-stages (A11): continuations only
+
+
+class StagedExec(FakeExec):
+    """A two-stage mission: revision 1 (initial), then revision 2 of `second_kind` awaiting approval once 1 ran."""
+
+    def __init__(self, second_kind="continuation", second_status="awaiting_approval"):
+        super().__init__()
+        self.second_kind, self.second_status, self.approvals = second_kind, second_status, []
+
+    def state(self):
+        base = super().state()
+        if base["mission"] is None:
+            return base
+        rev1 = dict(base["mission"]["revisions"][0], status="finished" if 1 in self.approvals else "awaiting_approval")
+        revisions = [rev1]
+        if 1 in self.approvals:
+            revisions.append({"revision": 2, "kind": self.second_kind, "proposal_hash": "k" * 16,
+                              "status": "executing" if 2 in self.approvals else self.second_status,
+                              "proposal": {"summary": "Drive to the pickup zone and pick."},
+                              "planner": {"label": "Baseline (templates, not Qwen)"},
+                              "tasks": [{"task_id": "t1", "robot_id": "gripper_x", "skill": "pick_object",
+                                         "action": {"skill": "pick_object", "object_id": "red_block_1"}}],
+                              "runtime": {}})
+        status = self.final if 2 in self.approvals else "awaiting_approval"
+        return dict(base, mission=dict(base["mission"], status=status, revisions=revisions))
+
+    def __call__(self, method, url, payload=None, timeout=None):
+        if url.endswith("/approve"):
+            self.calls.append((method, url, payload))
+            revision = int(url.rsplit("/revisions/", 1)[1].split("/")[0])
+            latest = self.state()["mission"]["revisions"][-1]
+            assert latest["revision"] == revision and payload == {"proposal_hash": latest["proposal_hash"]}
+            self.approvals.append(revision)
+            return self.state()
+        return super().__call__(method, url, payload, timeout)
+
+
+def staged(monkeypatch, fake, **kw):
+    ex = StagedExec(**kw)
+    monkeypatch.setattr(exec_e2e, "http", ex)
+    return ex
+
+
+def approvals_posted(ex):
+    return [c[1].rsplit("/api/exec", 1)[1] for c in ex.calls if c[1].endswith("/approve")]
+
+
+def test_without_approve_stages_a_continuation_waits_unapproved(fake, monkeypatch):
+    ex, ops, tmp = fake
+    ex = staged(monkeypatch, fake)
+    out = io.StringIO()
+    assert exec_e2e.main(["--command", "pick up the red block", "--root", str(tmp), "--out", str(tmp / "e.json"),
+                          "--timeout", "2"], out=out) == 0, out.getvalue()
+    assert approvals_posted(ex) == ["/revisions/1/approve"]
+    assert "a continuation revision waits; not approved" in out.getvalue()
+    doc = json.loads((tmp / "e.json").read_text(encoding="utf-8"))
+    assert [a["revision"] for a in doc["approvals"]] == [1]
+
+
+def test_approve_stages_approves_the_continuation_and_the_mission_completes(fake, monkeypatch):
+    ex, ops, tmp = fake
+    ex = staged(monkeypatch, fake)
+    out = io.StringIO()
+    assert exec_e2e.main(["--command", "pick up the red block", "--root", str(tmp), "--out", str(tmp / "e.json"),
+                          "--timeout", "2", "--approve-stages"], out=out) == 0, out.getvalue()
+    assert approvals_posted(ex) == ["/revisions/1/approve", "/revisions/2/approve"]
+    text = out.getvalue()
+    assert "approved rev 2 (continuation)" in text and "mission m1: completed" in text
+    doc = json.loads((tmp / "e.json").read_text(encoding="utf-8"))
+    assert doc["approvals"] == [{"revision": 1, "kind": "initial", "proposal_hash": "h" * 16},
+                                {"revision": 2, "kind": "continuation", "proposal_hash": "k" * 16}]
+    assert doc["approve_stages"] is True
+
+
+@pytest.mark.parametrize("kind", ["recovery", "edit", "feedback", "clarification"])
+def test_approve_stages_never_approves_a_recovery_or_any_other_kind(fake, monkeypatch, kind):
+    ex, ops, tmp = fake
+    ex = staged(monkeypatch, fake, second_kind=kind)
+    out = io.StringIO()
+    assert exec_e2e.main(["--command", "pick up the red block", "--root", str(tmp), "--out", str(tmp / "e.json"),
+                          "--timeout", "2", "--approve-stages"], out=out) == 0, out.getvalue()
+    assert approvals_posted(ex) == ["/revisions/1/approve"]
+    assert f"a {kind} revision waits; not approved" in out.getvalue()
+    assert [a["revision"] for a in json.loads((tmp / "e.json").read_text(encoding="utf-8"))["approvals"]] == [1]
+
+
+def test_approve_stages_never_approves_an_invalid_continuation(fake, monkeypatch):
+    ex, ops, tmp = fake
+    ex = staged(monkeypatch, fake, second_status="invalid")
+    out = io.StringIO()
+    assert exec_e2e.main(["--command", "pick up the red block", "--root", str(tmp), "--out", str(tmp / "e.json"),
+                          "--timeout", "2", "--approve-stages"], out=out) == 0, out.getvalue()
+    assert approvals_posted(ex) == ["/revisions/1/approve"]
+    assert "status invalid" in out.getvalue()
