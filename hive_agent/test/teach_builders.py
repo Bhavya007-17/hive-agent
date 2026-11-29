@@ -1,6 +1,7 @@
 """Builders of arena `perception` and `teach` sections for the hive_agent.teach / skills tests (not a test module).
 Robot ids are test ids, never a fleet's."""
 import copy
+import math
 
 ROBOT = "rover_a"
 CAMERA_ROBOT = "rover_c"
@@ -29,6 +30,8 @@ PERCEPTION = {
         "region_min_m2": 0.05, "sensing_range_m": 8.0, "backoff_speed_mps": 0.15, "path_timeout_ms": 10000,
         "nav_timeout_ms": 60000,
     },
+    "floor": {"max_reprojection_px": 2.5, "min_marks": 5,
+              "mark_profile": {"hue": [[20, 35]], "s_min": 150, "v_min": 60}, "min_mark_px": 8, "min_mark_gap_px": 4},
 }
 
 
@@ -94,8 +97,45 @@ def place_entry(profile="laptop", evidence=None, pose=(1.25, -0.5, 1.57079632679
     return entry
 
 
-def teach(routes=None, areas=None, places=None):
+# A pinhole 0.12 m above the floor at (1.9, 2.5) looking +x, 12 degrees down, f 466 px, 640x480 (the emulated
+# camera_01's geometry): floor_project is its exact floor -> image map, FLOOR_XY marks it sees.
+FLOOR_XY = ((2.6, 2.75), (2.9, 2.3), (3.2, 2.85), (3.5, 2.05), (3.7, 2.6), (3.1, 2.0), (3.8, 2.25))
+
+
+def floor_project(x, y, cam=(1.9, 2.5), height=0.12, pitch=math.radians(12.0), f=466.0, c=(319.5, 239.5)):
+    fwd, left = x - cam[0], y - cam[1]
+    zc = fwd * math.cos(pitch) + height * math.sin(pitch)
+    yc = -fwd * math.sin(pitch) + height * math.cos(pitch)
+    return c[0] + f * (-left) / zc, c[1] + f * yc / zc
+
+
+def floor_entry(profile="laptop", evidence=None, xy=FLOOR_XY, px=None, noise_px=0.3, **extra):
+    """A floor teach entry whose H and RMS are the real fit of its marks (pixel noise noise_px)."""
+    from hive_agent.skills import floor
+    if px is None:
+        px = [(u + noise_px * math.sin(k), v + noise_px * math.cos(k))
+              for k, (u, v) in enumerate(floor_project(x, y) for x, y in xy)]
+    fit = floor.fit(px, xy)
+    entry = {
+        "profile": profile,
+        "evidence": evidence or ("emulated" if profile == "laptop" else "observed"),
+        "taught_at": "2026-11-28T12:00:00+00:00",
+        "sensor": "camera",
+        "topic": "/camera/raw",
+        "image": {"width": 640, "height": 480, "path": "runs/teach/laptop/rover_c/floor_x.png", "sha256": "d" * 64},
+        "mode": "blobs",
+        "marks": [{"px": [float(u), float(v)], "xy_m": [float(x), float(y)]} for (u, v), (x, y) in zip(px, xy)],
+        "h_px_to_m": floor.as_rows(fit.h),
+        "rms_px": fit.rms_px,
+    }
+    entry.update(extra)
+    return entry
+
+
+def teach(routes=None, areas=None, places=None, floors=None):
     out = {"routes": routes or {}, "areas": areas or {}}
     if places is not None:
         out["places"] = places
+    if floors is not None:
+        out["floors"] = floors
     return out

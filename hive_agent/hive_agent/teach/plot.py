@@ -1,5 +1,5 @@
 """Pictures for the operator who teaches: a polar plot of one scan (in the scan's own frame), a coordinate grid
-over a camera snapshot, a polygon over a snapshot. OpenCV only."""
+over a camera snapshot, a polygon over a snapshot, floor marks and their reprojections. OpenCV only."""
 import math
 
 import cv2
@@ -94,6 +94,22 @@ def polygon_png(bgr, polygon, path, label):
     cv2.polylines(img, [pts], True, (255, 0, 255), 2, cv2.LINE_AA)
     x, y = pts[:, 0, 0].min(), pts[:, 0, 1].min()
     _font(img, label, (x + 3, max(12, y - 4)), 0.5, (255, 0, 255))
+    _write(path, img)
+
+
+def marks_png(bgr, pixels, path, reprojected=None):
+    """Floor marks numbered in pairing order (a magenta ring at each contact pixel); with reprojected (the typed
+    coordinates through the fitted H, None for one behind the camera), a cyan cross and a line from the mark."""
+    img = bgr.copy()
+    for k, (u, v) in enumerate(pixels, 1):
+        cv2.circle(img, (int(round(u)), int(round(v))), 6, (255, 0, 255), 1, cv2.LINE_AA)
+        _font(img, str(k), (u + 7, v - 7), 0.45, (255, 0, 255))
+    for (u, v), r in zip(pixels, reprojected or ()):
+        if r is None:
+            continue
+        p, q = (int(round(u)), int(round(v))), (int(round(r[0])), int(round(r[1])))
+        cv2.line(img, p, q, (255, 255, 0), 1, cv2.LINE_AA)
+        cv2.drawMarker(img, q, (255, 255, 0), cv2.MARKER_CROSS, 8, 1, cv2.LINE_AA)
     _write(path, img)
 
 

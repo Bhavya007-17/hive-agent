@@ -231,10 +231,24 @@ def with_map_area(**areas):
     return {**PERCEPTION, "map_area": {**MAP_AREA, "areas": {**MAP_AREA["areas"], **areas}}}
 
 
-def with_teach(data, routes=None, areas=None, perception=PERCEPTION, places=None):
+def floor_entry(profile="laptop", evidence="emulated"):
+    """A floor teach (A11) whose H is the exact fit of 5 marks under x = u / 100, y = v / 100."""
+    from hive_agent.skills import floor
+    px = [(100.0, 300.0), (500.0, 300.0), (300.0, 200.0), (150.0, 400.0), (480.0, 420.0)]
+    xy = [(u / 100.0, v / 100.0) for u, v in px]
+    fit = floor.fit(px, xy)
+    return {"profile": profile, "evidence": evidence, "taught_at": "2026-11-28T12:00:00+00:00", "sensor": "camera",
+            "topic": "/camera/raw", "image": {"width": 640, "height": 480, "path": "runs/teach/f.png", "sha256": "d" * 64},
+            "mode": "clicked", "marks": [{"px": list(p), "xy_m": list(q)} for p, q in zip(px, xy)],
+            "h_px_to_m": [list(row) for row in fit.h], "rms_px": fit.rms_px}
+
+
+def with_teach(data, routes=None, areas=None, perception=PERCEPTION, places=None, floors=None):
     teach = {"routes": routes or {}, "areas": areas or {}}
     if places is not None:
         teach["places"] = places
+    if floors is not None:
+        teach["floors"] = floors
     return {**copy.deepcopy(data), "perception": copy.deepcopy(perception), "teach": teach}
 
 
@@ -260,6 +274,10 @@ AGENT_REJECTED = [
                  "teach.places.dropoff_zone.lidar_09: not a robot of fleet.laptop.yaml", id="teach_place_robot"),
     pytest.param(with_teach(laptop_arena(), places={"dropoff_zone": {"lidar_01": place_entry("desktop", "observed")}}),
                  "laptop", "never copied between profiles", id="teach_place_other_profile"),
+    pytest.param(with_teach(laptop_arena(), floors={"camera_09": floor_entry()}), "laptop",
+                 "teach.floors.camera_09: not a robot of fleet.laptop.yaml", id="teach_floor_robot"),
+    pytest.param(with_teach(laptop_arena(), floors={"camera_01": floor_entry("desktop", "observed")}), "laptop",
+                 "never copied between profiles", id="teach_floor_other_profile"),
     pytest.param(with_teach(laptop_arena(), perception=with_map_area(
         yard={"x_min": 2.0, "y_min": 0.0, "x_max": 4.5, "y_max": 3.0})), "laptop",
         "perception.map_area.areas.yard: not inside the boundary", id="map_area_outside_boundary"),
@@ -277,7 +295,8 @@ def test_agent_sections_rejected(data, profile, expect):
 def test_agent_sections_accepted():
     good = with_teach(laptop_arena(), routes={"pickup_corridor": {"lidar_01": route_entry()}},
                       areas={"work_area": {"camera_01": area_entry()}, "pickup_zone": {"camera_01": area_entry()}},
-                      places={"dropoff_zone": {"lidar_01": place_entry()}, "lidar_post": {"lidar_01": place_entry()}})
+                      places={"dropoff_zone": {"lidar_01": place_entry()}, "lidar_post": {"lidar_01": place_entry()}},
+                      floors={"camera_01": floor_entry()})
     assert arena.validate_arena(good, "laptop", robot_ids=ROBOTS) == []
     desktop = with_teach(desktop_arena(), areas={"work_area": {"camera_01": area_entry("desktop", "observed")}})
     assert arena.validate_arena(desktop, "desktop", robot_ids=ROBOTS) == []
@@ -286,8 +305,10 @@ def test_agent_sections_accepted():
     assert arena.validate_arena(mapped, "laptop", robot_ids=ROBOTS) == []
 
 
-def test_teach_robot_ids_need_the_fleet_file(tmp_path, capsys):
-    data = with_teach(laptop_arena(), areas={"work_area": {"camera_01": area_entry()}})
+@pytest.mark.parametrize("teach", [{"areas": {"work_area": {"camera_01": area_entry()}}},
+                                   {"floors": {"camera_01": floor_entry()}}])
+def test_teach_robot_ids_need_the_fleet_file(tmp_path, capsys, teach):
+    data = with_teach(laptop_arena(), **teach)
     root = make_root(tmp_path, {"arena.laptop.yaml": data})
     assert arena.main(["lint", "--root", str(root)], environ={"HIVE_FLEET": "laptop"}) == 1
     out = capsys.readouterr().out
@@ -362,10 +383,12 @@ def test_real_laptop_arena_is_contract_3_and_validates():
 def test_real_laptop_arena_has_perception_and_only_laptop_teach():
     data = arena.load_arena(REAL_LAPTOP_ARENA)
     assert "perception" in data
-    for section in (data.get("teach") or {}).values():
-        for robots in section.values():
-            for entry in robots.values():
-                assert entry["profile"] == "laptop" and entry["evidence"] == "emulated"
+    teach = data.get("teach") or {}
+    entries = [entry for kind, section in teach.items() if kind != "floors"
+               for robots in section.values() for entry in robots.values()]
+    entries += list((teach.get("floors") or {}).values())   # teach.floors.<robot_id> (A11)
+    for entry in entries:
+        assert entry["profile"] == "laptop" and entry["evidence"] == "emulated"
 
 
 def test_real_laptop_arena_header_says_emulated_units_frame_and_hive_ids():

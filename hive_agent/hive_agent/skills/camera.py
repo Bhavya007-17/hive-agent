@@ -8,7 +8,10 @@ inspect_area   check_fresh -> snapshot -> store_image -> detect -> report
                robot holding the blob's floor contact point (bottom-centre); ids = label + index, left to right
                result {found: [ids]}; observations object_seen {entity_id, area_id, label, location_id,
                attrs{profile, confidence, centroid_px, area_px}} or object_absent {entity_id "<area>:<label>",
-               area_id, label}
+               area_id, label}. With a floor teach of this robot (teach.floors, A11) on the body's camera at the
+               snapshot's size, attrs also hold xy_m (the floor contact point through H, arena metres) and
+               xy_sigma_m (H's local metres per pixel x sqrt(rms^2 + 1 px^2)); none for a point at or above the
+               horizon. Without one they are left out, never guessed.
 Both refuse a frame without contrast (IMAGE_UNUSABLE, e.g. a blackout): an unusable frame is never reported as an
 image, nor as "nothing there". Keys as hive fake_world.py execute."""
 import hashlib
@@ -21,6 +24,7 @@ from hive_agent.core.outcome import Outcome
 
 from . import vision
 from .base import AREA_NOT_TAUGHT, IMAGE_UNUSABLE, SENSOR_STALE, Skill, StepFailure, Verdict
+from .floor import sigma_m, to_floor
 
 _ID = re.compile(r"[a-z][a-z0-9_]*")
 
@@ -151,15 +155,39 @@ class InspectArea(_CameraSkill):
         blobs = vision.find_blobs(run.data["bgr"], polygon, p.profile_for(label), kernel_px=p.morph_kernel_px,
                                   min_blob_px=min_blob)
         polygons = {aid: entry.polygon_px for aid, entry in taught.items()}
+        h, rms, note = self._floor(run, run.data["bgr"])
         found = []
         for k, blob in enumerate(blobs, 1):
             location = vision.locate(blob.contact_px, polygons) or area_id
-            found.append({"id": f"{label}_{k}", "blob": blob, "location_id": location})
-        run.log.write("detect", area_id=area_id, label=label, min_blob_px=round(min_blob, 1),
+            item = {"id": f"{label}_{k}", "blob": blob, "location_id": location}
+            xy = to_floor(h, blob.contact_px) if h is not None else None
+            sigma = sigma_m(h, blob.contact_px, rms) if xy is not None else None
+            if xy is not None and sigma is not None:
+                item.update(xy_m=[round(xy[0], 3), round(xy[1], 3)], xy_sigma_m=round(sigma, 4))
+            found.append(item)
+        run.log.write("detect", area_id=area_id, label=label, min_blob_px=round(min_blob, 1), floor=note,
                       blobs=[{"id": f["id"], "centroid_px": list(f["blob"].centroid_px),
                               "contact_px": list(f["blob"].contact_px), "area_px": f["blob"].area_px,
-                              "confidence": f["blob"].confidence, "location_id": f["location_id"]} for f in found])
+                              "confidence": f["blob"].confidence, "location_id": f["location_id"],
+                              **{k: f[k] for k in ("xy_m", "xy_sigma_m") if k in f}} for f in found])
         return found
+
+    @staticmethod
+    def _floor(run, bgr):
+        """(H, rms_px, note): this robot's floor teach when it holds for this frame, else (None, None, why not)."""
+        rid = run.env.robot_id
+        taught = run.view.teach.floor(rid)
+        if taught is None:
+            return None, None, f"no floor teach for {rid}: no xy_m"
+        sid, topic = run.env.sensor("camera")[:2]
+        if (taught.sensor, taught.topic) != (sid, topic):
+            return None, None, (f"the floor was taught on {taught.sensor} {taught.topic}, the body's camera is "
+                                f"{sid} {topic}: no xy_m")
+        height, width = bgr.shape[:2]
+        if (taught.image.width, taught.image.height) != (width, height):
+            return None, None, (f"the snapshot is {width}x{height}, the floor was taught on "
+                                f"{taught.image.width}x{taught.image.height}: no xy_m")
+        return taught.h_px_to_m, taught.rms_px, f"teach.floors.{rid} (RMS {taught.rms_px:.2f} px)"
 
     def verify(self, run):
         if not self._image_ok(run) or not isinstance(run.outputs.get("detect"), list) or not run.outputs.get("report"):
@@ -175,6 +203,7 @@ class InspectArea(_CameraSkill):
             obs = [{"kind": "object_seen", "entity_id": f["id"], "area_id": area, "label": label,
                     "location_id": f["location_id"],
                     "attrs": {"profile": label, "confidence": f["blob"].confidence,
-                              "centroid_px": list(f["blob"].centroid_px), "area_px": f["blob"].area_px}}
+                              "centroid_px": list(f["blob"].centroid_px), "area_px": f["blob"].area_px,
+                              **{k: f[k] for k in ("xy_m", "xy_sigma_m") if k in f}}}
                    for f in found]
         return Outcome("succeeded", {"found": [f["id"] for f in found]}, observations=obs)

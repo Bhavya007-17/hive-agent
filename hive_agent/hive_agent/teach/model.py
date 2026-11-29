@@ -7,10 +7,11 @@ this module, so the agent and the lint judge them the same way.
 perception  the thresholds of the skills on this profile, a policy of ours (scan_route votes and margin, the HSV
             profiles of inspect_area, the freshness bound of check_fresh, the flat-frame floor of an image, the
             arrival tolerance and nav timeouts of navigate_to, map_area's areas, coverage target and candidate
-            policy).
+            policy, the floor teach's acceptance).
 teach       regions taught by `hive-agent teach` on this profile's sensors: routes.<route_id>.<robot_id> (a scan
-            region and its empty-corridor baseline), areas.<area_id>.<robot_id> (an image polygon) and
-            places.<location_id>.<robot_id> (a map pose, the SLAM epoch it holds in, the map it was taught on). An
+            region and its empty-corridor baseline), areas.<area_id>.<robot_id> (an image polygon),
+            places.<location_id>.<robot_id> (a map pose, the SLAM epoch it holds in, the map it was taught on) and
+            floors.<robot_id> (a fixed camera's floor homography and the marks it is the fit of, A11). An
             entry names the profile it was taught on; another profile's entry is refused (teach data is never copied
             between profiles). Laptop entries are `emulated` (taught on the emulator), desktop entries `observed`.
 """
@@ -205,6 +206,20 @@ class MapAreaParams(_Strict):
         return self.areas.get(area_id)
 
 
+class FloorParams(_Strict):
+    """`hive-agent teach floor`'s acceptance (A11): a floor teach holds at least min_marks marks (4 fit any
+    homography exactly, so the RMS gate needs 5 or more) and its RMS reprojection error is at most
+    max_reprojection_px. Blob mode finds the marks with mark_profile over the whole image, each at least
+    min_mark_px pixels, and pairs them left to right with the typed coordinates: two marks closer than
+    min_mark_gap_px in u are refused (their order is not certain)."""
+
+    max_reprojection_px: PositiveNumber
+    min_marks: StrictInt = Field(ge=5)
+    mark_profile: HsvProfileModel
+    min_mark_px: StrictInt = Field(ge=1)
+    min_mark_gap_px: PositiveNumber
+
+
 class Perception(_Strict):
     freshness: Freshness
     scan_route: ScanRouteParams
@@ -213,6 +228,7 @@ class Perception(_Strict):
     navigate_to: Optional[NavigateToParams] = None  # absent: navigate_to is not ready on this profile
     navigate_to_tracked: Optional[NavigateToTrackedParams] = None  # absent: not ready for a tracked body
     map_area: Optional[MapAreaParams] = None  # absent: map_area is not ready on this profile
+    floor: Optional[FloorParams] = None  # absent: no floor teach on this profile (inspect_area adds no xy_m)
 
 
 # ------------------------------------------------------------------ teach
@@ -328,10 +344,47 @@ class PlaceTeach(_Entry):
     note: Optional[Literal["tracked"]] = None
 
 
+class FloorMark(_Strict):
+    px: tuple[Number, Number]     # the mark's floor contact pixel (blob mode: its lowest row) or the clicked pixel
+    xy_m: tuple[Number, Number]   # the arena coordinates the operator typed for it
+
+
+class FloorTeach(_Entry):
+    """A fixed camera's floor homography (A11): h_px_to_m maps an image pixel of a floor contact point to arena
+    x, y (metres). It is the normalized DLT fit of the marks (skills/floor.py) and rms_px its reprojection RMS:
+    both are recomputed from the marks here, so an H or an RMS that is not the marks' fit (a hand edit) is refused.
+    The acceptance thresholds (perception.floor) are the store's gate."""
+
+    image: ImageRef
+    mode: Literal["blobs", "clicked"]
+    marks: tuple[FloorMark, ...]
+    h_px_to_m: tuple[tuple[Number, Number, Number], tuple[Number, Number, Number], tuple[Number, Number, Number]]
+    rms_px: Annotated[Number, Field(ge=0)]
+
+    @model_validator(mode="after")
+    def _the_fit_of_its_marks(self):
+        from hive_agent.skills import floor
+        for m in self.marks:
+            u, v = m.px
+            if not (0 <= u <= self.image.width - 1 and 0 <= v <= self.image.height - 1):
+                raise ValueError(f"mark pixel ({u:g}, {v:g}) is outside the {self.image.width}x{self.image.height} "
+                                 f"image")
+        try:
+            fit = floor.fit([m.px for m in self.marks], [m.xy_m for m in self.marks])
+        except floor.FloorError as exc:
+            raise ValueError(str(exc)) from None
+        if any(abs(a - b) > 1e-6 for row, ref in zip(self.h_px_to_m, fit.h) for a, b in zip(row, ref)):
+            raise ValueError("h_px_to_m is not the fit of the marks (re-teach; never edit it by hand)")
+        if abs(self.rms_px - fit.rms_px) > 1e-6 * max(1.0, fit.rms_px):
+            raise ValueError(f"rms_px {self.rms_px:g} is not the marks' reprojection RMS {fit.rms_px:g}")
+        return self
+
+
 class Teach(_Strict):
     routes: dict[StrictStr, dict[StrictStr, RouteTeach]] = Field(default_factory=dict)
     areas: dict[StrictStr, dict[StrictStr, AreaTeach]] = Field(default_factory=dict)
     places: dict[StrictStr, dict[StrictStr, PlaceTeach]] = Field(default_factory=dict)
+    floors: dict[StrictStr, FloorTeach] = Field(default_factory=dict)   # robot id -> its camera's floor (A11)
 
     @model_validator(mode="after")
     def _ids(self):
@@ -340,7 +393,12 @@ class Teach(_Strict):
                 _id(sid)
                 for rid in robots:
                     _id(rid, "robot id")
+        for rid in self.floors:
+            _id(rid, "robot id")
         return self
+
+    def floor(self, robot_id):
+        return self.floors.get(robot_id)
 
     def route(self, route_id, robot_id):
         return self.routes.get(route_id, {}).get(robot_id)
@@ -380,17 +438,18 @@ def parse_teach(data, profile):
         teach = Teach.model_validate(data if data is not None else {})
     except ValidationError as exc:
         raise ArenaDataError(f"teach: {_errors(exc)}") from None
+    entries = [(f"teach.{kind}.{sid}.{rid}", entry)
+               for kind, section in (("routes", teach.routes), ("areas", teach.areas), ("places", teach.places))
+               for sid, robots in section.items() for rid, entry in robots.items()]
+    entries += [(f"teach.floors.{rid}", entry) for rid, entry in teach.floors.items()]
     problems = []
-    for kind, section in (("routes", teach.routes), ("areas", teach.areas), ("places", teach.places)):
-        for sid, robots in section.items():
-            for rid, entry in robots.items():
-                where = f"teach.{kind}.{sid}.{rid}"
-                if entry.profile != profile:
-                    problems.append(f"{where}: taught on profile {entry.profile}, this is the {profile} arena "
-                                    f"(teach data is never copied between profiles: re-teach)")
-                if entry.evidence != TEACH_EVIDENCE[profile]:
-                    problems.append(f"{where}: evidence {entry.evidence}, a {profile} entry must be "
-                                    f"{TEACH_EVIDENCE[profile]}")
+    for where, entry in entries:
+        if entry.profile != profile:
+            problems.append(f"{where}: taught on profile {entry.profile}, this is the {profile} arena "
+                            f"(teach data is never copied between profiles: re-teach)")
+        if entry.evidence != TEACH_EVIDENCE[profile]:
+            problems.append(f"{where}: evidence {entry.evidence}, a {profile} entry must be "
+                            f"{TEACH_EVIDENCE[profile]}")
     if problems:
         raise ArenaDataError("; ".join(problems))
     return teach

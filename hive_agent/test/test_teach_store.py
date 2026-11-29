@@ -6,7 +6,8 @@ import pytest
 import yaml
 
 from hive_agent.teach import model, store
-from teach_builders import CAMERA_ROBOT, PERCEPTION, ROBOT, area_entry, place_entry, route_entry
+from teach_builders import CAMERA_ROBOT, FLOOR_XY, PERCEPTION, ROBOT, area_entry, floor_entry, floor_project, \
+    place_entry, route_entry
 
 WORLD = """# header comment kept
 schema: hive.arena.v1
@@ -113,3 +114,51 @@ def test_write_refuses_an_unknown_kind(tmp_path):
     make(tmp_path, with_perception())
     with pytest.raises(ValueError):
         store.write_entry(tmp_path, "laptop", "zones", "x", ROBOT, {})
+    with pytest.raises(ValueError):   # a floor has no section id: write_floor
+        store.write_entry(tmp_path, "laptop", "floors", "x", ROBOT, floor_entry())
+
+
+# ------------------------------------------------------------------ floors (A11)
+
+
+def _wrong_mark():
+    xy = list(FLOOR_XY)
+    xy[2] = (xy[2][0], xy[2][1] + 0.3)   # a typed coordinate 0.3 m off
+    px = [floor_project(x, y) for x, y in FLOOR_XY]
+    return floor_entry(xy=xy, px=px)
+
+
+def _no_floor_policy():
+    data = {k: v for k, v in PERCEPTION.items() if k != "floor"}
+    return WORLD + yaml.safe_dump({"perception": data}, sort_keys=False, default_flow_style=None)
+
+
+@pytest.mark.parametrize("text, entry, expect", [
+    (None, _wrong_mark(), r"RMS .* above perception.floor.max_reprojection_px"),
+    (None, floor_entry(xy=FLOOR_XY[:4]), r"4 marks, perception.floor.min_marks is 5"),
+    (None, floor_entry(rms_px=0.0), "rms_px"),
+    (_no_floor_policy(), floor_entry(), "perception.floor"),
+])
+def test_write_floor_refuses_and_leaves_the_file(tmp_path, text, entry, expect):
+    path = make(tmp_path, text or with_perception())
+    before = path.read_text(encoding="utf-8")
+    with pytest.raises(model.ArenaDataError, match=expect):
+        store.write_floor(tmp_path, "laptop", CAMERA_ROBOT, entry)
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_a_floor_is_written_and_kept_by_later_writes(tmp_path):
+    path = make(tmp_path, with_perception())
+    before = path.read_text(encoding="utf-8")
+    store.write_floor(tmp_path, "laptop", CAMERA_ROBOT, floor_entry())
+    store.write_entry(tmp_path, "laptop", "areas", "pickup_zone", CAMERA_ROBOT, area_entry())
+    store.write_entry(tmp_path, "laptop", "routes", "corridor", ROBOT, route_entry())
+    final = path.read_text(encoding="utf-8")
+    assert final.startswith(before) and final.count("\nteach:") == 1
+    view = store.load_view(tmp_path, "laptop")
+    f = view.teach.floor(CAMERA_ROBOT)
+    assert f is not None and f.rms_px < 1.0 and len(f.marks) == len(FLOOR_XY)
+    assert view.teach.area("pickup_zone", CAMERA_ROBOT) is not None
+    # a re-teach replaces the floor
+    store.write_floor(tmp_path, "laptop", CAMERA_ROBOT, floor_entry(noise_px=0.0))
+    assert store.load_view(tmp_path, "laptop").teach.floor(CAMERA_ROBOT).rms_px < 1e-6

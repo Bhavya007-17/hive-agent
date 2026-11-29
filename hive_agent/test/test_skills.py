@@ -21,7 +21,7 @@ from hive_agent.llm import client as llm
 from hive_agent.skills import base, registry
 from hive_agent.skills import step_plan as sp
 from hive_agent.teach import store
-from teach_builders import area_entry, route_entry
+from teach_builders import FLOOR_XY, area_entry, floor_entry, floor_project, route_entry
 
 REPO = Path(__file__).resolve().parents[2]
 LIDAR, CAMERA = "lidar_01", "camera_01"
@@ -329,6 +329,58 @@ def test_location_is_where_the_blob_meets_the_floor_not_its_centroid(root):
     out, _, _ = run(env_of(root, CAMERA), "inspect_area", params, FakeCar(image=frame(red_at=(200, 160))))
     obs = out.observations[0]
     assert obs["attrs"]["centroid_px"][1] < 170 and obs["location_id"] == "work_area"
+
+
+# ------------------------------------------------------------------ floor point (A11)
+
+SMALL = {"f": 233.0, "c": (159.5, 119.5)}   # floor_project's camera at this test's 320x240
+BASE_ATTRS = {"profile", "confidence", "centroid_px", "area_px"}
+
+
+def write_floor(root, **extra):
+    topic = env_of(root, CAMERA).sensor("camera")[1]
+    entry = floor_entry(px=[floor_project(x, y, **SMALL) for x, y in FLOOR_XY], topic=topic,
+                        image={"width": W, "height": H, "path": "runs/teach/laptop/camera_01/floor_x.png",
+                               "sha256": "d" * 64})
+    entry.update(extra)
+    store.write_floor(root, "laptop", CAMERA, entry)
+
+
+def test_inspect_area_adds_the_floor_point_through_a_floor_teach(root):
+    write_floor(root)
+    params = {"area_id": "work_area", "object_query": {"label": "red_block"}}
+    out, _, log = run(env_of(root, CAMERA), "inspect_area", params, FakeCar(image=frame(red_at=(200, 120))))
+    obs = out.observations[0]
+    assert {k: obs[k] for k in ("kind", "entity_id", "area_id", "label", "location_id")} == {
+        "kind": "object_seen", "entity_id": "red_block_1", "area_id": "work_area", "label": "red_block",
+        "location_id": "pickup_zone"}
+    assert set(obs["attrs"]) == BASE_ATTRS | {"xy_m", "xy_sigma_m"}
+    x, y = obs["attrs"]["xy_m"]
+    assert floor_project(x, y, **SMALL) == pytest.approx((206.5, 133.0), abs=0.3)   # the blob's floor contact
+    assert 0.001 < obs["attrs"]["xy_sigma_m"] < 0.05
+    detect = next(r for r in log if r["kind"] == "detect")
+    assert detect["blobs"][0]["xy_m"] == [x, y]
+
+
+@pytest.mark.parametrize("extra, why", [
+    ({"image": {"width": 640, "height": 480, "path": "runs/teach/f.png", "sha256": "d" * 64}},
+     "the snapshot is 320x240, the floor was taught on 640x480"),
+    ({"topic": "/other/image_raw"}, "the floor was taught on camera /other/image_raw"),
+])
+def test_inspect_area_without_a_matching_floor_adds_no_floor_point(root, extra, why):
+    write_floor(root, **extra)
+    params = {"area_id": "work_area", "object_query": {"label": "red_block"}}
+    out, _, log = run(env_of(root, CAMERA), "inspect_area", params, FakeCar(image=frame(red_at=(200, 120))))
+    assert out.status == "succeeded" and set(out.observations[0]["attrs"]) == BASE_ATTRS
+    detect = next(r for r in log if r["kind"] == "detect")
+    assert why in detect["floor"], detect["floor"]
+
+
+def test_inspect_area_without_a_floor_teach_logs_none(root):
+    params = {"area_id": "work_area", "object_query": {"label": "red_block"}}
+    out, _, log = run(env_of(root, CAMERA), "inspect_area", params, FakeCar(image=frame(red_at=(200, 120))))
+    assert set(out.observations[0]["attrs"]) == BASE_ATTRS
+    assert "no floor teach" in next(r for r in log if r["kind"] == "detect")["floor"]
 
 
 def test_acceptance_rejects_with_the_skill_precheck_code(root):

@@ -6,7 +6,8 @@ import math
 import pytest
 
 from hive_agent.teach import model
-from teach_builders import CAMERA_ROBOT, ROBOT, area_entry, perception, place_entry, route_entry, teach
+from teach_builders import CAMERA_ROBOT, FLOOR_XY, ROBOT, area_entry, floor_entry, floor_project, perception, \
+    place_entry, route_entry, teach
 
 
 # ------------------------------------------------------------------ perception
@@ -219,3 +220,72 @@ def test_a_place_parses_and_looks_up():
 def test_a_tracked_place_carries_its_note():
     assert _parse(_place(note="tracked")).place("dropoff_zone", ROBOT).note == "tracked"
     assert _parse(_place()).place("dropoff_zone", ROBOT).note is None
+
+
+# ------------------------------------------------------------------ floors (A11)
+
+
+@pytest.mark.parametrize("changes", [
+    {"floor__min_marks": 4},                 # 4 marks fit any homography exactly: the RMS gate would check nothing
+    {"floor__min_marks": 5.0},
+    {"floor__max_reprojection_px": 0},
+    {"floor__mark_profile__hue": [[40, 30]]},
+    {"floor__min_mark_px": 0},
+    {"floor__min_mark_gap_px": 0},
+    {"floor__extra": 1},
+])
+def test_bad_floor_policy_is_refused(changes):
+    with pytest.raises(model.ArenaDataError):
+        model.parse_perception(perception(**changes))
+
+
+def test_floor_policy_parses_and_is_optional():
+    f = model.parse_perception(perception()).floor
+    assert (f.max_reprojection_px, f.min_marks, f.min_mark_px, f.min_mark_gap_px) == (2.5, 5, 8, 4)
+    assert f.mark_profile.to_profile().hue == ((20, 35),)
+    data = perception()
+    del data["floor"]
+    assert model.parse_perception(data).floor is None
+
+
+def _floor(entry):
+    return teach(floors={CAMERA_ROBOT: entry})
+
+
+def _edited_h():
+    entry = floor_entry()
+    entry["h_px_to_m"] = [list(row) for row in entry["h_px_to_m"]]
+    entry["h_px_to_m"][0][2] += 1e-3   # a hand-edited H: no longer the fit of the marks
+    return entry
+
+
+def _marks(entry, fn):
+    return {**entry, "marks": fn(entry["marks"])}
+
+
+@pytest.mark.parametrize("bad, expect", [
+    (_floor(floor_entry(rms_px=0.01)), "rms_px"),                                  # not the RMS of the marks
+    (_floor(_edited_h()), "h_px_to_m"),
+    (_floor(_marks(floor_entry(), lambda m: m[:3])), "at least"),
+    (_floor(_marks(floor_entry(), lambda m: [{**m[0], "px": [700.0, 10.0]}] + m[1:])), "outside"),
+    (_floor(_marks(floor_entry(), lambda m: m[:4] + [m[0]])), "twice"),
+    (_floor(floor_entry(profile="desktop")), "profile"),
+    (_floor(floor_entry(evidence="observed")), "evidence"),
+    (_floor(floor_entry(mode="auto")), "mode"),
+    (_floor({**floor_entry(), "extra": 1}), "extra"),
+    (_floor({**floor_entry(), "h_px_to_m": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]}), "h_px_to_m"),
+    (teach(floors={"Rover_C": floor_entry()}), "robot id"),
+])
+def test_bad_floor_is_refused(bad, expect):
+    with pytest.raises(model.ArenaDataError, match=expect):
+        _parse(bad)
+
+
+def test_a_floor_parses_and_maps_pixels_to_metres():
+    from hive_agent.skills import floor
+    t = _parse(_floor(floor_entry()))
+    f = t.floor(CAMERA_ROBOT)
+    assert len(f.marks) == len(FLOOR_XY) and f.mode == "blobs" and f.rms_px < 1.0
+    assert floor.to_floor(f.h_px_to_m, floor_project(3.4, 2.4)) == pytest.approx((3.4, 2.4), abs=0.01)
+    assert t.floor(ROBOT) is None
+    assert _parse(teach()).floors == {}

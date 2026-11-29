@@ -19,7 +19,9 @@ import yaml
 
 from hive_agent.act.agenticros import MissionResult
 from hive_agent.knowledge import cli as kcli
+from hive_agent.skills import floor
 from hive_agent.teach import cli, store
+from teach_builders import FLOOR_XY, floor_project
 
 REPO = Path(__file__).resolve().parents[2]
 LIDAR, CAMERA, GRIPPER = "lidar_01", "camera_01", "gripper_01"
@@ -480,3 +482,107 @@ def test_a_tracked_place_is_taught_on_the_localizer_map_in_the_observer_epoch(ro
     assert len(list((root / "runs" / "teach" / "laptop" / GRIPPER).glob("dropoff_zone_*.place.png"))) == 1
     assert "lidar_01 at (0.55, 1.50) sees the place" in out and "map cell at the pose: free" in out
     assert "it holds while observer epoch 7 lasts" in out
+
+
+# ------------------------------------------------------------------ floor (A11)
+
+YELLOW_BGR = (40, 205, 235)   # the arena's colors.yellow [235, 205, 40], BGR
+LEFT_TO_RIGHT = sorted(FLOOR_XY, key=lambda p: floor_project(*p)[0])   # the order blob mode pairs them in
+MARK_PX = [floor_project(x, y) for x, y in LEFT_TO_RIGHT]
+
+
+def marks_png(pixels, w=640, h=480, half=4):
+    """Grey, with a 9x9 yellow square per (u, v): centred on u, its lowest row at v (its floor contact pixel)."""
+    img = np.full((h, w, 3), 120, dtype=np.uint8)
+    for u, v in pixels:
+        u, v = int(round(u)), int(round(v))
+        img[v - 2 * half:v + 1, u - half:u + half + 1] = YELLOW_BGR
+    ok, buf = cv2.imencode(".png", img)
+    return buf.tobytes()
+
+
+def typed(points):
+    return " ".join(f"{x:g},{y:g}" for x, y in points)
+
+
+def floor_car(pixels=None):
+    return FakeCar(image=marks_png(MARK_PX if pixels is None else pixels))
+
+
+def _one_wrong(points, k=2, dy=0.3):
+    points = list(points)
+    points[k] = (points[k][0], points[k][1] + dy)
+    return points
+
+
+@pytest.mark.parametrize("argv, car, expect", [
+    (["floor", GRIPPER], floor_car(), "no camera sensor"),
+    (["floor", CAMERA], floor_car(), "give --marks"),
+    (["floor", CAMERA, "--marks", "1,2 3,x"], floor_car(), "--marks"),
+    (["floor", CAMERA, "--marks", typed(LEFT_TO_RIGHT)], FakeCar(image=png()), "no marks"),
+    (["floor", CAMERA, "--marks", typed(LEFT_TO_RIGHT[:-1])], floor_car(), "7 marks found in the image, 6 typed"),
+    (["floor", CAMERA, "--marks", typed(LEFT_TO_RIGHT[:4])], floor_car(MARK_PX[:4]), "min_marks is 5"),
+    (["floor", CAMERA, "--marks", typed(_one_wrong(LEFT_TO_RIGHT))], floor_car(),
+     "above perception.floor.max_reprojection_px"),
+    (["floor", CAMERA, "--marks", typed(LEFT_TO_RIGHT)],
+     floor_car(MARK_PX + [(MARK_PX[0][0] + 2, MARK_PX[0][1] - 20)]), "order is not certain"),
+    (["floor", CAMERA, "--clicked", typed(MARK_PX[:6]), "--marks", typed(LEFT_TO_RIGHT)], floor_car(),
+     "6 --clicked pixels, 7 --marks"),
+])
+def test_floor_refused(root, argv, car, expect):
+    before = (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8")
+    code, out, err = run(root, argv, car)
+    assert code == 1, out
+    assert expect in err, err
+    assert (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8") == before
+
+
+def test_floor_refused_without_a_floor_policy(root):
+    path = root / "arena" / "arena.laptop.yaml"
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    kept = [line for line in lines if not line.startswith("  floor:")]
+    assert len(kept) == len(lines) - 1   # the laptop arena holds perception.floor on one line
+    path.write_text("".join(kept), encoding="utf-8")
+    code, _, err = run(root, ["floor", CAMERA, "--marks", typed(LEFT_TO_RIGHT)], floor_car())
+    assert code == 1 and "no perception.floor" in err, err
+
+
+def test_a_floor_is_taught_from_its_marks_and_the_operator_is_told_to_remove_them(root):
+    code, out, err = run(root, ["floor", CAMERA, "--marks", typed(LEFT_TO_RIGHT)], floor_car())
+    assert code == 0, err
+    entry = store.load_view(root, "laptop").teach.floor(CAMERA)
+    assert (entry.profile, entry.evidence, entry.mode, entry.sensor) == ("laptop", "emulated", "blobs", "camera")
+    assert entry.rms_px < 1.0 and len(entry.marks) == len(FLOOR_XY)
+    assert [m.xy_m for m in entry.marks] == [pytest.approx(p) for p in LEFT_TO_RIGHT]
+    for (x, y), px in zip(LEFT_TO_RIGHT, MARK_PX):
+        assert floor.to_floor(entry.h_px_to_m, px) == pytest.approx((x, y), abs=0.03)
+    teach_dir = root / "runs" / "teach" / "laptop" / CAMERA
+    assert entry.image.path.startswith(f"runs/teach/laptop/{CAMERA}/floor_") and entry.image.width == 640
+    assert entry.image.sha256 == hashlib.sha256((root / entry.image.path).read_bytes()).hexdigest()
+    assert len(list(teach_dir.glob("floor_*.marks.png"))) == 1
+    assert f"wrote teach.floors.{CAMERA}" in out and "RMS" in out
+    assert "remove the 7 marks from the arena before any trial" in out
+
+
+def test_floor_snapshot_only_numbers_the_marks_then_teaches_from_the_saved_snapshot(root):
+    code, out, err = run(root, ["floor", CAMERA, "--snapshot-only"], floor_car())
+    assert code == 0, err
+    assert "7 marks, left to right" in out and "--marks" in out
+    teach_dir = root / "runs" / "teach" / "laptop" / CAMERA
+    snap = [p for p in teach_dir.glob("floor_*.png") if p.name.count(".") == 1]
+    assert len(snap) == 1 and store.load_view(root, "laptop").teach.floor(CAMERA) is None
+    code, out, err = run(root, ["floor", CAMERA, "--snapshot", str(snap[0]), "--marks", typed(LEFT_TO_RIGHT)],
+                         FakeCar(image=b"not used"))
+    assert code == 0, err
+    entry = store.load_view(root, "laptop").teach.floor(CAMERA)
+    assert entry.image.sha256 == hashlib.sha256(snap[0].read_bytes()).hexdigest()
+
+
+def test_a_clicked_floor_pairs_the_pixels_in_the_order_given(root):
+    clicked = " ".join(f"{u:.3f},{v:.3f}" for u, v in reversed(MARK_PX))
+    code, out, err = run(root, ["floor", CAMERA, "--clicked", clicked, "--marks", typed(reversed(LEFT_TO_RIGHT))],
+                         FakeCar(image=png(640, 480)))
+    assert code == 0, err
+    entry = store.load_view(root, "laptop").teach.floor(CAMERA)
+    assert entry.mode == "clicked" and entry.rms_px < 0.05
+    assert entry.marks[0].xy_m == pytest.approx(LEFT_TO_RIGHT[-1])

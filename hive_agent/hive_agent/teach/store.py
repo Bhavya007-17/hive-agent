@@ -1,8 +1,8 @@
 """The agent's view of arena/arena.<profile>.yaml, and the one writer of its `teach` block.
 
 load_view returns only `perception` and `teach` (model.py); the rest of the file (on the laptop: the emulator's
-world) is parsed by the YAML loader and dropped, never handed to a skill. write_entry adds or replaces one teach
-entry: it rewrites only the file's `teach:` block, which must be the last top-level section (it is appended when
+world) is parsed by the YAML loader and dropped, never handed to a skill. write_entry (and write_floor, which also
+gates a floor teach on perception.floor) adds or replaces one teach entry: it rewrites only the file's `teach:` block, which must be the last top-level section (it is appended when
 absent), so comments and every other line stay byte for byte. The new file is validated before it replaces the
 old one; a refused entry leaves the file as it was."""
 import hashlib
@@ -17,7 +17,7 @@ from hive_agent.body.strict_yaml import StrictYamlError, load_yaml_strict
 
 from . import model
 
-KINDS = ("routes", "areas", "places")
+SECTION_KINDS = ("routes", "areas", "places")   # teach.<kind>.<section_id>.<robot_id>; floors are teach.floors.<robot_id>
 _TOP_KEY = re.compile(r"^[^\s#][^:]*:")
 _HEADER = "# ---- teach: written by `hive-agent teach` (hive_agent/hive_agent/teach/cli.py); do not edit by hand.\n"
 
@@ -76,17 +76,60 @@ def _teach_start(lines):
 def write_entry(root, profile, kind, section_id, robot_id, entry):
     """Add or replace teach.<kind>.<section_id>.<robot_id> = entry (a mapping) in the profile's arena file.
     Returns the file path. ArenaDataError (file untouched) when the result would not validate."""
-    if kind not in KINDS:
-        raise ValueError(f"kind must be one of {', '.join(KINDS)}, got {kind!r}")
+    if kind not in SECTION_KINDS:
+        raise ValueError(f"kind must be one of {', '.join(SECTION_KINDS)}, got {kind!r}")
+
+    def change(teach):
+        teach[kind].setdefault(section_id, {})[robot_id] = entry
+
+    return _write(root, profile, change)
+
+
+def write_floor(root, profile, robot_id, entry):
+    """Add or replace teach.floors.<robot_id> = entry (A11). Besides validating, it is refused (file untouched)
+    when the profile has no perception.floor, when the entry has fewer than perception.floor.min_marks marks, or
+    when its RMS reprojection error is above perception.floor.max_reprojection_px."""
+
+    def change(teach):
+        teach["floors"][robot_id] = entry
+
+    def gate(parsed, perception):
+        policy, taught = perception.floor, parsed.floor(robot_id)
+        if policy is None:
+            raise model.ArenaDataError(f"no perception.floor on the {profile} profile: a floor teach is not ready "
+                                       f"(add the acceptance thresholds first)")
+        if len(taught.marks) < policy.min_marks:
+            raise model.ArenaDataError(f"{len(taught.marks)} marks, perception.floor.min_marks is "
+                                       f"{policy.min_marks}: place more marks")
+        if taught.rms_px > policy.max_reprojection_px:
+            worst = max(range(len(taught.marks)), key=lambda i: _residual(taught, i))
+            raise model.ArenaDataError(
+                f"RMS {taught.rms_px:.2f} px above perception.floor.max_reprojection_px "
+                f"{policy.max_reprojection_px:g}: a typed coordinate is likely wrong (largest residual at mark "
+                f"{worst + 1}, typed {list(taught.marks[worst].xy_m)})")
+
+    return _write(root, profile, change, gate)
+
+
+def _residual(taught, i):
+    from hive_agent.skills import floor
+    _, residuals = floor.reprojection(taught.h_px_to_m, [m.px for m in taught.marks], [m.xy_m for m in taught.marks])
+    return residuals[i]
+
+
+def _write(root, profile, change, gate=None):
     path = arena_path(root, profile)
     data = _load(path)
-    teach = data.get("teach") or {}
-    teach = {k: {sid: dict(robots) for sid, robots in (teach.get(k) or {}).items()} for k in KINDS}
-    teach[kind].setdefault(section_id, {})[robot_id] = entry
+    raw = data.get("teach") or {}
+    teach = {k: {sid: dict(robots) for sid, robots in (raw.get(k) or {}).items()} for k in SECTION_KINDS}
+    teach["floors"] = dict(raw.get("floors") or {})
+    change(teach)
     parsed = model.parse_teach(teach, profile)  # refuses a bad entry before anything is written
     if "perception" not in data:
         raise model.ArenaDataError(f"{path.name}: no perception section; add it before teaching")
-    model.parse_perception(data["perception"])
+    perception = model.parse_perception(data["perception"])
+    if gate is not None:
+        gate(parsed, perception)
     text = path.read_text(encoding="utf-8")
     lines = text.splitlines(keepends=True)
     start = _teach_start(lines)

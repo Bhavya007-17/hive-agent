@@ -24,8 +24,17 @@
         this robot) and the state again (the same epoch, the one the localizer started in), and refuses a place
         the parked observer cannot see: the line from the observer's pose to the place crosses a cell occupied on
         both the observer's map and the tracked map. Re-teach it after an observer nav restart (a new epoch).
+    hive-agent teach [--root DIR] floor <robot_id> [--snapshot-only] [--snapshot PNG] [--clicked "u,v u,v ..."]
+                     [--marks "x,y x,y ..."]
+        A fixed camera's floor homography (A11) from at least perception.floor.min_marks marks lying on the floor
+        at known arena coordinates (metres). Blob mode finds the marks with perception.floor.mark_profile over the
+        whole image (each at least min_mark_px pixels; its floor contact pixel is its lowest row), numbers them left
+        to right and pairs them in that order with --marks; two marks closer than min_mark_gap_px in u are refused.
+        With --clicked the pixels are read off the grid and paired in the order given. The fit's RMS reprojection
+        error above perception.floor.max_reprojection_px (a mistyped coordinate) is refused; else it writes
+        teach.floors.<robot_id> (the marks, H and the RMS). Remove the marks before any trial.
 
-Without --bearing / --polygon the values are asked on a terminal. Everything goes to runs/teach/<profile>/<robot>/
+Without --bearing / --polygon / --marks the values are asked on a terminal. Everything goes to runs/teach/<profile>/<robot>/
 and to arena/arena.<profile>.yaml of the active profile only (HIVE_FLEET): laptop teach data is `emulated`,
 desktop teach data `observed`, and an arena never takes another profile's entries. Route, area and location ids
 must be ids of the arena file (only the ids are read). Exit status: 0 ok, 1 refused, 2 usage error."""
@@ -47,9 +56,9 @@ import numpy as np
 from hive_agent.body import BodyLoadError, load_body
 from hive_agent.body.strict_yaml import StrictYamlError, load_yaml_strict
 from hive_agent.core.health import localization_of, track_state_of
-from hive_agent.skills import reading, scan_classify as sc
+from hive_agent.skills import floor, reading, scan_classify as sc
 from hive_agent.skills.mapping import grid as gd
-from hive_agent.skills.vision import polygon_area_px
+from hive_agent.skills.vision import find_blobs, polygon_area_px
 
 from . import model, plot, store
 
@@ -90,6 +99,12 @@ def _parser():
     place.add_argument("robot_id")
     place.add_argument("location_id")
     place.add_argument("--timeout-ms", type=int, default=DEFAULT_TIMEOUT_MS)
+    flr = sub.add_parser("floor", help="a fixed camera's floor homography from marks at typed arena coordinates")
+    flr.add_argument("robot_id")
+    flr.add_argument("--snapshot-only", action="store_true", help="only save a snapshot and number the marks")
+    flr.add_argument("--snapshot", help="the saved snapshot PNG the marks were numbered on")
+    flr.add_argument("--clicked", help='mark pixels "u,v u,v ..." read off the grid, in the order of --marks')
+    flr.add_argument("--marks", help='arena coordinates "x,y x,y ..." (metres), left to right (or --clicked order)')
     return parser
 
 
@@ -301,6 +316,29 @@ def _parse_polygon(text):
     return pts
 
 
+async def _snapshot(ctx, name):
+    """(path, BGR image) of --snapshot, else of a new snapshot saved as <name>_<stamp>.png with its pixel grid."""
+    a = ctx.args
+    if a.snapshot:
+        snap_path = Path(a.snapshot)
+        if not snap_path.is_file():
+            raise TeachError(f"--snapshot {snap_path} is not a file")
+    else:
+        async with ctx.car() as client:
+            snap = await client.snapshot()
+        snap_path = ctx.dir / f"{name}_{ctx.stamp}.png"
+        snap_path.write_bytes(snap.data)
+    bgr = cv2.imdecode(np.frombuffer(snap_path.read_bytes(), dtype=np.uint8), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise TeachError(f"{snap_path} is not an image")
+    if not a.snapshot:
+        height, width = bgr.shape[:2]
+        grid = ctx.dir / f"{name}_{ctx.stamp}.grid.png"
+        plot.grid_png(bgr, grid)
+        ctx.say(f"snapshot: {ctx.rel(snap_path)} ({width}x{height}); with a pixel grid: {ctx.rel(grid)}")
+    return snap_path, bgr
+
+
 async def _area(ctx):
     a = ctx.args
     sid, topic, _ = _sensor(ctx.body, "camera")
@@ -312,23 +350,8 @@ async def _area(ctx):
         view = store.load_view(ctx.root, ctx.profile)
     except model.ArenaDataError as exc:
         raise TeachError(str(exc)) from None
-    if a.snapshot:
-        snap_path = Path(a.snapshot)
-        if not snap_path.is_file():
-            raise TeachError(f"--snapshot {snap_path} is not a file")
-    else:
-        async with ctx.car() as client:
-            snap = await client.snapshot()
-        snap_path = ctx.dir / f"{a.area_id}_{ctx.stamp}.png"
-        snap_path.write_bytes(snap.data)
-    bgr = cv2.imdecode(np.frombuffer(snap_path.read_bytes(), dtype=np.uint8), cv2.IMREAD_COLOR)
-    if bgr is None:
-        raise TeachError(f"{snap_path} is not an image")
+    snap_path, bgr = await _snapshot(ctx, a.area_id)
     height, width = bgr.shape[:2]
-    if not a.snapshot:
-        grid = ctx.dir / f"{a.area_id}_{ctx.stamp}.grid.png"
-        plot.grid_png(bgr, grid)
-        ctx.say(f"snapshot: {ctx.rel(snap_path)} ({width}x{height}); with a pixel grid: {ctx.rel(grid)}")
     if a.snapshot_only:
         ctx.say(f'next: hive-agent teach area {a.robot_id} {a.area_id} --snapshot {ctx.rel(snap_path)} '
                 f'--polygon "x,y x,y x,y ..."')
@@ -352,6 +375,100 @@ async def _area(ctx):
             f"(min_blob_fraction {view.perception.inspect_area.min_blob_fraction:g})")
     ctx.say(f"polygon plot: {ctx.rel(shown)}")
     ctx.say(f"wrote teach.areas.{a.area_id}.{a.robot_id} to {ctx.rel(path)}")
+
+
+# ------------------------------------------------------------------ floor (A11)
+
+
+def _parse_pairs(text, flag, unit):
+    try:
+        pts = [tuple(float(v) for v in pair.split(",")) for pair in text.split()]
+    except ValueError:
+        raise TeachError(f'{flag} must be "a,b a,b ..." ({unit}), got {text!r}') from None
+    if not pts or any(len(p) != 2 or not all(math.isfinite(v) for v in p) for p in pts):
+        raise TeachError(f'{flag} must be "a,b a,b ..." ({unit}), got {text!r}')
+    return pts
+
+
+def _blob_marks(bgr, policy, kernel_px):
+    """The floor contact pixels of the mark_profile blobs over the whole image, left to right."""
+    h, w = bgr.shape[:2]
+    blobs = find_blobs(bgr, [(0, 0), (w - 1, 0), (w - 1, h - 1), (0, h - 1)], policy.mark_profile.to_profile(),
+                       kernel_px=kernel_px, min_blob_px=policy.min_mark_px)
+    if not blobs:
+        raise TeachError(f"no marks of perception.floor.mark_profile (at least {policy.min_mark_px} px) in the image")
+    return [b.contact_px for b in blobs]
+
+
+def _check_gaps(pixels, policy):
+    for k in range(1, len(pixels)):
+        gap = pixels[k][0] - pixels[k - 1][0]
+        if gap < policy.min_mark_gap_px:
+            raise TeachError(f"marks {k} and {k + 1} are {gap:.1f} px apart in u (perception.floor.min_mark_gap_px "
+                             f"{policy.min_mark_gap_px:g}): their left-to-right order is not certain; move one "
+                             f"sideways")
+
+
+async def _floor(ctx):
+    a = ctx.args
+    sid, topic, _ = _sensor(ctx.body, "camera")
+    if "snapshot" not in ctx.body.primitives:
+        raise TeachError(f"{a.robot_id}'s body has no snapshot primitive")
+    try:
+        view = store.load_view(ctx.root, ctx.profile)
+    except model.ArenaDataError as exc:
+        raise TeachError(str(exc)) from None
+    policy = view.perception.floor
+    if policy is None:
+        raise TeachError(f"no perception.floor in arena.{ctx.profile}.yaml: add the floor acceptance thresholds "
+                         f"before a floor teach")
+    snap_path, bgr = await _snapshot(ctx, "floor")
+    height, width = bgr.shape[:2]
+    if a.clicked is not None:
+        mode, pixels = "clicked", _parse_pairs(a.clicked, "--clicked", "image pixels")
+    else:
+        mode, pixels = "blobs", _blob_marks(bgr, policy, view.perception.inspect_area.morph_kernel_px)
+    shown = ctx.dir / f"floor_{ctx.stamp}.marks.png"
+    plot.marks_png(bgr, pixels, shown)
+    if mode == "blobs":
+        ctx.say(f"{len(pixels)} marks, left to right (floor contact pixels): "
+                + "; ".join(f"{k}: ({u:.0f}, {v:.0f})" for k, (u, v) in enumerate(pixels, 1)))
+        ctx.say(f"numbered: {ctx.rel(shown)}")
+        _check_gaps(pixels, policy)
+    if a.snapshot_only:
+        ctx.say(f'next: hive-agent teach floor {a.robot_id} --snapshot {ctx.rel(snap_path)} --marks "x,y x,y ..." '
+                f"(arena metres, one per mark, in this order)")
+        return
+    text = a.marks or ctx.ask("mark coordinates in order (x,y x,y ..., metres): ",
+                              'give --marks "x,y x,y ..." (or run on a terminal to be asked)')
+    xy = _parse_pairs(text, "--marks", "arena metres")
+    if len(xy) != len(pixels):
+        if mode == "blobs":
+            raise TeachError(f"{len(pixels)} marks found in the image, {len(xy)} typed: type one x,y per mark, "
+                             f"left to right")
+        raise TeachError(f"{len(pixels)} --clicked pixels, {len(xy)} --marks: give one coordinate per pixel")
+    if len(xy) < policy.min_marks:
+        raise TeachError(f"{len(xy)} marks, perception.floor.min_marks is {policy.min_marks}: place more marks")
+    try:
+        fitted = floor.fit(pixels, xy)
+    except floor.FloorError as exc:
+        raise TeachError(f"the marks do not fit a floor homography: {exc}") from None
+    plot.marks_png(bgr, pixels, shown, reprojected=[floor.to_image(fitted.h, p) for p in xy])
+    for k, ((u, v), (x, y), r) in enumerate(zip(pixels, xy, fitted.residuals_px), 1):
+        ctx.say(f"  mark {k}: pixel ({u:.1f}, {v:.1f}), typed ({x:g}, {y:g}), residual {r:.2f} px")
+    ctx.say(f"RMS {fitted.rms_px:.2f} px (perception.floor.max_reprojection_px {policy.max_reprojection_px:g}); "
+            f"marks and their reprojections: {ctx.rel(shown)}")
+    entry = {"profile": ctx.profile, "evidence": model.TEACH_EVIDENCE[ctx.profile], "taught_at": _now(),
+             "sensor": sid, "topic": topic,
+             "image": {"width": width, "height": height, "path": ctx.rel(snap_path), "sha256": _sha256(snap_path)},
+             "mode": mode, "marks": [{"px": list(p), "xy_m": list(q)} for p, q in zip(pixels, xy)],
+             "h_px_to_m": [list(row) for row in fitted.h], "rms_px": fitted.rms_px}
+    try:
+        path = store.write_floor(ctx.root, ctx.profile, a.robot_id, entry)
+    except model.ArenaDataError as exc:
+        raise TeachError(str(exc)) from None
+    ctx.say(f"wrote teach.floors.{a.robot_id} to {ctx.rel(path)}")
+    ctx.say(f"remove the {len(pixels)} marks from the arena before any trial (no markers during trials)")
 
 
 # ------------------------------------------------------------------ place
@@ -668,7 +785,7 @@ def main(argv=None, environ=None, car_factory=None, out=None, err=None, interact
         profile = resolve_profile(environ, root)
         ctx = _Ctx(args, root, profile, environ, car_factory or _default_car_factory, out, err, interactive)
         ctx.say(f"teach {args.what} {args.robot_id}: profile {profile}, evidence {model.TEACH_EVIDENCE[profile]}")
-        asyncio.run({"route": _route, "area": _area, "place": _place}[args.what](ctx))
+        asyncio.run({"route": _route, "area": _area, "place": _place, "floor": _floor}[args.what](ctx))
     except TeachError as exc:
         print(f"teach: {exc}", file=err)
         return 1

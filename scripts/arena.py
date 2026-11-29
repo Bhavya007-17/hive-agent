@@ -384,6 +384,11 @@ def _agent_section_problems(data, profile, ids, robot_ids, boundary=None):
                                     f"(no fleet.{profile}.yaml)")
                 elif rid not in robot_ids:
                     problems.append(f"teach.{kind}.{sid}.{rid}: not a robot of fleet.{profile}.yaml")
+    for rid in teach.floors:   # teach.floors.<robot_id> (A11): no section id
+        if robot_ids is None:
+            problems.append(f"teach.floors.{rid}: cannot check the teach robot ids (no fleet.{profile}.yaml)")
+        elif rid not in robot_ids:
+            problems.append(f"teach.floors.{rid}: not a robot of fleet.{profile}.yaml")
     return problems
 
 
