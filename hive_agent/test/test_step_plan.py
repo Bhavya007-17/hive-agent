@@ -131,3 +131,69 @@ def test_choose_is_a_local_step_that_carries_the_choice(lidar):
     bad = plan(lidar, [{**choose, "args": {**choose["args"], "pose": {"x": 1.0}}}], commit="choose_1")
     assert any("local step args must be short scalars" in p for p in sp.plan_problems(bad, lidar))
     assert sp.plan_problems(plan(lidar, [choose], commit="choose_1"), lidar) == []
+
+
+# ------------------------------------------------------------------ A11: peer steps and gripper_set
+
+
+@pytest.fixture(scope="module")
+def gripper():
+    return load_body(REPO / "robots", "gripper_01", "laptop")
+
+
+def peer_steps(robot="camera_01", sensor="camera", timeout_ms=700):
+    args = {"robot": robot, "sensor": sensor, "timeout_ms": timeout_ms}
+    return [{"id": "pfresh", "primitive": "peer_check_fresh", "args": dict(args)},
+            {"id": "psnap", "primitive": "peer_snapshot", "args": dict(args)},
+            {"id": "report", "primitive": "report", "args": {}}]
+
+
+def test_a_peer_snapshot_of_a_verification_source_passes(gripper):
+    assert gripper.verification_sources == (("camera_01", "camera"),)
+    assert sp.plan_problems(plan(gripper, peer_steps(), skill="pick_object"), gripper) == []
+
+
+def test_gripper_set_on_a_body_with_a_gripper_passes(gripper):
+    steps = [{"id": "close", "primitive": "gripper_set", "args": {"open": False}},
+             {"id": "report", "primitive": "report", "args": {}}]
+    assert sp.plan_problems(plan(gripper, steps, skill="pick_object"), gripper) == []
+
+
+@pytest.mark.parametrize("change, expect", [
+    (lambda s: peer_steps(robot="lidar_01"), "lidar_01 camera is not a verification source"),
+    (lambda s: peer_steps(sensor="lidar"), "camera_01 lidar is not a verification source"),
+    (lambda s: peer_steps(robot="gripper_01"), "gripper_01 camera is not a verification source"),
+    (lambda s: peer_steps(timeout_ms=0), "timeout_ms 0 must be an integer"),
+    (lambda s: peer_steps(timeout_ms=10 ** 9), "timeout_ms 1000000000 must be an integer"),
+    (lambda s: peer_steps(timeout_ms=1.5), "timeout_ms 1.5 must be an integer"),
+    (lambda s: peer_steps(timeout_ms=True), "timeout_ms True must be an integer"),
+    (lambda s: [dict(s[0], args={**s[0]["args"], "topic": "/cmd_vel"})] + s[1:], "unknown arg topic"),
+    (lambda s: [dict(s[0], args={"robot": "camera_01", "sensor": "camera"})] + s[1:], "missing arg timeout_ms"),
+    (lambda s: s[1:], "consumes camera_01 camera before a peer_check_fresh of camera_01 camera"),
+    (lambda s: [s[1], s[0], s[2]], "consumes camera_01 camera before a peer_check_fresh of camera_01 camera"),
+    (lambda s: [dict(s[0], primitive="peer_publish")] + s[1:], "unknown primitive peer_publish"),
+])
+def test_bad_peer_steps_are_rejected(gripper, change, expect):
+    problems = sp.plan_problems(plan(gripper, change(peer_steps()), skill="pick_object"), gripper)
+    print("REJECTED:", problems)
+    assert any(expect in p for p in problems), problems
+
+
+def test_a_body_without_verification_sources_takes_no_peer_step(lidar):
+    assert lidar.verification_sources == ()
+    problems = sp.plan_problems(plan(lidar, peer_steps()), lidar)
+    assert any("camera_01 camera is not a verification source" in p for p in problems), problems
+
+
+def test_a_peer_snapshot_needs_a_camera_source(gripper):
+    """A verification source that is a lidar can be read, never snapshotted."""
+    class LidarSourced:
+        verification_sources = (("lidar_01", "lidar"),)
+
+        def __getattr__(self, name):
+            return getattr(gripper, name)
+    lidar_source = LidarSourced()
+    steps = peer_steps(robot="lidar_01", sensor="lidar")
+    problems = sp.plan_problems(plan(gripper, steps, skill="pick_object"), lidar_source)
+    assert any("peer_snapshot needs a camera source, not lidar" in p for p in problems), problems
+    assert sp.plan_problems(plan(gripper, steps[:1] + steps[2:], skill="pick_object"), lidar_source) == []

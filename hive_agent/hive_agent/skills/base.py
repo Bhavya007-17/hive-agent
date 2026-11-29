@@ -27,6 +27,7 @@ from pathlib import Path
 
 from hive_agent.act import agenticros as ar
 from hive_agent.act.agenticros import COMMAND_EXPIRED, SERVICE_UNAVAILABLE, AgenticRosError
+from hive_agent.body import load_body
 from hive_agent.core.outcome import Outcome
 from hive_agent.llm import client as llm
 from hive_agent.teach import model as teach_model, store
@@ -85,6 +86,19 @@ class Verdict:
 # ------------------------------------------------------------------ environment
 
 
+def body_sensor(body, kind):
+    """(sensor id, topic, type, rate_hz or None) of body's first `kind` sensor with known topic and type, else None."""
+    for sensor in body.summary()["sensors"]:
+        if sensor["kind"] != kind:
+            continue
+        sid = sensor["id"]
+        facts = body.facts
+        topic, mtype, rate = facts.get(f"{sid}.topic"), facts.get(f"{sid}.type"), facts.get(f"{sid}.rate_hz")
+        if topic is not None and mtype is not None and topic.known and mtype.known:
+            return sid, topic.value, mtype.value, rate.value if rate is not None and rate.known else None
+    return None
+
+
 @dataclass
 class SkillEnv:
     """What every skill of one instance shares: the body, the profile, the repo root, the LLM configuration."""
@@ -97,6 +111,8 @@ class SkillEnv:
     llm_transport: object = None
     runs_dir: object = None
 
+    _sources: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+
     def __post_init__(self):
         self.root = Path(self.root)
         self.runs_dir = Path(self.runs_dir) if self.runs_dir is not None else self.root / "runs"
@@ -104,18 +120,23 @@ class SkillEnv:
     def sensor(self, kind):
         """(sensor id, topic, type, rate_hz or None) of the body's first `kind` sensor with known topic and type,
         or of the pose pseudo-sensor of that kind its localization method gives."""
-        for sensor in self.body.summary()["sensors"]:
-            if sensor["kind"] != kind:
-                continue
-            sid = sensor["id"]
-            facts = self.body.facts
-            topic, mtype, rate = facts.get(f"{sid}.topic"), facts.get(f"{sid}.type"), facts.get(f"{sid}.rate_hz")
-            if topic is not None and mtype is not None and topic.known and mtype.known:
-                return sid, topic.value, mtype.value, rate.value if rate is not None and rate.known else None
+        found = body_sensor(self.body, kind)
+        if found is not None:
+            return found
         for sid, pose_kind, topic, mtype, rate in self.body.pose_sensors():
             if pose_kind == kind:
                 return sid, topic, mtype, rate
         return None
+
+    def source_sensor(self, robot, kind):
+        """A11: (sensor id, topic, type, rate_hz or None) of a verification source's sensor, from the source robot's
+        own body file on this profile. None when (robot, kind) is not one of this body's verification_sources or the
+        source body has no such sensor with a known topic and type."""
+        if (robot, kind) not in tuple(getattr(self.body, "verification_sources", ())):
+            return None
+        if robot not in self._sources:
+            self._sources[robot] = load_body(self.root / "robots", robot, self.profile)
+        return body_sensor(self._sources[robot], kind)
 
     def view(self):
         return store.load_view(self.root, self.profile)
@@ -147,6 +168,38 @@ class AttemptLog:
         self.write(record.pop("kind", "llm_call"), **record)
 
 
+async def _logged(log, kind, tool, args, coro, **extra):
+    """Await coro and write one attempt-log line of kind (tool, args, ms, ok, error, extra) either way."""
+    started = time.monotonic()
+    try:
+        value = await coro
+    except BaseException as exc:
+        log.write(kind, **extra, tool=tool, args=args, ms=round((time.monotonic() - started) * 1000, 1), ok=False,
+                  error=f"{getattr(exc, 'code', type(exc).__name__)}: {str(exc)[:200]}")
+        raise
+    log.write(kind, **extra, tool=tool, args=args, ms=round((time.monotonic() - started) * 1000, 1), ok=True,
+              error=None)
+    return value
+
+
+class RecordingPeer:
+    """A11: a verification source's read-only peer session for one attempt. It offers read and snapshot only (no
+    publish, no mission, no service: there is nothing else to call), and every call is written to the attempt log
+    as kind peer with the source robot."""
+
+    def __init__(self, source, peer, log):
+        self._source, self._peer, self._log = source, peer, log
+
+    async def read(self, topic, mtype, timeout_ms):
+        return await _logged(self._log, "peer", "ros2_subscribe_once",
+                             {"topic": topic, "type": mtype, "timeout_ms": timeout_ms},
+                             self._peer.read(topic, mtype, timeout_ms), source=self._source)
+
+    async def snapshot(self, timeout_ms):
+        return await _logged(self._log, "peer", "ros2_camera_snapshot", {"timeout_ms": timeout_ms},
+                             self._peer.snapshot(timeout_ms=timeout_ms), source=self._source)
+
+
 class RecordingClient:
     """The car client of one attempt: every MCP call is written to the attempt log (tool, args, ms, ok, error)."""
 
@@ -154,16 +207,7 @@ class RecordingClient:
         self._client, self._log = client, log
 
     async def _call(self, tool, args, coro):
-        started = time.monotonic()
-        try:
-            value = await coro
-        except BaseException as exc:
-            self._log.write("mcp", tool=tool, args=args, ms=round((time.monotonic() - started) * 1000, 1), ok=False,
-                            error=f"{getattr(exc, 'code', type(exc).__name__)}: {str(exc)[:200]}")
-            raise
-        self._log.write("mcp", tool=tool, args=args, ms=round((time.monotonic() - started) * 1000, 1), ok=True,
-                        error=None)
-        return value
+        return await _logged(self._log, "mcp", tool, args, coro)
 
     async def read(self, topic, mtype, timeout_ms):
         if self._client is None:
@@ -457,6 +501,48 @@ async def _timed_move(run, step):
     return True
 
 
+GRIPPER_FACTS = ("gripper.topic", "gripper.type", "gripper.open_value")
+
+
+async def _gripper_set(run, step):
+    """One std_msgs/Bool-style {data: value} on the body's gripper topic: open_value to open, its negation to close.
+    A gripper fact that is not known sends nothing. True once the server took the publish: whether the jaws moved is
+    for a verifier to show, never this step."""
+    facts = run.env.body.facts
+    missing = [key for key in GRIPPER_FACTS if key not in facts or not facts[key].known]
+    if missing:
+        raise StepFailure("not_ready", f"gripper_set: {', '.join(missing)} not known: nothing is sent", step.id)
+    open_value = facts["gripper.open_value"].value
+    data = bool(open_value) if step.args["open"] else not bool(open_value)
+    await run.client.publish(facts["gripper.topic"].value, facts["gripper.type"].value, {"data": data})
+    return True
+
+
+async def _run_peer(run, step):
+    """peer_check_fresh: a new message of the source's sensor (a truncated answer still proves one); peer_snapshot:
+    one frame with image data. Both go through ctx.peer(robot), the source's read-only peer session."""
+    robot, sensor, timeout_ms = step.args["robot"], step.args["sensor"], step.args["timeout_ms"]
+    source = run.env.source_sensor(robot, sensor)
+    if source is None:
+        raise StepFailure("not_ready", f"{robot} {sensor} is not a verification source of {run.env.robot_id} with a "
+                                       "known topic and type", step.id)
+    session = run.ctx.peer(robot) if run.ctx is not None else None
+    if session is None:
+        raise StepFailure(SERVICE_UNAVAILABLE, f"no peer session to {robot} is running", step.id)
+    peer = RecordingPeer(robot, session, run.log)
+    if step.primitive == "peer_check_fresh":
+        _, topic, mtype, _ = source
+        try:
+            await reading.read_newer(peer, topic, mtype, timeout_ms)
+        except reading.NoNewMessage as exc:
+            raise StepFailure(SENSOR_STALE, f"{robot}: {exc}", step.id) from None
+        return True
+    snap = await peer.snapshot(timeout_ms)
+    if not snap.data:
+        raise StepFailure(SENSOR_STALE, f"the {robot} snapshot holds no image data", step.id)
+    return snap
+
+
 def _failure_of(exc, step):
     if isinstance(exc, AgenticRosError):
         text = (exc.message or "").lower()
@@ -502,6 +588,10 @@ async def run_primitive(run, step):
             return await _save_map(run, step)
         if p == "timed_move":
             return await _timed_move(run, step)
+        if p == "gripper_set":
+            return await _gripper_set(run, step)
+        if p in sp.PEER_STEPS:
+            return await _run_peer(run, step)
     except StepFailure:
         raise
     except asyncio.CancelledError:

@@ -10,7 +10,12 @@ every step that consumes it (read, snapshot) and a check_fresh of localization p
 path_check: a map-frame goal x, y, yaw; the goal's workspace bound is the AgenticROS fence's, not the plan's);
 save_map names a map, never a path (the runner puts it under the attempt's run directory); commit_point names a
 step; robot_id and body_digest are the body's. The local step choose records a choice among options our code made
-(candidate id, source llm | fallback, rationale): it runs nothing."""
+(candidate id, source llm | fallback, rationale): it runs nothing.
+
+A11: the PEER_STEPS read another car's sensor through that car's read-only peer session (core/instance.py). Their args
+are exactly {robot, sensor, timeout_ms}, where (robot, sensor) is one of the body's verification_sources (no other
+robot, no other sensor, never this body); they are not body primitives (they touch no part of this car). A
+peer_check_fresh of the pair precedes every peer_snapshot of it, and peer_snapshot needs a camera source."""
 import math
 import re
 from typing import Literal
@@ -25,6 +30,7 @@ LOCAL_STEPS = ("classify", "detect", "store_image", "report", "choose")
 SENSOR_STEPS = ("read", "snapshot")  # steps that consume a sensor: need an earlier check_fresh of it
 NAV_STEPS = ("nav_goal", "path_check")  # steps that use the map pose: need an earlier check_fresh of localization
 NAV_SENSOR = "localization"
+PEER_STEPS = ("peer_check_fresh", "peer_snapshot")  # A11: a verification source's sensor, read-only
 MAX_TIMEOUT_MS = 60000  # transport bound of one MCP read, not a car limit
 MAX_NAV_TIMEOUT_MS = 120000  # one nav mission; the proto took 9-17 s per goal on the arena floor
 MAX_WAIT_S = 60.0
@@ -95,8 +101,25 @@ def _sensor_args(where, args, sensors, kind=None):
     return problems
 
 
+def _peer_args(where, step, body):
+    args = step.args
+    problems = _keys(where, args, ("robot", "sensor", "timeout_ms"))
+    robot, sensor = args.get("robot"), args.get("sensor")
+    if "robot" in args and "sensor" in args:
+        if (robot, sensor) not in body.verification_sources:
+            problems.append(f"{where}: {robot} {sensor} is not a verification source of {body.robot_id}")
+        elif step.primitive == "peer_snapshot" and sensor != "camera":
+            problems.append(f"{where}: peer_snapshot needs a camera source, not {sensor}")
+    t = args.get("timeout_ms")
+    if "timeout_ms" in args and not (isinstance(t, int) and not isinstance(t, bool) and 0 < t <= MAX_TIMEOUT_MS):
+        problems.append(f"{where}: timeout_ms {t!r} must be an integer in (0, {MAX_TIMEOUT_MS}]")
+    return problems
+
+
 def _arg_problems(where, step, body, sensors):
     p, args = step.primitive, step.args
+    if p in PEER_STEPS:
+        return _peer_args(where, step, body)
     if p in ("read", "check_fresh"):
         return _sensor_args(where, args, sensors)
     if p == "snapshot":
@@ -153,10 +176,10 @@ def plan_problems(plan, body):
     if plan.body_digest != body.digest:
         problems.append(f"body_digest {plan.body_digest[:12]} is not this body's {body.digest[:12]}")
     sensors = _sensors(body)
-    fresh = set()
+    fresh, peer_fresh = set(), []
     for step in plan.steps:
         where = f"step {step.id} ({step.primitive})"
-        if step.primitive not in PRIMITIVES and step.primitive not in LOCAL_STEPS:
+        if step.primitive not in PRIMITIVES + LOCAL_STEPS + PEER_STEPS:
             problems.append(f"{where}: unknown primitive {step.primitive}")
             continue
         if step.primitive in PRIMITIVES and step.primitive not in body.primitives:
@@ -164,7 +187,14 @@ def plan_problems(plan, body):
             continue
         problems += _arg_problems(where, step, body, sensors)
         sensor = step.args.get("sensor")
-        if step.primitive == "check_fresh":
+        if step.primitive in PEER_STEPS:
+            pair = (step.args.get("robot"), sensor)
+            if step.primitive == "peer_check_fresh":
+                peer_fresh.append(pair)
+            elif pair not in peer_fresh:
+                problems.append(f"{where}: consumes {pair[0]} {pair[1]} before a peer_check_fresh of "
+                                f"{pair[0]} {pair[1]}")
+        elif step.primitive == "check_fresh":
             fresh.add(sensor)
         elif step.primitive in SENSOR_STEPS and sensor not in fresh:
             problems.append(f"{where}: consumes {sensor} before a check_fresh of {sensor}")
