@@ -324,6 +324,10 @@ say "best parking pose: $PARK_ZONE ($PARK_X, $PARK_Y), yaw $OBS_YAW by choice"
 run onobs "$PY" "$HERE/a10_probe.py" goto "$PARK_X" "$PARK_Y" "$OBS_YAW" --car "$OBSERVER" --out "$OUT/park_goto.json" | cut -c1-300
 [ "${PIPESTATUS[0]}" -eq 0 ] || abort "the harness's goal to the parking pose"
 teach place "$OBSERVER" "$PARK_ZONE" || abort "teach place $OBSERVER $PARK_ZONE"
+# a slam_toolbox map save (teach place) stalls the observer's pose for about 1 s, starting up to 2.4 s after it
+# (gated run 7, KNOWN_FLAKES.md): let it pass, then require localization ok before navigate_to's precheck
+sleep 3
+run onobs "$PY" "$HERE/a10_probe.py" wait-loc --ok true --timeout 8 || abort "$OBSERVER's localization after teach"
 say "$OBSERVER parks with its own navigate_to: $OBS_START, then $PARK_ZONE"
 for loc in "$OBS_START" "$PARK_ZONE"; do
   skill "$OBSERVER" navigate_to "{\"location_id\": \"$loc\", \"route_id\": null}" "$OUT/park_$loc.json" --timeout 120
