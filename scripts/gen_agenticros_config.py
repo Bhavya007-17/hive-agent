@@ -10,6 +10,12 @@ passes config_problems() (the gate) before it is printed or written. Files are w
 sorted keys, 2-space indent, trailing newline, no timestamp, absolute path or host name, so regeneration is
 byte-identical.
 
+A11: agenticros/configs/<profile>/<robot_id>.peer.json is the read-only config of a robot that another robot's body
+names in verification_sources (the instance's PeerSensing session reads it for that body). Its profile features are
+the sensors read, never base: Synapse publishes a zero Twist on its own (disconnect, reconnect, shutdown) only for a
+robot it counts as a mobile base (core/src/safety.ts:267-273, :321-380). Its allowlist is PEER_CAPABILITIES, two
+Synapse builtins, and it loads no skill package. Every peer config passes peer_config_problems() (its gate).
+
     python3 scripts/gen_agenticros_config.py [--profile P]                      write the profile's configs
     python3 scripts/gen_agenticros_config.py --check [--profile P]              compare them with the files on disk
     python3 scripts/gen_agenticros_config.py --stdout <robot_id> [--profile P]  print one config
@@ -26,6 +32,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import body
 import car_params
 import fleet
 
@@ -47,6 +54,12 @@ NAV_BY_METHOD = {"slam": NAV_CAPABILITIES, "tracked": ("nav_goal", "path_check")
 EXCLUDED_BUILTINS = ("drive_base", "publish_topic", "navigate_to_place", "measure_depth", "save_place", "list_places")
 SENSOR_BINDINGS = (("camera", "camera.rgb"), ("lidar", "lidar"))  # (feature, Synapse v1 binding key)
 RECONNECT_INTERVAL_MS = 3000
+# A11: the peer config of a verification source (hive_agent.act.agenticros.PEER_CAPABILITIES, cross-checked in
+# scripts/tests): the builtins behind ros2_camera_snapshot and ros2_subscribe_once (core/src/capabilities.ts:118,
+# :175), the only features it may have, and its file name suffix.
+PEER_CAPABILITIES = ("subscribe_once", "take_snapshot")
+PEER_FEATURES = ("camera", "lidar")
+PEER_SUFFIX = ".peer.json"
 
 
 class ConfigError(Exception):
@@ -55,12 +68,22 @@ class ConfigError(Exception):
 
 @dataclass(frozen=True)
 class Outcome:
-    """The generation of one robot's config: its text, or why it was refused."""
+    """The generation of one robot's config (or, with peer_for, of its peer config): its text, or why it was
+    refused."""
 
     robot_id: str
     text: str | None
     refusal: str | None
     placeholder: bool  # refused because the fleet file still has a placeholder for the robot
+    peer_for: tuple[str, ...] = ()  # A11: the robots whose verification_sources name this one
+
+    @property
+    def filename(self):
+        return f"{self.robot_id}{PEER_SUFFIX}" if self.peer_for else f"{self.robot_id}.json"
+
+    @property
+    def label(self):
+        return f"{self.robot_id} (peer of {', '.join(self.peer_for)})" if self.peer_for else self.robot_id
 
 
 # ------------------------------------------------------------------------------- the gate
@@ -155,6 +178,14 @@ def config_problems(config, params):
     end in the segment cmd_vel in any case. teleop.cmdVelTopic and the cmd_vel binding must be the guard's direct
     input, and the allowlist must be ALLOWLIST.
     """
+    return _topic_problems(config, params) + _robot_problems(_robots(config), params)
+
+
+def _robots(config):
+    return config.get("robots") if isinstance(config, dict) else None
+
+
+def _topic_problems(config, params):
     command = params["topics"]["cmd_vel"]
     reasons = [(path, text, _command_topic_reason(text, command)) for path, text in _strings(config)]
     problems = [f"{path} {text!r} {reason}" for path, text, reason in reasons if reason is not None]
@@ -165,7 +196,54 @@ def config_problems(config, params):
     elif fallback != GUARD_DIRECT_TOPIC:
         problems.append(f"teleop.cmdVelTopic must be the guard's direct input {GUARD_DIRECT_TOPIC!r}, "
                         f"got {fallback!r}")
-    return problems + _robot_problems(config.get("robots") if isinstance(config, dict) else None, params)
+    return problems
+
+
+def _peer_robot_problems(robots, params):
+    if not (isinstance(robots, list) and len(robots) == 1 and isinstance(robots[0], dict)):
+        shape = f"{len(robots)} entries" if isinstance(robots, list) else type(robots).__name__
+        return [f"robots must hold exactly one robot (the verification source), got {shape}"]
+    robot, rid = robots[0], params["robot_id"]
+    problems = [] if robot.get("id") == rid else [f"robots[0].id must be {rid!r}, got {robot.get('id')!r}"]
+    if robot.get("namespace") != "":
+        problems.append(f"robots[0].namespace must be '', got {robot.get('namespace')!r}")
+    profile = robot.get("profile")
+    features = profile.get("features") if isinstance(profile, dict) else None
+    if not isinstance(profile, dict):
+        problems.append("robots[0].profile is missing: without one Synapse counts the robot as a mobile base "
+                        "(core/src/safety.ts:267-273) and publishes a zero Twist on its cmd_vel on disconnect")
+    elif isinstance(features, list) and "base" in features:
+        problems.append("robots[0].profile.features must not hold base: Synapse publishes a zero Twist for a base "
+                        "on disconnect, reconnect and shutdown (core/src/safety.ts:321-380)")
+    elif not (isinstance(features, list) and features and set(features) <= set(PEER_FEATURES)):
+        problems.append(f"robots[0].profile.features must be sensors only, a non-empty subset of "
+                        f"{list(PEER_FEATURES)}, got {features!r}")
+    binding = _mapping(_mapping(robot, "profile"), "bindings").get("cmd_vel")
+    if binding != GUARD_DIRECT_TOPIC:
+        problems.append(f"robots[0].profile.bindings.cmd_vel must be the guard's direct input {GUARD_DIRECT_TOPIC!r}, "
+                        f"got {binding!r}")
+    allow = robot.get("capabilities")
+    if not (isinstance(allow, list) and all(isinstance(cap, str) for cap in allow)):
+        problems.append("robots[0].capabilities must be a list (the allowlist); without one Synapse advertises "
+                        "every capability, drive_base included")
+    elif allow != list(PEER_CAPABILITIES):
+        problems.append(f"robots[0].capabilities must be {list(PEER_CAPABILITIES)}, got {allow}")
+    if _mapping(robot, "safety").get("workspaceLimits") is not None:
+        problems.append("robots[0].safety.workspaceLimits only on a robot with localization slam or tracked: a peer "
+                        "config has no nav capability")
+    return problems
+
+
+def peer_config_problems(config, params):
+    """Why a peer config could move the source robot or read more than its sensors; empty when it cannot (its gate).
+
+    The command-topic walk and teleop rule of config_problems(), plus: one robot (params' robot_id, no namespace)
+    whose profile features are sensors only (no base), the guard's direct input as cmd_vel binding, the allowlist
+    exactly PEER_CAPABILITIES, no goal fence, and no skill package."""
+    paths = config.get("skillPaths") if isinstance(config, dict) else None
+    problems = [] if paths == [] else [
+        f"skillPaths must be empty (a peer config loads no skill package: its reads are builtins), got {paths!r}"]
+    return _topic_problems(config, params) + problems + _peer_robot_problems(_robots(config), params)
 
 
 # ------------------------------------------------------------------------------ generating
@@ -205,6 +283,44 @@ def build_config(params):
     return config
 
 
+def build_peer_config(params, sensors):
+    """The read-only config of a verification source (a new dict) from its car_params.resolve() document and the
+    sensor kinds read from it. Raises ConfigError (a sensor the robot lacks, or a refused config)."""
+    rid, topics = params["robot_id"], params["topics"]
+    missing = [sensor for sensor in sensors if sensor not in params["features"]]
+    if missing or not sensors:
+        lacks = " or ".join(missing) if missing else "any sensor"
+        raise ConfigError(f"{rid}: a verification source for {', '.join(sensors) or 'nothing'}, but it has no {lacks}")
+    features = [feature for feature in car_params.FEATURE_ORDER if feature in sensors]
+    camera = topics["camera"] if "camera" in features else ""
+    bindings = {"cmd_vel": GUARD_DIRECT_TOPIC,
+                **{key: topics[feature] for feature, key in SENSOR_BINDINGS if feature in features}}
+    safety = {"maxAngularVelocity": params["caps"]["w_max_radps"], "maxLinearVelocity": params["caps"]["v_max_mps"]}
+    config = {
+        "robot": {"cameraTopic": camera, "name": rid, "namespace": ""},
+        "robots": [{
+            "cameraTopic": camera,
+            "capabilities": list(PEER_CAPABILITIES),
+            "default": True,
+            "id": rid,
+            "kind": params["kind"],
+            "name": rid,
+            "namespace": "",
+            "profile": {"bindings": bindings, "features": features, "schema": PROFILE_SCHEMA},
+            "safety": dict(safety),
+        }],
+        "rosbridge": {"reconnect": True, "reconnectInterval": RECONNECT_INTERVAL_MS, "url": params["rosbridge_url"]},
+        "safety": dict(safety),
+        "skillPaths": [],
+        "teleop": {"cmdVelTopic": GUARD_DIRECT_TOPIC},
+        "transport": {"mode": "rosbridge"},
+    }
+    problems = peer_config_problems(config, params)
+    if problems:
+        raise ConfigError(f"{rid}: peer config refused ({len(problems)} problems): " + "; ".join(problems))
+    return config
+
+
 def render(config):
     """The file text of a config: sorted keys, 2-space indent, trailing newline."""
     return json.dumps(config, indent=2, sort_keys=True, allow_nan=False) + "\n"
@@ -229,9 +345,37 @@ def _outcome(root, profile, robot):
         return Outcome(rid, None, str(exc), robot.get("placeholder") is True)
 
 
+def _peer_requests(root, profile, outcomes):
+    """{source id: (sensor kinds, reader ids)} from the verification_sources of every robot whose own config
+    generates (a robot that cannot run asks for no peer), sources sorted, readers in fleet order."""
+    requests = {}
+    for outcome in (o for o in outcomes if o.text is not None):
+        for source, sensor in body.load(Path(root) / "robots", outcome.robot_id, profile).verification_sources:
+            sensors, readers = requests.get(source, ((), ()))
+            requests[source] = (tuple(sorted({*sensors, sensor})),
+                                readers if outcome.robot_id in readers else (*readers, outcome.robot_id))
+    return dict(sorted(requests.items()))
+
+
+def _peer_outcome(root, profile, robots, source, sensors, readers):
+    try:
+        if source not in robots:
+            raise ConfigError(f"{source} is a verification source of {', '.join(readers)} but no robot of "
+                              f"fleet.{profile}.yaml")
+        params = car_params.resolve(root, source, profile, fence=False)  # a peer has no nav capability to fence
+        return Outcome(source, render(build_peer_config(params, sensors)), None, False, readers)
+    except (car_params.CarParamsError, ConfigError) as exc:
+        return Outcome(source, None, str(exc), robots.get(source, {}).get("placeholder") is True, readers)
+
+
 def generate(root, profile):
-    """One Outcome per robot of the validated fleet.<profile>.yaml, in file order. Raises ConfigError."""
-    return [_outcome(root, profile, robot) for robot in _fleet_robots(root, profile)]
+    """One Outcome per robot of the validated fleet.<profile>.yaml, in file order, then one per verification source
+    (A11 peer configs), sorted. Raises ConfigError."""
+    robots = _fleet_robots(root, profile)
+    outcomes = [_outcome(root, profile, robot) for robot in robots]
+    by_id = {robot["id"]: robot for robot in robots}
+    return outcomes + [_peer_outcome(root, profile, by_id, source, sensors, readers)
+                       for source, (sensors, readers) in _peer_requests(root, profile, outcomes).items()]
 
 
 def one_config(root, profile, robot_id):
@@ -253,11 +397,11 @@ def _rel(profile, name):
 
 def _check_one(outcome, directory, profile):
     """(lines, problem count) of one robot's file against its generated text."""
-    rel, path = _rel(profile, f"{outcome.robot_id}.json"), directory / f"{outcome.robot_id}.json"
+    rel, path = _rel(profile, outcome.filename), directory / outcome.filename
     if outcome.text is None:
         lines = [f"skipped: {outcome.refusal}" if outcome.placeholder
-                 else f"FAIL  {outcome.robot_id} cannot be generated: {outcome.refusal}"]
-        stale = [f"FAIL  stale: {rel} exists but {outcome.robot_id} cannot be generated; delete it"] \
+                 else f"FAIL  {outcome.label} cannot be generated: {outcome.refusal}"]
+        stale = [f"FAIL  stale: {rel} exists but {outcome.label} cannot be generated; delete it"] \
             if path.exists() else []
         return lines + stale, (0 if outcome.placeholder else 1) + len(stale)
     if not path.is_file():
@@ -276,8 +420,8 @@ def check(root, profile):
     directory = _profile_dir(root, profile)
     results = [_check_one(outcome, directory, profile) for outcome in outcomes]
     lines = [line for out, _ in results for line in out]
-    names = {f"{outcome.robot_id}.json" for outcome in outcomes}
-    stray = [f"FAIL  stray: {_rel(profile, p.name)}: no robot of fleet.{profile}.yaml generates it; delete it"
+    names = {outcome.filename for outcome in outcomes}
+    stray =[f"FAIL  stray: {_rel(profile, p.name)}: no robot of fleet.{profile}.yaml generates it; delete it"
              for p in sorted(directory.iterdir()) if p.name not in names] if directory.is_dir() else []
     problems = sum(count for _, count in results) + len(stray)
     checked = sum(1 for outcome in outcomes if outcome.text is not None)
@@ -293,15 +437,15 @@ def write(root, profile):
     directory = _profile_dir(root, profile)
     out = []
     for outcome in (o for o in outcomes if o.text is not None):
-        path, rel = directory / f"{outcome.robot_id}.json", _rel(profile, f"{outcome.robot_id}.json")
+        path, rel = directory / outcome.filename, _rel(profile, outcome.filename)
         if path.is_file() and path.read_bytes() == outcome.text.encode("utf-8"):
             out.append(f"unchanged: {rel}")
             continue
         directory.mkdir(parents=True, exist_ok=True)
         path.write_text(outcome.text, encoding="utf-8", newline="\n")
         out.append(f"wrote: {rel}")
-    err = [f"{o.robot_id} not generated: {o.refusal}" for o in outcomes if o.text is None]
-    names = {f"{o.robot_id}.json" for o in outcomes if o.text is not None}
+    err = [f"{o.label} not generated: {o.refusal}" for o in outcomes if o.text is None]
+    names = {o.filename for o in outcomes if o.text is not None}
     if directory.is_dir():
         err += [f"stray: {_rel(profile, p.name)}: not generated for fleet.{profile}.yaml; delete it"
                 for p in sorted(directory.iterdir()) if p.name not in names]

@@ -54,6 +54,9 @@ AGENTICROS_CAPABILITIES = ("gripper_set", "list_topics", "nav_goal", "path_check
 # tracked (A10): another car's lidar tracks this one (localization.observer names it) and the agent machine's peer
 # localizer (hive_car_stack peer_localizer) publishes the same two topics plus /hive/track_state in its domain.
 LOCALIZATION_METHODS = ("none", "slam", "tracked")
+# A11: the sensor kinds of another robot a peer session (hive_agent.act.agenticros.PeerSensing) reads for a body that
+# names them in verification_sources: its camera (the peer tools are ros2_camera_snapshot and ros2_subscribe_once).
+VERIFICATION_SENSORS = ("camera",)
 # The pseudo-sensors each method gives: (id, kind, topic, type, rate_hz). The topics are the nav stack's
 # (scripts/nav_params.py POSE_TOPIC / STATE_TOPIC, cross-checked in scripts/tests); a body sensor id is its kind
 # prefix (lidar, camera...), so these ids never collide with one. A tracked robot_pose comes once per measurement
@@ -523,8 +526,23 @@ class AgenticRos(_Model):
         return _unique(values, "capability")
 
 
-class Body(_Model):
-    """One robot body file (hive.body.v1), or a body with its overlays applied."""
+class VerificationSource(_Model):
+    """A11: another robot's sensor that checks this body's work (a pick or a place) from outside, read-only."""
+
+    robot: str
+    sensor: Literal[VERIFICATION_SENSORS]
+
+    @field_validator("robot")
+    @classmethod
+    def _robot(cls, value):
+        if not _ROBOT_ID_RE.fullmatch(value):
+            raise ValueError(f"must match ^{ROBOT_ID_PATTERN}$, got {value!r}")
+        return value
+
+
+class Body(_Sparse):
+    """One robot body file (hive.body.v1), or a body with its overlays applied. verification_sources (A11) is its
+    only optional key, left out of a dump while absent: a body without it keeps its digest."""
 
     schema_: Literal[SCHEMA] = Field(alias="schema")
     sources: dict[str, Source]
@@ -540,6 +558,16 @@ class Body(_Model):
     safety: Safety
     places: Places
     agenticros: AgenticRos
+    verification_sources: list[VerificationSource] | None = None
+
+    @field_validator("verification_sources")
+    @classmethod
+    def _verification_sources(cls, values):
+        if values is None:
+            raise ValueError("must be a list of {robot, sensor}, not null: leave it out")
+        if not values:
+            raise ValueError("must not be empty: leave it out")
+        return values
 
     @field_validator("sources")
     @classmethod
@@ -572,11 +600,16 @@ class Body(_Model):
 
 def body_problems(body):
     """The rules across groups: kinds unique, morphology, skill requirements, declared sources are listed, a
-    tracked body's observer is another robot."""
+    tracked body's observer is another robot, a verification source is another robot's and is listed once."""
     problems = []
     if body.localization.observer == body.identity.robot_id:
         problems.append(f"localization.observer {body.localization.observer!r} is this robot: "
                         "a body cannot track itself")
+    pairs = [(source.robot, source.sensor) for source in body.verification_sources or ()]
+    problems += [f"verification source {robot} {sensor} is listed twice"
+                 for robot, sensor in dict.fromkeys(pairs) if pairs.count((robot, sensor)) > 1]
+    problems += [f"verification source {robot!r} is this robot: a body reads its own sensors itself"
+                 for robot in dict.fromkeys(robot for robot, _ in pairs) if robot == body.identity.robot_id]
     for group, items in (("sensor", body.sensors), ("actuator", body.actuators)):
         kinds = [item.kind for item in items]
         problems += [f"{group} kind {kind} is listed twice (kinds are unique)"

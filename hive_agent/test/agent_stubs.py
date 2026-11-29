@@ -19,7 +19,7 @@ class StubBody:
     def __init__(self, robot_id, *, skills=None, unknown=None, primitives=("read", "check_fresh", "timed_move",
                                                                             "stop", "wait"),
                  sensors=(("scanner", "/scan", "sensor_msgs/msg/LaserScan"),), parked_at="dock", localization="none",
-                 observer=None):
+                 observer=None, verification_sources=()):
         self.robot_id = robot_id
         self.profile = "laptop"
         self.digest = "d" * 64
@@ -30,6 +30,7 @@ class StubBody:
         self._sensors = sensors
         self.localization = localization
         self.observer = observer
+        self.verification_sources = tuple(verification_sources)
         self.facts = {}
         for sid, topic, mtype in sensors:
             self.facts[f"{sid}.topic"] = StubFact(topic)
@@ -103,4 +104,30 @@ class FakeCar:
         return self.client
 
     async def __aexit__(self, *exc):
+        return False
+
+
+class FakePeer:
+    """peer factory for Instance (A11): a stand-in for act/agenticros.PeerSensing with a pid; fail: never starts."""
+
+    def __init__(self, source, *, peer_for, fail=False):
+        self.robot_id, self.peer_for = source, peer_for
+        self.fail = fail
+        self.pid = None
+        self.sessions = 0
+        self.closed = 0
+
+    def __call__(self):
+        return self
+
+    async def __aenter__(self):
+        self.sessions += 1
+        if self.fail:
+            raise RuntimeError("peer server down")
+        self.pid = 5000 + self.sessions
+        return self
+
+    async def __aexit__(self, *exc):
+        self.pid = None
+        self.closed += 1
         return False

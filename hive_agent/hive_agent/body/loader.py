@@ -239,6 +239,11 @@ class LoadedBody:
         """The robot_id whose lidar tracks this body (localization tracked), else None."""
         return self.model.localization.observer
 
+    @property
+    def verification_sources(self):
+        """A11: the (robot_id, sensor kind) pairs a peer session reads for this body, in file order; () for none."""
+        return tuple((source.robot, source.sensor) for source in self.model.verification_sources or ())
+
     def pose_sensors(self):
         """(id, kind, topic, type, rate_hz) of each pose pseudo-sensor the localization method gives."""
         return schema.POSE_SENSORS[self.localization]

@@ -19,7 +19,7 @@ from hive_interfaces.action import ExecuteSkill  # noqa: E402
 from hive_interfaces.srv import FleetControl  # noqa: E402
 from std_srvs.srv import Trigger  # noqa: E402
 
-from agent_stubs import FakeCar, StubBody  # noqa: E402
+from agent_stubs import FakeCar, FakePeer, StubBody  # noqa: E402
 from hive_agent.core.instance import Instance  # noqa: E402
 
 ROBOT = "robot_t"
@@ -27,14 +27,14 @@ _ids = itertools.count(1)
 
 
 class Harness:
-    def __init__(self, body, *, conformance=True, skills=None):
+    def __init__(self, body, *, conformance=True, skills=None, peer_factories=None):
         self.ctx = rclpy.Context()
         # 40-69: the DDS ports of high domains (Cyclone 7400 + 250 * id) fall in WSL's and, with mirrored
         # networking, Windows' dynamic port ranges, and node creation fails now and then (domain 192: 3 of 120)
         rclpy.init(context=self.ctx, domain_id=random.randint(40, 69))
         self.car = FakeCar()
         self.inst = Instance(robot_id=ROBOT, body=body, profile="laptop", car_factory=self.car,
-                             conformance=conformance, context=self.ctx, skills=skills)
+                             conformance=conformance, context=self.ctx, skills=skills, peer_factories=peer_factories)
         self.inst.start()
         self.node = rclpy.create_node("test_client", context=self.ctx)
         self.action = ActionClient(self.node, ExecuteSkill, f"/{ROBOT}/execute_skill")
@@ -382,3 +382,29 @@ def test_a_timeout_never_runs_the_finalizer():
         assert not [c for c in harness.car.client.calls if c[0] == "finalize"]
     finally:
         harness.close()
+
+
+# --------------------------------------------------------------------------- the peer session (A11)
+
+
+def test_a_skill_gets_the_peer_session_and_sets_the_carried_belief():
+    from hive_agent.core.outcome import Outcome
+    peer, seen = FakePeer("camera_t", peer_for=ROBOT), {}
+
+    async def skill(ctx, params):
+        seen["peer"], seen["other"] = ctx.peer("camera_t"), ctx.peer("lidar_t")
+        ctx.set_carried("red_block_1")
+        return Outcome("succeeded", {"object_id": "red_block_1", "held": True, "location_id": "dock"})
+    body = StubBody(ROBOT, skills={"pick_t": ["read"]}, verification_sources=(("camera_t", "camera"),))
+    harness = Harness(body, skills={"pick_t": (lambda params: None, skill)}, peer_factories={"camera_t": peer})
+    try:
+        harness.reset()
+        wait_for(lambda: harness.inst.peer_session("camera_t") is peer, 10)
+        status, res = harness.goal(skill="pick_t", params={}).result()
+        assert res.status == "succeeded", res
+        assert seen == {"peer": peer, "other": None}
+        ok, st = harness.call("status")
+        assert ok and st["carried_object"] == "red_block_1"
+    finally:
+        harness.close()
+    assert (peer.sessions, peer.closed) == (1, 1)  # the exit closes the peer session

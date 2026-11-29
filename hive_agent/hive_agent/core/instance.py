@@ -3,7 +3,8 @@
     ros2 run hive_agent instance --robot <id> [--root <repo>] [--conformance] [--log-dir DIR]
 
 Threads: an rclpy MultiThreadedExecutor (its own thread) owns the action server and the services; one asyncio
-loop thread owns the car's AgenticROS session (act/agenticros.py), the health poller and the skill coroutines.
+loop thread owns the car's AgenticROS session (act/agenticros.py), the read-only peer sessions to the body's
+verification sources (A11, act/agenticros.PeerSensing), the health poller and the skill coroutines.
 They meet through run_coroutine_threadsafe; a cancel is the skill context's threading.Event plus task.cancel().
 The goal callback never calls MCP: it judges the cached health snapshot (core/health.py).
 
@@ -42,6 +43,8 @@ CANCEL_GRACE_S = 2.0
 FINALIZE_TIMEOUT_S = 45.0  # a skill's cancel finalizer (map_area: one save_map, SAVE_MAP_TIMEOUT_S 30, + margin)
 EXIT_GOAL_WAIT_S = 10.0
 SPIN_JOIN_TIMEOUT_S = 5.0
+PEER_CHECK_S = 2.0  # A11: how often a peer session's server is checked alive (the health poll period)
+PEER_RETRY_S = 2.0  # the wait before a peer session that ended or did not start is opened again
 
 
 # ------------------------------------------------------------------------------- the car side
@@ -101,6 +104,22 @@ def default_car_factory(root, robot_id, profile, body, log_dir, environ):
     return factory
 
 
+def default_peer_factories(root, robot_id, profile, body, log_dir, environ):
+    """A11: {source robot id: function returning a read-only PeerSensing session to it}, one per robot the body names
+    in verification_sources (file order), each on the source's generated peer config <source>.peer.json."""
+    root = Path(root).resolve()
+    out = {}
+    for source in dict.fromkeys(robot for robot, _ in body.verification_sources):
+        spec = ar.server_spec(agenticros_server(environ),
+                              root / "agenticros" / "configs" / profile / f"{source}.peer.json", root, environ)
+        log_path = Path(log_dir) / f"{robot_id}.peer-{source}.agenticros.log"
+
+        def factory(source=source, spec=spec, log_path=log_path):
+            return ar.PeerSensing(source, spec, peer_for=robot_id, log_path=log_path)
+        out[source] = factory
+    return out
+
+
 # ------------------------------------------------------------------------------- the instance
 
 
@@ -108,7 +127,7 @@ class Instance:
     """The ExecuteSkill server of one robot body. start() / shutdown(); see the module docstring."""
 
     def __init__(self, *, robot_id, body, profile, car_factory, conformance=False, context=None, root=None,
-                 logger=None, skills=None, lease=False):
+                 logger=None, skills=None, lease=False, peer_factories=None):
         self.robot_id = robot_id
         self.body = body
         self.profile = profile
@@ -132,6 +151,9 @@ class Instance:
         self._lease = bool(lease)  # A10: the robot is an observer (some body names it): it reads the lease
         self._seq = ar.SeqSource()
         self._client = None
+        # A11: source robot id -> function returning its read-only peer session (default_peer_factories)
+        self._peer_factories = dict(peer_factories or {})
+        self._peers = {}
         self._capabilities = ()
         self._snapshot = None
         self._exiting = threading.Event()
@@ -220,9 +242,39 @@ class Instance:
         asyncio.set_event_loop(self._loop)
         self._stop_loop = asyncio.Event()
         try:
-            self._loop.run_until_complete(self._car_main())
+            self._loop.run_until_complete(self._loop_main())
         finally:
             self._loop.close()
+
+    async def _loop_main(self):
+        await asyncio.gather(self._car_main(),
+                             *(self._peer_main(source, factory) for source, factory in self._peer_factories.items()))
+
+    async def _peer_main(self, source, factory):
+        """A11: keep one read-only peer session to a verification source open, restart it when it ends. Skills get
+        it through SkillContext.peer, which only reads (act/agenticros.PeerSensing)."""
+        while not self._stop_loop.is_set():
+            try:
+                async with factory() as peer:
+                    self._peers[source] = peer
+                    while not self._stop_loop.is_set() and peer.pid is not None:
+                        await self._wait_stop(PEER_CHECK_S)
+            except Exception as exc:  # noqa: BLE001 - the peer is down: report it, retry
+                self._info(f"peer session to {source} ended: {exc!r}")
+            finally:
+                self._peers.pop(source, None)
+            await self._wait_stop(PEER_RETRY_S)
+
+    async def _wait_stop(self, seconds):
+        try:
+            await asyncio.wait_for(self._stop_loop.wait(), seconds)
+        except asyncio.TimeoutError:
+            pass
+
+    def peer_session(self, source):
+        """The running peer session to source, None when it is not up (never a session whose server died)."""
+        peer = self._peers.get(source)
+        return peer if peer is not None and peer.pid is not None else None
 
     async def _car_main(self):
         while not self._stop_loop.is_set():
@@ -339,7 +391,8 @@ class Instance:
         progress = queue.SimpleQueue()
         ctx = SkillContext(progress=progress.put, client=self._client, attempt_id=env.attempt_id, run_id=env.run_id,
                            publish_plan=self._publish_plan, health=self._health_json, beliefs=self.state.beliefs,
-                           set_location=self.state.set_location, next_seq=self._seq.next)
+                           set_location=self.state.set_location, next_seq=self._seq.next, peer=self.peer_session,
+                           set_carried=self.state.set_carried)
         future = asyncio.run_coroutine_threadsafe(self._skill_fn(env.skill)(ctx, dict(env.params)), self._loop)
         reason, outcome = None, None
         while outcome is None and reason is None:
@@ -482,7 +535,9 @@ class Instance:
             "body_digest": self.body.digest, "body": self.body.summary(),
             "conformance_enabled": self.conformance,
             "agenticros": {"server_running": client is not None and client.pid is not None,
-                           "capabilities": list(self._capabilities)},
+                           "capabilities": list(self._capabilities),
+                           "peers": {source: {"server_running": self.peer_session(source) is not None}
+                                     for source in self._peer_factories}},
             "health": {"problems": list(self.health_view().problems),
                        "snapshot": None if snap is None else snap.as_dict(now)},
             "run": {"run_id": self.state.run_id, "current_attempt_id": self.state.active},
@@ -606,9 +661,10 @@ def _serve(args, root, profile, body, log_dir, environ, lease=False):
         signal.signal(sig, lambda *_: stop.set())
     rclpy.init(args=None, signal_handler_options=SignalHandlerOptions.NO)
     factory = default_car_factory(root, args.robot, profile, body, log_dir, environ)
+    peers = default_peer_factories(root, args.robot, profile, body, log_dir, environ)
     inst = Instance(robot_id=args.robot, body=body, profile=profile, car_factory=factory,
                     conformance=args.conformance, root=root, skills=skill_table(root, args.robot, profile, body, environ),
-                    lease=lease)
+                    lease=lease, peer_factories=peers)
     try:
         inst.start()
         while not stop.wait(0.2) and inst.spinning():

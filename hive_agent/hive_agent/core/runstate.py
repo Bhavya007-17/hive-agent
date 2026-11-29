@@ -41,6 +41,13 @@ class RunState:
         with self._lock:
             self._beliefs = {**self._beliefs, "location_id": location_id}
 
+    def set_carried(self, object_id):
+        """The carried belief (A11): the object id a verifier showed held, or None once one showed it released."""
+        if object_id is not None and not (isinstance(object_id, str) and object_id):
+            raise ValueError(f"object_id {object_id!r} is not an object id or None")
+        with self._lock:
+            self._beliefs = {**self._beliefs, "carried_object": object_id}
+
     def admit(self, attempt_id, decide):
         """Run decide(RunView) under the lock: store its Rejection, or mark attempt_id seen and active."""
         with self._lock:

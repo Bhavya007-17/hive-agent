@@ -132,3 +132,6 @@ places:
 agenticros:
   kind: rover
   capabilities: [gripper_set, list_topics, nav_goal, path_check, subscribe_once, take_snapshot, timed_move]
+verification_sources:
+  # A11: the car has no camera: camera_01's, read through a read-only peer session, checks every pick and place
+  - {robot: camera_01, sensor: camera}

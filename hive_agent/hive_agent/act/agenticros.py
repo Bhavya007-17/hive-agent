@@ -92,7 +92,11 @@ _TOOLS = frozenset({
     "ros2_list_robots", "ros2_list_capabilities", "ros2_list_topics", "ros2_subscribe_once", "ros2_camera_snapshot",
     "ros2_publish", "ros2_estop", "ros2_service_call", "run_mission", "mission_cancel",
 })
-_TOPIC = re.compile(r"/[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*")
+# A11: the only tools a PeerSensing session calls (a verification source's camera, read for another body), and the
+# capability allowlist its server's config must hold (scripts/gen_agenticros_config.py writes <id>.peer.json).
+PEER_TOOLS = frozenset({"ros2_camera_snapshot", "ros2_subscribe_once"})
+PEER_CAPABILITIES = ("subscribe_once", "take_snapshot")
+_TOPIC =re.compile(r"/[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*")
 _MSG_TYPE = re.compile(r"[A-Za-z][A-Za-z0-9_]*/msg/[A-Za-z][A-Za-z0-9_]*")
 _MISSION_ID = re.compile(r"[A-Za-z0-9_-]{8,80}")  # run_mission's mission_id (AgenticROS HIVE agent patch v2)
 _SRV_TYPE = re.compile(r"[A-Za-z][A-Za-z0-9_]*/srv/[A-Za-z][A-Za-z0-9_]*")
@@ -435,28 +439,27 @@ class AgenticRos:
     before aclose(): the session's task groups live in that task from start() to aclose(). Use `async with` in a task
     that lives as long as the car is driven. Calls may come from any task and may overlap (there is no lock)."""
 
+    _tools = _TOOLS  # the gate of _call(): any other tool name raises before the server
+
     def __init__(self, robot_id, server, *, log_path, publish_allowlist, cmd_vel_binding=GUARD_DIRECT_TOPIC,
                  timeouts=Timeouts(), service_allowlist=MappingProxyType({})):
-        if not isinstance(robot_id, str) or not _ROBOT_ID.fullmatch(robot_id):
-            raise ValueError(
-                f"robot_id must be an id like robot_a (lower-case letters, digits, _), not {_short(robot_id)}"
-            )
-        if not isinstance(server, ServerSpec):
-            raise ValueError(f"server must be a ServerSpec (see server_spec()), not {_kind(server)}")
-        if not isinstance(timeouts, Timeouts):
-            raise ValueError(f"timeouts must be a Timeouts, not {_kind(timeouts)}")
+        _check_session(robot_id, server, timeouts)
         allowlist = _checked_allowlist(publish_allowlist)
         if not isinstance(cmd_vel_binding, str) or allowlist.get(cmd_vel_binding) != GUARD_DIRECT_TYPE:
             raise ValueError(
                 f"cmd_vel_binding must be a {GUARD_DIRECT_TYPE} topic of the publish allowlist (the cmd guard input "
                 f"the server's estop publishes on), not {_short(cmd_vel_binding)}"
             )
+        self._setup(robot_id, server, log_path, timeouts, allowlist, _checked_service_allowlist(service_allowlist),
+                    cmd_vel_binding)
+
+    def _setup(self, robot_id, server, log_path, timeouts, allowlist, services, binding):
         self._robot_id = robot_id
         self._spec = server
         self._log_path = Path(log_path)
         self._allowlist = allowlist
-        self._services = _checked_service_allowlist(service_allowlist)
-        self._binding = cmd_vel_binding
+        self._services = services
+        self._binding = binding
         self._timeouts = timeouts
         self._server = None
         self._ready = False
@@ -715,8 +718,10 @@ class AgenticRos:
         started = time.monotonic()
         failure = None
         try:
-            if tool not in _TOOLS:
-                raise _ToolNotAllowed(f"tool {_short(tool)} is not one this client calls ({', '.join(sorted(_TOOLS))})")
+            if tool not in self._tools:
+                raise _ToolNotAllowed(
+                    f"tool {_short(tool)} is not one this client calls ({', '.join(sorted(self._tools))})"
+                )
             arguments, timeout_s = prepare(raw)
             result = await self._send(tool, arguments, timeout_s, server or self._live(tool), allow_error)
             return _parsed(tool, parse, result)
@@ -781,11 +786,16 @@ class AgenticRos:
             "ms": round((time.monotonic() - started) * 1000, 1),
             "ok": failure is None,
             "error": None if failure is None else _log_error(failure),
+            **self._log_extra(),
         }
         try:
             _append_line(self._log_path, json.dumps(line) + "\n")
         except OSError as exc:
             _LOG.error("could not write the call log %s: %s", self._log_path, exc)
+
+    def _log_extra(self):
+        """Keys a subclass adds to each call-log line; none for a car's own session."""
+        return {}
 
     async def _list_capabilities(self, server):
         raw = {"robot_id": self._robot_id}
@@ -914,6 +924,108 @@ class AgenticRos:
             published = _published_by(capability, implementation, inputs)
             problem = None if published is None else self._allowlist_problem(*published)
         return None if problem is None else f"step {sid} ({capability}): {problem}"
+
+
+class PeerSensing(AgenticRos):
+    """A11: a read-only session to another car's AgenticROS server, for the body that names one of that car's sensors
+    as a verification source (body schema verification_sources). It calls only PEER_TOOLS (snapshot() and read());
+    every other method raises ValueError before the server, its publish and service allowlists are empty, and each
+    call-log line also holds peer_for, the body the read is for.
+
+    The server must not publish on its own either. Synapse publishes a zero Twist on the cmd_vel binding of every robot
+    with a mobile base when its rosbridge drops, when it reconnects and when the server shuts down
+    (core/src/safety.ts:321-380, transport-pool.ts:105-115 and :155-170), and a robot has a mobile base when its
+    profile.features hold "base", or when it has no profile (safety.ts:267-273). So start() reads the config before
+    the server is spawned and refuses any but peer_config_problem()'s: exactly this robot, sensor features only, the
+    capability allowlist PEER_CAPABILITIES, every cmd_vel fallback on the guard input. Identity comes from that config:
+    ros2_list_robots is not a peer tool."""
+
+    _tools = PEER_TOOLS
+
+    def __init__(self, robot_id, server, *, peer_for, log_path, timeouts=Timeouts()):
+        _check_session(robot_id, server, timeouts)
+        if not isinstance(peer_for, str) or not _ROBOT_ID.fullmatch(peer_for):
+            raise ValueError(f"peer_for must be the id of the body the reads are for, not {_short(peer_for)}")
+        if peer_for == robot_id:
+            raise ValueError(f"{robot_id} cannot be its own peer: a body reads its own sensors through AgenticRos")
+        empty = MappingProxyType({})
+        self._setup(robot_id, server, log_path, timeouts, empty, empty, GUARD_DIRECT_TOPIC)
+        self._peer_for = peer_for
+
+    @property
+    def peer_for(self):
+        return self._peer_for
+
+    def _log_extra(self):
+        return {"peer_for": self._peer_for}
+
+    def _preflight(self):
+        super()._preflight()
+        path = self._spec.config_path
+        try:
+            problem = peer_config_problem(json.loads(path.read_text(encoding="utf-8")), self._robot_id)
+        except (OSError, ValueError) as exc:  # json.JSONDecodeError and UnicodeDecodeError are ValueErrors
+            problem = f"it is no JSON config ({type(exc).__name__}: {_short_text(str(exc), 120)})"
+        if problem is not None:
+            raise _cannot_start(f"peer session of {self._robot_id} for {self._peer_for}: {path}: {problem}")
+
+    async def _checked_server(self, server):
+        """No capabilities: a peer server is checked by its config (_preflight) and its two read tools."""
+        await server.session.initialize()
+        offered = {tool.name for tool in (await server.session.list_tools()).tools}
+        missing = sorted(PEER_TOOLS - offered)
+        if missing:
+            raise _cannot_start(f"the peer server offers no {', '.join(missing)}: is it AgenticROS at the pinned "
+                                "version?")
+        return MappingProxyType({})
+
+
+def peer_config_problem(config, robot_id):
+    """Why a Synapse config is not a safe peer config of robot_id (see PeerSensing), or None."""
+    robots = config.get("robots") if isinstance(config, dict) else None
+    if not isinstance(robots, list) or len(robots) != 1 or not isinstance(robots[0], dict):
+        return f"robots must hold exactly one robot ({robot_id}), got {_short(robots)}"
+    robot = robots[0]
+    if robot.get("id") != robot_id:
+        return f"the config's robot is {_short(robot.get('id'))}, not {robot_id}"
+    if robot.get("namespace") not in ("", None):
+        return f"robot {robot_id} has namespace {_short(robot.get('namespace'))}: it must be empty"
+    if not isinstance(robot.get("profile"), dict):
+        return (f"robot {robot_id} has no profile: Synapse then counts it as a mobile base "
+                "(core/src/safety.ts:267-273) and publishes a zero Twist for it on its own")
+    features = robot["profile"].get("features")
+    if not isinstance(features, list):
+        return f"profile.features must be a list of sensor features, got {_short(features)}"
+    if "base" in features:
+        return (f"robot {robot_id} has the feature base: Synapse would publish a zero Twist on its cmd_vel binding on "
+                "its own (rosbridge drop, reconnect, shutdown: core/src/safety.ts:321-380); a peer config lists "
+                "sensors only")
+    others = sorted(set(features) - {"camera", "lidar"}, key=str)
+    if others:
+        return f"profile.features must be sensor features (camera, lidar) only, got {_short(others)}"
+    binding = _nested(robot, "profile", "bindings", "cmd_vel")
+    if binding != GUARD_DIRECT_TOPIC:
+        return (f"profile.bindings.cmd_vel must be the guard input {GUARD_DIRECT_TOPIC} (unset, Synapse falls back to "
+                f"the literal /cmd_vel: core/src/robot-profile.ts:202-205), got {_short(binding)}")
+    fallback = _nested(config, "teleop", "cmdVelTopic")
+    if fallback != GUARD_DIRECT_TOPIC:
+        return f"teleop.cmdVelTopic must be the guard input {GUARD_DIRECT_TOPIC}, got {_short(fallback)}"
+    if robot.get("capabilities") != list(PEER_CAPABILITIES):
+        return (f"capabilities must be exactly {list(PEER_CAPABILITIES)} (the allowlist), got "
+                f"{_short(robot.get('capabilities'))}")
+    return None
+
+
+def _check_session(robot_id, server, timeouts):
+    """ValueError unless the values every session takes are well formed."""
+    if not isinstance(robot_id, str) or not _ROBOT_ID.fullmatch(robot_id):
+        raise ValueError(
+            f"robot_id must be an id like robot_a (lower-case letters, digits, _), not {_short(robot_id)}"
+        )
+    if not isinstance(server, ServerSpec):
+        raise ValueError(f"server must be a ServerSpec (see server_spec()), not {_kind(server)}")
+    if not isinstance(timeouts, Timeouts):
+        raise ValueError(f"timeouts must be a Timeouts, not {_kind(timeouts)}")
 
 
 # -------------------------------------------------------------------------------------------- the session

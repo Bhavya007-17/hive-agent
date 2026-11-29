@@ -468,3 +468,10 @@ def test_real_bodies_copied_give_the_same_digest(tmp_path):
                 == load_body(REPO / "robots", robot_id, "laptop").digest)
     write_yaml(tmp_path / "unused.yaml", {"a": 1})  # a stray file elsewhere changes nothing
     assert set(CAPABILITIES) == {"gripper_set", "list_topics", "subscribe_once", "take_snapshot", "timed_move"}
+
+
+def test_a_loaded_body_names_its_verification_sources(tmp_path):
+    """A11: (robot, sensor) pairs a peer session reads for this body; none when the body names none."""
+    assert load(tmp_path / "none").verification_sources == ()
+    lb = load(tmp_path / "one", base=with_top(body(), verification_sources=[{"robot": "camera_x", "sensor": "camera"}]))
+    assert lb.verification_sources == (("camera_x", "camera"),)

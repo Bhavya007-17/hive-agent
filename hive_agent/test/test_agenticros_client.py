@@ -1347,3 +1347,157 @@ def test_a_sigkilled_client_process_leaves_no_server(tmp_path):
     finally:
         if holder.poll() is None:
             holder.kill()
+
+
+# ------------------------------------------------------------------ A11: the read-only peer session
+
+PEER, BODY = "robot_b", ROBOT  # the verification source's server, and the body it reads for
+PEER_CAMERA = "/camera/image_raw"
+
+
+def peer_config(**changes):
+    """A peer config as scripts/gen_agenticros_config.py writes it, then changed: {dotted path: value}, None deletes."""
+    robot = {
+        "cameraTopic": PEER_CAMERA, "capabilities": ["subscribe_once", "take_snapshot"], "default": True, "id": PEER,
+        "kind": "rover", "name": PEER, "namespace": "",
+        "profile": {"bindings": {"camera.rgb": PEER_CAMERA, "cmd_vel": ar.GUARD_DIRECT_TOPIC}, "features": ["camera"],
+                    "schema": "synapse.profile.v1"},
+        "safety": {"maxAngularVelocity": 2.0, "maxLinearVelocity": 0.3},
+    }
+    config = {
+        "robot": {"cameraTopic": PEER_CAMERA, "name": PEER, "namespace": ""}, "robots": [robot],
+        "rosbridge": {"reconnect": True, "reconnectInterval": 3000, "url": "ws://127.0.0.1:9091"},
+        "safety": {"maxAngularVelocity": 2.0, "maxLinearVelocity": 0.3}, "skillPaths": ["agenticros/skills/hive-rc"],
+        "teleop": {"cmdVelTopic": ar.GUARD_DIRECT_TOPIC}, "transport": {"mode": "rosbridge"},
+    }
+    for path, value in changes.items():
+        doc, *keys, last = [config, *path.split(".")]
+        for key in keys:
+            doc = doc[int(key)] if isinstance(doc, list) else doc[key]
+        if value is None:
+            del doc[last]
+        else:
+            doc[last] = value
+    return config
+
+
+def make_peer(tmp_path, scenario=None, *, config=None, peer_for=BODY):
+    spec = make_spec(tmp_path, scenario)
+    spec.config_path.write_text(json.dumps(peer_config() if config is None else config))
+    return ar.PeerSensing(PEER, spec, peer_for=peer_for, log_path=tmp_path / "logs" / "calls.jsonl",
+                          timeouts=TESTING)
+
+
+def test_the_peer_tools_are_the_two_reads():
+    assert ar.PEER_TOOLS == frozenset({"ros2_camera_snapshot", "ros2_subscribe_once"})
+    assert ar.PEER_CAPABILITIES == ("subscribe_once", "take_snapshot")
+
+
+@pytest.mark.parametrize("peer_for, expect", [
+    (PEER, "its own peer"), ("Robot-A", "peer_for"), (None, "peer_for"),
+])
+def test_a_peer_session_must_name_another_body(tmp_path, peer_for, expect):
+    with pytest.raises(ValueError, match=expect):
+        make_peer(tmp_path, peer_for=peer_for)
+
+
+BAD_PEER_CONFIGS = [
+    pytest.param({"robots.0.profile.features": ["base", "camera"]}, "feature base", id="mobile_base"),
+    pytest.param({"robots.0.profile": None}, "profile", id="no_profile_is_a_base"),
+    pytest.param({"robots.0.profile.features": "camera"}, "features", id="features_not_a_list"),
+    pytest.param({"robots.0.profile.bindings.cmd_vel": "/cmd_vel"}, "cmd_vel", id="binding_car_topic"),
+    pytest.param({"robots.0.profile.bindings.cmd_vel": None}, "cmd_vel", id="no_binding_means_literal_cmd_vel"),
+    pytest.param({"teleop": None}, "teleop.cmdVelTopic", id="no_teleop_fallback"),
+    pytest.param({"robots.0.capabilities": ["subscribe_once", "take_snapshot", "timed_move"]}, "capabilities",
+                 id="a_moving_capability"),
+    pytest.param({"robots.0.capabilities": None}, "capabilities", id="no_capability_allowlist"),
+    pytest.param({"robots.0.id": "robot_c"}, "robot_c", id="another_cars_config"),
+    pytest.param({"robots.0.namespace": "ns"}, "namespace", id="namespace"),
+    pytest.param({"robots": []}, "exactly one", id="no_robot"),
+]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("changes, expect", BAD_PEER_CONFIGS)
+async def test_a_peer_config_that_could_publish_is_refused_before_the_server_starts(tmp_path, changes, expect):
+    peer = make_peer(tmp_path, config=peer_config(**changes))
+    with pytest.raises(ar.AgenticRosError) as info:
+        await peer.start()
+    assert_code(info, ar.SERVICE_UNAVAILABLE, expect, "peer")
+    assert not peer.stderr_path.exists(), "the server was spawned"
+    assert server_pids(tmp_path) == []
+
+
+@pytest.mark.anyio
+async def test_a_two_robot_peer_config_is_refused(tmp_path):
+    config = peer_config()
+    config["robots"].append({**config["robots"][0], "id": "robot_c", "name": "robot_c"})
+    peer = make_peer(tmp_path, config=config)
+    with pytest.raises(ar.AgenticRosError) as info:
+        await peer.start()
+    assert_code(info, ar.SERVICE_UNAVAILABLE, "exactly one")
+    assert not peer.stderr_path.exists()
+
+
+@pytest.mark.anyio
+async def test_a_peer_config_that_is_no_json_is_refused(tmp_path):
+    peer = make_peer(tmp_path)
+    peer._spec.config_path.write_text("{not json")
+    with pytest.raises(ar.AgenticRosError) as info:
+        await peer.start()
+    assert_code(info, ar.SERVICE_UNAVAILABLE, "JSON")
+    assert not peer.stderr_path.exists()
+
+
+@pytest.mark.anyio
+async def test_a_peer_server_without_both_reads_is_refused(tmp_path):
+    with pytest.raises(ar.AgenticRosError) as info:
+        await make_peer(tmp_path, {"hide_tools": ["ros2_camera_snapshot"]}).start()
+    assert_code(info, ar.SERVICE_UNAVAILABLE, "ros2_camera_snapshot")
+    assert recorded(tmp_path) == []
+
+
+@pytest.mark.anyio
+async def test_a_peer_start_calls_no_tool(tmp_path):
+    async with make_peer(tmp_path) as peer:
+        assert peer.pid is not None
+    assert recorded(tmp_path) == []
+
+
+@pytest.mark.anyio
+async def test_peer_reads_reach_the_server_and_are_logged_as_peer(tmp_path):
+    snap = {"topic": PEER_CAMERA, "width": 4, "height": 3, "mime_type": "image/png",
+            "image_b64": base64.b64encode(IMAGE).decode()}
+    async with make_peer(tmp_path, {"snapshot": snap, "reads": {"/info": {"data": "x"}}}) as peer:
+        frame = await peer.snapshot(timeout_ms=1500)
+        read = await peer.read("/info", "std_msgs/msg/String", 500)
+    assert frame.data == IMAGE and read.message == {"data": "x"}
+    assert [c["tool"] for c in recorded(tmp_path)] == ["ros2_camera_snapshot", "ros2_subscribe_once"]
+    lines = log_lines(tmp_path)
+    assert [(line["tool"], line["robot_id"], line["peer_for"], line["ok"]) for line in lines] == [
+        ("ros2_camera_snapshot", PEER, BODY, True), ("ros2_subscribe_once", PEER, BODY, True)]
+    assert all(set(line) == LOG_KEYS | {"peer_for"} for line in lines)
+
+
+TWIST_ZERO = {"linear": {"x": 0.0, "y": 0.0, "z": 0.0}, "angular": {"x": 0.0, "y": 0.0, "z": 0.0}}
+PEER_REFUSED = [
+    pytest.param("ros2_publish", lambda p: p.publish(ar.GUARD_DIRECT_TOPIC, ar.GUARD_DIRECT_TYPE, TWIST_ZERO),
+                 id="publish"),
+    pytest.param("ros2_estop", lambda p: p.estop(), id="estop"),
+    pytest.param("ros2_service_call", lambda p: p.service("/s", "std_srvs/srv/Trigger"), id="service"),
+    pytest.param("run_mission", lambda p: p.mission([step("timed_move", {"v": 0.1})]), id="mission"),
+    pytest.param("mission_cancel", lambda p: p.cancel("mission_0001"), id="cancel"),
+    pytest.param("ros2_list_topics", lambda p: p.topics(), id="topics"),
+    pytest.param("ros2_list_capabilities", lambda p: p.capabilities(), id="capabilities"),
+]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tool, call", PEER_REFUSED)
+async def test_every_other_peer_call_raises_before_the_server(tmp_path, tool, call):
+    async with make_peer(tmp_path) as peer:
+        with pytest.raises(ValueError, match="not one this client calls"):
+            await call(peer)
+    assert recorded(tmp_path) == []
+    (line,) = log_lines(tmp_path)
+    assert (line["tool"], line["ok"], line["peer_for"]) == (tool, False, BODY)

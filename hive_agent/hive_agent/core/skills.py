@@ -34,7 +34,7 @@ class SkillContext:
     and adds the keys the outcome does not already have (map_area saves its partial map there)."""
 
     def __init__(self, progress, client=None, *, attempt_id="", run_id="", publish_plan=None, health=None,
-                 beliefs=None, set_location=None, next_seq=None):
+                 beliefs=None, set_location=None, next_seq=None, peer=None, set_carried=None):
         self._progress = progress
         self.client = client
         self.attempt_id, self.run_id = attempt_id, run_id
@@ -44,6 +44,10 @@ class SkillContext:
         # location_id -> the instance's location belief (None: unknown, e.g. once a nav goal may have moved the car)
         self.set_location = set_location or (lambda location_id: None)
         self.next_seq = next_seq or SeqSource().next
+        # A11: source robot id -> its read-only peer session (act/agenticros.PeerSensing) while it runs, else None
+        self.peer = peer or (lambda source: None)
+        # object id -> the carried belief, only once a verifier showed it held (None: shown released)
+        self.set_carried = set_carried or (lambda object_id: None)
         self.on_interrupt = None
         self.cancel_event = threading.Event()
         self._effect = False

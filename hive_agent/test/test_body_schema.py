@@ -554,3 +554,35 @@ def test_models_are_frozen():
         model.safety.v_max_mps = 9.0  # noqa
     with pytest.raises(Exception):
         schema.flatten(model)[WHEEL].value = 1.0  # noqa
+
+
+# ------------------------------------------------------------ A11: verification sources (peer sensing)
+
+SOURCE = {"robot": "camera_x", "sensor": "camera"}
+VERIFICATION_REJECTED = [
+    pytest.param([], "verification_sources must not be empty: leave it out", id="empty"),
+    pytest.param(None, "verification_sources", id="explicit_null"),
+    pytest.param(SOURCE, "verification_sources must be a list", id="not_a_list"),
+    pytest.param([{"robot": "camera_x"}], "verification_sources[0]: missing key 'sensor'", id="no_sensor"),
+    pytest.param([{"robot": "camera_x", "sensor": "lidar"}], "verification_sources[0].sensor", id="lidar_not_read"),
+    pytest.param([{"robot": "Cam-X", "sensor": "camera"}], "verification_sources[0].robot must match",
+                 id="robot_not_an_id"),
+    pytest.param([{"robot": ROBOT, "sensor": "camera"}],
+                 f"verification source {ROBOT!r} is this robot: a body reads its own sensors itself", id="itself"),
+    pytest.param([SOURCE, dict(SOURCE)], "verification source camera_x camera is listed twice", id="twice"),
+    pytest.param([{**SOURCE, "topic": "/x"}], "verification_sources[0]: unknown key 'topic'", id="unknown_key"),
+]
+
+
+@pytest.mark.parametrize("sources, expect", VERIFICATION_REJECTED)
+def test_verification_sources_rejected(sources, expect):
+    assert_rejected(problems_of(with_top(body(), verification_sources=sources)), expect)
+
+
+def test_verification_sources_load_and_are_left_out_of_the_dump_when_absent():
+    model, problems = schema.validate_file(with_top(body(), verification_sources=[SOURCE]), "body", ROBOT)
+    assert problems == [] and [(s.robot, s.sensor) for s in model.verification_sources] == [("camera_x", "camera")]
+    assert model.model_dump(by_alias=True, mode="json")["verification_sources"] == [SOURCE]
+    bare, problems = schema.validate_file(body(), "body", ROBOT)
+    assert problems == [] and bare.verification_sources is None
+    assert "verification_sources" not in bare.model_dump(by_alias=True, mode="json")  # digests of other bodies stay
