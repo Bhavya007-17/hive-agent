@@ -308,7 +308,9 @@ class _Gripper:
         self.node.create_subscription(Bool, self.topic, self._on_command, facts.depth("gripper.qos_depth"))
 
     def _on_command(self, message) -> None:
-        if self._faults.active("link_drop", self._car, sim_time(self._world)):
+        now = sim_time(self._world)
+        # link_drop: the message never reaches the car; gripper_stuck: it does, but the jaws do not move
+        if self._faults.active("link_drop", self._car, now) or self._faults.active("gripper_stuck", self._car, now):
             return
         self._world.command_gripper(self._car, message.data == self._open_value)
 

@@ -55,9 +55,10 @@ FAULT_ARGUMENTS = {
     "camera_blackout": (("duration_s",), ("car",)),
     "link_drop": (("car", "duration_s"), ("outbound",)),
     "manual_publisher": (("car",), ("duration_s", "twist")),
+    "gripper_stuck": (("duration_s",), ("car",)),
 }
 # the sensor a car needs for the faults that default to "every car that has one"
-FAULT_FEATURE = {"scan_stale": "lidar", "camera_blackout": "camera"}
+FAULT_FEATURE = {"scan_stale": "lidar", "camera_blackout": "camera", "gripper_stuck": "gripper"}
 TWIST_KEYS = ("linear_x", "angular_z")
 _ID_HINT = " (the request's own 'id' is the request id)"
 

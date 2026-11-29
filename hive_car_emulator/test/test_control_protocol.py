@@ -146,6 +146,12 @@ REFUSED = [
                  "car 'gripper_01' has no camera", id="blackout_car_without_camera"),
     pytest.param({"id": "r", "op": "fault", "name": "camera_blackout", "duration_s": -2},
                  "duration_s must be a finite number > 0", id="blackout_negative_duration"),
+    pytest.param({"id": "r", "op": "fault", "name": "gripper_stuck", "duration_s": 2, "car": CAMERA},
+                 "car 'camera_01' has no gripper", id="gripper_stuck_car_without_gripper"),
+    pytest.param({"id": "r", "op": "fault", "name": "gripper_stuck", "car": GRIPPER},
+                 "fault 'gripper_stuck' needs argument 'duration_s'", id="gripper_stuck_no_duration"),
+    pytest.param({"id": "r", "op": "fault", "name": "gripper_stuck", "duration_s": 2, "twist": {}},
+                 "fault 'gripper_stuck' takes no argument 'twist'", id="gripper_stuck_twist"),
     pytest.param({"id": "r", "op": "fault", "name": "link_drop", "duration_s": 2},
                  "fault 'link_drop' needs argument 'car'", id="link_drop_no_car"),
     pytest.param({"id": "r", "op": "fault", "name": "link_drop", "car": LIDAR},
@@ -325,6 +331,12 @@ def test_camera_blackout_with_and_without_car():
     assert result_of(ask(emulator, "fault", name="camera_blackout", duration_s=1.5, car=CAMERA))["until"] == 1.5
     assert result_of(ask(emulator, "fault", name="camera_blackout", duration_s=1.0))["cars"] == [CAMERA]
     assert emulator.faults.snapshot(0.0) == [{"name": "camera_blackout", "car": CAMERA, "until": 1.0}]
+
+
+def test_gripper_stuck_defaults_to_every_car_with_a_gripper():
+    emulator = FakeEmulator()
+    assert result_of(ask(emulator, "fault", name="gripper_stuck", duration_s=2.0))["cars"] == [GRIPPER]
+    assert emulator.faults.snapshot(0.0) == [{"name": "gripper_stuck", "car": GRIPPER, "until": 2.0}]
 
 
 def test_link_drop_outbound_defaults_to_false():

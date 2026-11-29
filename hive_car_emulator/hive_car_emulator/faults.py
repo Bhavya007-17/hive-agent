@@ -1,7 +1,7 @@
 """Fault registry of the emulator (pure Python, no ROS): which emulated fault covers which car, until when.
 
-The faults are those of the control channel (COMMON2 contract 4). A fault is keyed by (name, car); starting
-it again replaces it. Expiry is in simulated seconds and the registry never reads a clock: every call that
+The faults are those of the control channel (COMMON2 contract 4, plus gripper_stuck from A11). A fault is
+keyed by (name, car); starting it again replaces it. Expiry is in simulated seconds and the registry never reads a clock: every call that
 needs "now" gets the current simulated time from the caller. A fault started without a duration lasts until
 it is cleared. One lock guards every method; what a read returns is a copy. Faults are emulator state, for
 test scripts: an agent only ever sees their effect on the emulated topics.
@@ -14,7 +14,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Optional, Tuple
 
-FAULT_NAMES = ("scan_stale", "camera_blackout", "link_drop", "manual_publisher")
+FAULT_NAMES = ("scan_stale", "camera_blackout", "link_drop", "manual_publisher", "gripper_stuck")
 
 
 def _is_number(value) -> bool:

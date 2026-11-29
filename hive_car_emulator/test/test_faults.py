@@ -57,8 +57,8 @@ def test_reads_refuse_a_bad_now(now):
 # ---------------------------------------------------------------- behaviour
 
 
-def test_names_are_the_four_faults_of_contract_4():
-    assert FAULT_NAMES == ("scan_stale", "camera_blackout", "link_drop", "manual_publisher")
+def test_names_are_the_faults_of_contract_4_and_gripper_stuck():
+    assert FAULT_NAMES == ("scan_stale", "camera_blackout", "link_drop", "manual_publisher", "gripper_stuck")
 
 
 def test_timed_fault_covers_its_car_until_it_ends():

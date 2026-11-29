@@ -639,6 +639,39 @@ def test_8_gripper_holds_a_block_and_publishes_no_state(config, ctl, probes):
     ctl.call("reset")
 
 
+def test_8b_gripper_stuck_ignores_open_and_close_until_it_ends(config, ctl, probes):
+    car = car_with(config, "gripper")
+    probe = probes[car["domain_id"]]
+    ctl.call("reset")
+    block_id, block = sorted(ctl.truth()["blocks"].items())[0]
+    jaw_x = (fact(car, "gripper.jaw_x_min_m") + fact(car, "gripper.jaw_x_max_m")) / 2
+    ctl.call("set_pose", car=car["id"], x=block["x"] - jaw_x, y=block["y"], yaw=0.0)
+    jaws = probe.publisher(fact(car, "gripper.topic"), Bool)
+    open_value = fact(car, "gripper.open_value")
+    settle = fact(car, "gripper.actuation_s") + 0.5
+
+    jaws.publish(Bool(data=not open_value))   # the link works: an unfaulted close holds the block
+    wait_until(lambda: car_truth(ctl, car)["gripper"]["holding"] == block_id, 5, "the block to be held")
+
+    ctl.call("fault", name="gripper_stuck", car=car["id"], duration_s=60.0)
+    jaws.publish(Bool(data=open_value))
+    wait_sim(ctl, ctl.truth()["t"] + settle)
+    stuck = car_truth(ctl, car)["gripper"]
+    assert stuck == {"open": False, "target_open": False, "holding": block_id}   # the open was dropped
+    assert ctl.truth()["blocks"][block_id]["held_by"] == car["id"]
+
+    ctl.call("clear_faults")
+    jaws.publish(Bool(data=open_value))
+    wait_until(lambda: car_truth(ctl, car)["gripper"]["holding"] is None, 5, "the block to be released")
+
+    ctl.call("fault", name="gripper_stuck", car=car["id"], duration_s=60.0)
+    jaws.publish(Bool(data=not open_value))
+    wait_sim(ctl, ctl.truth()["t"] + settle)
+    assert car_truth(ctl, car)["gripper"] == {"open": True, "target_open": True, "holding": None}
+    assert ctl.truth()["blocks"][block_id]["held_by"] is None   # the close was dropped: the block in the jaws is free
+    ctl.call("reset")
+
+
 def test_9_manual_publisher_appears_drives_and_goes(config, ctl, probes):
     car = car_with(config, "camera")
     probe = probes[car["domain_id"]]

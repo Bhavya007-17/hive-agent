@@ -180,3 +180,4 @@ Node `emulator_control`; `std_msgs/msg/String` topics carrying one JSON object e
 | `camera_blackout` | `duration_s`, optional `car` | the camera publishes all-black frames at its usual rate |
 | `link_drop` | `car`, `duration_s`, optional `outbound` | incoming `/cmd_vel` and gripper messages are ignored: the car keeps its last command. With `outbound` its sensor topics go silent too |
 | `manual_publisher` | `car`, optional `duration_s`, `twist` | a second `/cmd_vel` publisher appears from a node named `_ros2cli_<digits>`, as the Hive app connecting; with `twist` it publishes that message once |
+| `gripper_stuck` | `duration_s`, optional `car` | gripper commands arrive but the jaws do not move: an open or close is dropped, the jaws stay as they are, a held block stays held (A11: a close that grasps nothing, an open that releases nothing) |
