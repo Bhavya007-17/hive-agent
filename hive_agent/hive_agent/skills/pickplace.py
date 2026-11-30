@@ -24,7 +24,8 @@ pick attempt    locate: a peer snapshot; a blob of the label already at the jaw 
                 straight moves at the floor speed until the jaw centre is within final_tol_m of the spot (max_moves).
                 Effect: mark_effect, close, wait actuation_s; back off backoff_m closed loop on the tracked pose
                 (max_moves, the commanded total at most TRAVEL_CAP x backoff_m); a peer snapshot; held_verdict.
-                Every pose read re-checks localization (ok, the place's epoch).
+                Every pose read re-checks localization (ok, the place's epoch). A back-off move the tracker
+                dropped (re-acquired unconfirmed) gets one confirm drive backward (docs/TRACKING.md, Confirmation).
 pick outcome    held: succeeded {object_id, held: true, location_id} and the carried belief; missed (the blob still
                 at its spot): failed grasp_missed; anything else after the effect (camera stale, frozen, unusable,
                 occluded or ambiguous, tracker lost, the car not backed off): uncertain GRASP_UNCONFIRMED. Before
@@ -46,7 +47,7 @@ import cv2
 import numpy as np
 
 from hive_agent.act.agenticros import COMMAND_EXPIRED, SERVICE_UNAVAILABLE
-from hive_agent.core.health import localization_of
+from hive_agent.core.health import UNCONFIRMED, localization_of, track_state_of
 from hive_agent.core.outcome import Outcome
 from hive_agent.teach import model as teach_model
 
@@ -57,7 +58,8 @@ from .base import (GRIPPER_FACTS, IMAGE_UNUSABLE, LOCALIZATION_INVALID, NAV_CANC
                    run_primitive)
 from .floor import to_floor
 from .map_area import _known_number
-from .navigate import LOCALIZATION, POSE, _is_id, _localization_problem
+from .navigate import (CONFIRM_READY, CONFIRM_WAIT_MS, CONFIRMED, GUARD_READY_WAIT_MS, LOCALIZATION, POSE, TRACK,
+                       NavigateTo, _is_id, _localization_problem, _track_text)
 
 # verdicts
 HELD, MISSED, UNKNOWN, RELEASED = "held", "missed", "unknown", "released"
@@ -82,6 +84,11 @@ PLACE_PRIMITIVES = ("check_fresh", "read", "timed_move", "gripper_set", "wait")
 MIN_MOVE_S = 0.05     # the shortest timed move sent
 RATIO_RANGE = (0.5, 2.0)  # the learned achieved / commanded ratio of a move is held inside this range
 TRAVEL_CAP = 2.0      # a closed-loop move phase commands at most TRAVEL_CAP x its planned distance in total
+# a back-off move the tracker dropped (a lost or ambiguous scan, re-acquired unconfirmed): the confirm drive waits for
+# the localizer to judge that move first, else its command extends that episode and never confirms. The localizer
+# judges end_gap_s (0.25) + settle_s (0.5) + 3 track centres after the last command: about 1.2 s at the emulated
+# lidar's 7.2 Hz (gated run 8: 1.08 s); the move's own settle (0.2 s) comes before this wait
+JUDGED_WAIT_S = 1.5
 _SIDE_REJECT = frozenset({NO_PATH, UNREACHABLE})  # a path_check answer that rules a side out (others end the attempt)
 
 
@@ -253,6 +260,7 @@ class Setup:
     actuation_s: float
     v: float
     w: float
+    track: tuple = None  # the track_state sensor of a tracked body (A10), else None
 
 
 @dataclass(frozen=True)
@@ -289,7 +297,8 @@ def _body_setup(env, skill, primitives, turns):
     if camera is None:
         raise StepFailure("not_ready", f"{skill}: {sources[0]} has no {CAMERA} with a known topic and type on "
                                        f"profile {env.profile}")
-    for sensor in (pose, loc, camera):
+    track = env.sensor(TRACK) if NavigateTo._tracked(env) else None
+    for sensor in (pose, loc, camera) + ((track,) if track is not None else ()):
         if sensor[3] is None:
             raise StepFailure("not_ready", f"{skill} needs {sensor[0]}'s rate (unknown): no freshness bound")
     number = lambda key: _known_number(env, key)  # noqa: E731
@@ -307,7 +316,7 @@ def _body_setup(env, skill, primitives, turns):
                                            f"w_max_radps {w_max:g}")
     jaw_c = (number("gripper.jaw_x_min_m") + number("gripper.jaw_x_max_m")) / 2
     return Setup(loc, pose, sources[0], camera, jaw_c, number("gripper.jaw_half_width_m"),
-                 number("gripper.actuation_s"), v, w)
+                 number("gripper.actuation_s"), v, w, track)
 
 
 def _policy(env, view, section):
@@ -540,6 +549,29 @@ def go_steps(env, view, setup, policy, goal):
         {"id": "go", "primitive": "nav_goal", "args": {**goal, "timeout_ms": policy.nav_timeout_ms}}]
 
 
+def confirmable(view, setup):
+    """True when a back-off the tracker dropped can be confirmed again: a tracked body with a track_state sensor and
+    the profile's navigate_to_tracked confirm drive (its validated speed and duration)."""
+    return setup.track is not None and view.perception.navigate_to_tracked is not None
+
+
+def confirm_steps(env, view, setup, policy):
+    """The confirm drive of a back-off the tracker dropped: wait for the localizer to judge the dropped move, a
+    fresh track state (this robot's, of the place's epoch, ok or unconfirmed) and an idle guard, then the body's
+    navigate_to_tracked confirm drive backward (the back-off's own direction), the confirmation and the tracked
+    pose."""
+    nav, ms = view.perception.navigate_to_tracked, fresh_timeout_ms(env, view, setup.track)
+    return [{"id": "judged", "primitive": "wait", "args": {"seconds": JUDGED_WAIT_S}},
+            {"id": "fresh_track", "primitive": "check_fresh", "args": {"sensor": setup.track[0], "timeout_ms": ms}},
+            {"id": "track", "primitive": "read", "args": {"sensor": setup.track[0], "timeout_ms": ms}},
+            {"id": "confirm_ready", "primitive": "classify",
+             "args": {"check": CONFIRM_READY, "timeout_ms": GUARD_READY_WAIT_MS}},
+            {"id": "confirm_track", "primitive": "timed_move",
+             "args": {"v": -nav.confirm_v_mps, "w": 0.0, "duration_s": nav.confirm_s}},
+            {"id": "confirmed", "primitive": "classify", "args": {"check": CONFIRMED, "timeout_ms": CONFIRM_WAIT_MS}},
+            ] + pose_steps(env, view, setup, policy)
+
+
 def _drive_bound(env, view, setup, policy, cap_m):
     """The most one closed-loop drive (_Attempt._drive) takes: max_moves plans of a move and the tracked pose, the
     moves' durations at most move_max_s each and cap_m / v in all (the commanded travel cap)."""
@@ -559,6 +591,8 @@ def elapsed_bound(env, view, name):
     look = plan_seconds(pose_steps(env, view, setup, p) + peer_steps(env, view, setup))  # locate / release check
     grip = plan_seconds(gripper_steps(setup, True))
     back = _drive_bound(env, view, setup, p, TRAVEL_CAP * p.backoff_m)
+    if confirmable(view, setup):  # one confirm drive per back-off (_Attempt._drive)
+        back += plan_seconds(confirm_steps(env, view, setup, p))
     if name == "place_object":
         return look + grip + back + peer
     here = (0.0, 0.0, 0.0)  # a plan's time does not depend on the poses it names
@@ -643,7 +677,7 @@ class _Attempt:
         for step in plan.steps:
             try:
                 if step.primitive == "classify":
-                    value = self._localized(outputs.get("loc"), step.id)
+                    value = await self._classify(step, outputs)
                 else:
                     value = await run_primitive(self.run_, step)
             except StepFailure as failure:
@@ -655,6 +689,36 @@ class _Attempt:
             outputs[step.id] = value
             self.log.write("step", step=step.id, primitive=step.primitive, ok=True)
         return outputs
+
+    async def _classify(self, step, outputs):
+        check = step.args.get("check")
+        if check == "localization":
+            return self._localized(outputs.get("loc"), step.id)
+        if check == CONFIRM_READY:
+            return await self._confirm_ready(outputs.get("track"), step)
+        if check == CONFIRMED:
+            return await NavigateTo._confirmed(self.run_, step, self.place)
+        raise StepFailure("skill_error", f"{self.skill.name} has no classify check {check!r}", step.id)
+
+    async def _confirm_ready(self, message, step):
+        """The track state before a back-off's confirm drive: this robot's, of the place's epoch, ok or unconfirmed
+        (lost, ambiguous and the observer's reasons: no confirm drive), then the guard idle. The confirm strip ahead
+        of the car is not checked: this drive goes backward, along the back-off."""
+        try:
+            track = track_state_of(message)
+        except ValueError as exc:
+            raise StepFailure(LOCALIZATION_INVALID, f"track_state: {exc}", step.id) from None
+        if track.tracked != self.env.robot_id:
+            raise StepFailure(LOCALIZATION_INVALID, f"the track state is of {track.tracked}, not of this robot",
+                              step.id)
+        if track.epoch != self.place.epoch:
+            raise StepFailure(LOCALIZATION_INVALID, (f"the track is of observer epoch {track.epoch}, not the place's "
+                                                     f"epoch {self.place.epoch}"), step.id)
+        if track.reason not in (None, UNCONFIRMED):
+            raise StepFailure(LOCALIZATION_INVALID, f"{_track_text(track)}: no confirm drive", step.id)
+        reads = await NavigateTo._guard_idle(self.run_, step)
+        self.log.write("confirm_ready", step=step.id, guard_reads=reads, **track.as_dict())
+        return track.as_dict()
 
     def _localized(self, message, step_id):
         try:
@@ -694,23 +758,41 @@ class _Attempt:
         out = await self._run_plan(move_steps(self.env, self.view, self.setup, self.policy, v, w, duration_s), why)
         return self._mean_pose(out, why)
 
-    async def _drive(self, here, distance, cap_m, why):
+    async def _drive(self, here, distance, cap_m, why, confirm=False):
         """Straight moves at the floor speed until the car moved `distance` (signed, along the heading of `here`)
-        within final_tol_m, at most max_moves moves and cap_m commanded in total. The pose after."""
+        within final_tol_m, at most max_moves moves and cap_m commanded in total. The pose after.
+        confirm (a back-off): once per drive, a move whose localization check fails (the tracker dropped the track
+        during it) is followed by the confirm drive (confirm_steps) when the travel cap still covers it; any other
+        failure, or a second one, ends the drive. A confirm drive that took the car past `distance` ends it too: no
+        move back, each further move is one more the tracker could drop."""
         p, v = self.policy, self.setup.v
         start, heading = here, (math.cos(here[2]), math.sin(here[2]))
-        moves, travel = 0, 0.0
+        moves, travel, again = 0, 0.0, False
+        confirm = confirm and confirmable(self.view, self.setup)
         while True:
             done = (here[0] - start[0]) * heading[0] + (here[1] - start[1]) * heading[1]
             left = distance - done
             budget_s = (cap_m - travel) / v
-            if abs(left) <= p.final_tol_m or moves >= p.max_moves or budget_s < MIN_MOVE_S:
+            if abs(left) <= p.final_tol_m or moves >= p.max_moves or budget_s < MIN_MOVE_S \
+                    or (again and left * distance < 0):
                 return here
             sign = 1 if left > 0 else -1
             duration = min(_clamp(abs(left) / (v * self.ratio[sign]), MIN_MOVE_S, p.move_max_s), budget_s)
             duration = math.floor(duration * 1000) / 1000  # the step's ms: never past the travel cap
             before = here
-            here = await self._move(sign * v, 0.0, duration, f"{why} {moves + 1}: {left:+.3f} m to go")
+            try:
+                here = await self._move(sign * v, 0.0, duration, f"{why} {moves + 1}: {left:+.3f} m to go")
+            except StepFailure as failure:
+                if not confirm or failure.code != LOCALIZATION_INVALID or failure.step != "loc_ok":
+                    raise
+                nav = self.view.perception.navigate_to_tracked
+                travel_after = travel + v * duration + nav.confirm_v_mps * nav.confirm_s
+                if travel_after > cap_m:
+                    raise
+                confirm, again = False, True
+                here = await self._reconfirm(failure, why)
+                moves, travel = moves + 1, travel_after
+                continue
             achieved = sign * ((here[0] - before[0]) * heading[0] + (here[1] - before[1]) * heading[1])
             self.ratio[sign] = _learn(achieved, v * duration)
             moves, travel = moves + 1, travel + v * duration
@@ -718,10 +800,18 @@ class _Attempt:
     async def _back_off(self, start, why):
         """Back off backoff_m from start closed loop; (pose after, back_m as the tracker shows it)."""
         backoff = self.policy.backoff_m
-        here = await self._drive(start, -backoff, TRAVEL_CAP * backoff, why)
+        here = await self._drive(start, -backoff, TRAVEL_CAP * backoff, why, confirm=True)
         back_m = -((here[0] - start[0]) * math.cos(start[2]) + (here[1] - start[1]) * math.sin(start[2]))
         self.log.write("back_off", back_m=_r(back_m), planned_m=backoff)
         return here, back_m
+
+    async def _reconfirm(self, failure, why):
+        """The confirm drive after a back-off move the tracker dropped; the tracked pose once confirmed. The move it
+        follows teaches no ratio: its pose is unknown."""
+        self.log.write("reconfirm", after=f"{failure.code} at {failure.step}: {failure.message}"[:300])
+        steps = confirm_steps(self.env, self.view, self.setup, self.policy)
+        out = await self._run_plan(steps, f"{why}: the tracker dropped the track during the move; confirm it again")
+        return self._mean_pose(out, f"{why}: confirmed again")
 
     def _frame(self, snap, step_id):
         """The decoded frame of a peer snapshot. A frame byte-identical to an earlier one of this attempt (a frozen

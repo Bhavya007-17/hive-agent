@@ -113,6 +113,17 @@ costmaps activate on the localizer's first TF, which the confirmation starts). `
 localizer (it alone holds the unconfirmed estimate, which it never publishes): the footprint swept 1.5 × the
 commanded distance + 0.05 m ahead holds no occupied cell of the static map and stays in the arena.
 
+pick_object and place_object back off a tracked body once per drive through the same confirm drive when a back-off
+move's localization check (`loc_ok`) fails: the track went lost or ambiguous during the move and re-acquired
+unconfirmed (A11 gated run 8: L1's second back-off move, effect true, uncertain GRASP_UNCONFIRMED). The plan waits
+JUDGED_WAIT_S = 1.5 s first (the localizer judges the dropped move's episode about 1.1-1.2 s after its last
+command; a command before that extends the episode, which then never confirms), then `confirm_ready` (as above,
+without `strip_free`: this drive goes backward, along the back-off), the confirm drive backward at confirm_v_mps for
+confirm_s, `confirmed` and the tracked pose. It runs only while the drive's travel cap (TRAVEL_CAP × back-off)
+still covers the move and the confirm drive, so it may overshoot the back-off by at most confirm_v_mps × confirm_s
+(0.075 m) inside the commanded cap; the drive then ends without a move back. Lost, ambiguous or the observer's
+reasons end the pick or place uncertain, as does a second drop or a confirm that does not confirm.
+
 ## Track core (hive_car_stack/track_core.py, pure)
 
 1. Static subtraction: the observer's map with the tracked footprint at its initial pose cleared

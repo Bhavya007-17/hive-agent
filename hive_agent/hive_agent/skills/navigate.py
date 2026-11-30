@@ -409,7 +409,8 @@ class NavigateTo(Skill):
                     f"and the track stays unconfirmed"), step.id)
             await asyncio.sleep(POLL_S)
 
-    async def _read_states(self, run):
+    @staticmethod
+    async def _read_states(run):
         """(localization state or None, track state or None, why any is None), read now (MCP)."""
         out, errors = [], []
         for kind, parse in ((LOCALIZATION, localization_of), (TRACK, track_state_of)):
@@ -422,11 +423,14 @@ class NavigateTo(Skill):
                 errors.append(f"{sensor[0]}: {exc}"[:160])
         return out[0], out[1], "; ".join(errors)
 
-    async def _confirmed(self, run, step, place):
+    @staticmethod
+    async def _confirmed(run, step, place):
+        """Poll the localization and track states until both are ok in place's epoch for this robot (the confirm
+        drive confirmed the track); LOCALIZATION_INVALID at the step's timeout."""
         ms = step.args["timeout_ms"]
         deadline, polls = time.monotonic() + ms / 1000, 0
         while True:
-            state, track, why = await self._read_states(run)
+            state, track, why = await NavigateTo._read_states(run)
             polls += 1
             if state is not None and state.ok and state.epoch == place.epoch and track is not None \
                     and track.tracked == run.env.robot_id and track.ok and track.epoch == place.epoch:

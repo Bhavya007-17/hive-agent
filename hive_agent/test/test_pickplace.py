@@ -18,9 +18,9 @@ import pytest
 
 from hive_agent.act.agenticros import GUARD_TIMED_TOPIC, MissionResult, Snapshot
 from hive_agent.body import load_body
-from hive_agent.core.health import HealthView, LocalizationState
+from hive_agent.core.health import GUARD_STATE_TOPIC, HealthView, LocalizationState
 from hive_agent.core.skills import SkillContext
-from hive_agent.skills import base, pickplace as pp, registry
+from hive_agent.skills import base, navigate, pickplace as pp, registry
 from hive_agent.teach import model, store
 from teach_builders import area_entry, floor_entry, floor_project, place_entry
 
@@ -28,6 +28,7 @@ REPO = Path(__file__).resolve().parents[2]
 ROBOT, SOURCE = "gripper_01", "camera_01"
 CAMERA_TOPIC = "/camera/camera/color/image_raw"
 POSE_TOPIC, STATE_TOPIC = "/hive/robot_pose", "/hive/localization_state"
+TRACK_TOPIC = "/hive/track_state"
 GRIPPER_TOPIC = "/gripper_open"
 EPOCH = 3
 BLOCK = (3.4, 2.4)
@@ -371,18 +372,37 @@ class World:
     """The gripper car (its tracked pose), its jaws and the blocks, as the car's own session sees them: reads of the
     pose and localization state, nav missions, publishes of the guard's timed input and the gripper. A timed move
     turns by w*duration*turn_eff, then drives v*duration*drive_eff along the heading (back_eff when reversing). A
-    close holds the block whose centre is between the jaws (stuck: the jaws never move); an open lets it go."""
+    close holds the block whose centre is between the jaws (stuck: the jaws never move); an open lets it go.
+
+    The tracker (A10): drop (a track reason) is what the first backward move after the jaws moved leaves the track in,
+    as gated run 8's L1 back-off (a lost scan, re-acquired unconfirmed). An unconfirmed track confirms again only on
+    a backward command of at least 3 cm sent judge_s after the dropping move ended (the localizer judged that move
+    by then; a command before it merges into that episode and never confirms), judge_s after the command ends.
+    lost / ambiguous never confirm. guard: the cmd guard's mode. clock: the test's virtual clock (its t)."""
 
     def __init__(self, car=PLACE_POSE, blocks=(BLOCK,), *, holding=None, arrive=(0.0, 0.0, 0.0), turn_eff=0.85,
-                 drive_eff=0.9, back_eff=0.9, stuck=False, blocked_yaw_sign=None, lost_after_close=False):
+                 drive_eff=0.9, back_eff=0.9, stuck=False, blocked_yaw_sign=None, lost_after_close=False,
+                 drop=None, judge_s=1.2, guard="idle", clock=None):
         self.car, self.blocks = car, [tuple(b) for b in blocks]
         self.holding = holding  # index of the block held, its offset in the car frame
         self.arrive, self.turn_eff, self.drive_eff, self.back_eff = arrive, turn_eff, drive_eff, back_eff
         self.stuck, self.blocked_yaw_sign, self.lost_after_close = stuck, blocked_yaw_sign, lost_after_close
+        self.drop, self.judge_s, self.guard, self.clock = drop, judge_s, guard, clock
+        self.dropped_end = self.confirm_at = None  # when the dropping move ended; when the track confirms again
         self.k, self.closed, self.opened = 0, False, False
         self.missions, self.publishes, self.reads = [], [], []
         self.effect_at_close = None  # ctx.effect_possible when the close was published
         self.ctx = None
+
+    def _now(self):
+        return self.clock.t if self.clock is not None else 0.0
+
+    def track_reason(self):
+        if self.lost_after_close and self.closed:
+            return "lost"
+        if self.dropped_end is None or (self.confirm_at is not None and self._now() >= self.confirm_at):
+            return None
+        return self.drop
 
     # the car's own session
     async def read(self, topic, mtype, timeout_ms):
@@ -391,10 +411,29 @@ class World:
             self.k += 1
             return SimpleNamespace(message=pose_msg(self.k, *self.car), truncated=False)
         if topic == STATE_TOPIC:
-            ok = not (self.lost_after_close and self.closed)
+            ok = self.track_reason() is None
             return SimpleNamespace(message={"data": json.dumps({"ok": ok, "epoch": EPOCH, "age_s": 0.05})},
                                    truncated=False)
+        if topic == TRACK_TOPIC:
+            reason = self.track_reason()
+            doc = {"schema": "hive.track-state.v1", "tracked": ROBOT, "observer": "lidar_01", "ok": reason is None,
+                   "reason": reason, "epoch": EPOCH, "confirmed": reason is None, "strip_free": False,
+                   "strip_m": 0.3, "lost": reason == "lost", "ambiguous": reason == "ambiguous", "confirm": None}
+            return SimpleNamespace(message={"data": json.dumps(doc)}, truncated=False)
+        if topic == GUARD_STATE_TOPIC:
+            return SimpleNamespace(message={"data": json.dumps({"mode": self.guard})}, truncated=False)
         raise AssertionError(f"pick/place read {topic}")
+
+    def _track_sees(self, cmd):
+        """The tracker's side of one timed move published now."""
+        if cmd["v"] >= 0 or not (self.closed or self.opened):
+            return
+        now, end = self._now(), self._now() + cmd["duration_s"]
+        if self.drop is not None and self.dropped_end is None:
+            self.dropped_end = end
+        elif self.dropped_end is not None and self.confirm_at is None and self.drop == "unconfirmed" \
+                and now >= self.dropped_end + self.judge_s and abs(cmd["v"]) * cmd["duration_s"] >= 0.03:
+            self.confirm_at = end + self.judge_s
 
     async def mission(self, steps, *, name=None, timeout_s=None, mission_id=None):
         (step,) = steps
@@ -414,6 +453,7 @@ class World:
         self.publishes.append((topic, msg))
         if topic == GUARD_TIMED_TOPIC:
             cmd = json.loads(msg["data"])
+            self._track_sees(cmd)
             x, y, yaw = self.car
             yaw = math.remainder(yaw + cmd["w"] * cmd["duration_s"] * self.turn_eff, 2 * math.pi)
             eff = self.drive_eff if cmd["v"] >= 0 else self.back_eff
@@ -512,6 +552,21 @@ def fast(monkeypatch):
     monkeypatch.setattr(asyncio, "sleep", instant)
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    """A virtual clock: every asyncio.sleep advances it at once, and navigate's polls (the guard's idle, the
+    confirmation) read their deadlines from it."""
+    real, c = asyncio.sleep, SimpleNamespace(t=1000.0)
+
+    async def advance(seconds, *args, **kwargs):
+        c.t += max(0.0, float(seconds))
+        await real(0)
+
+    monkeypatch.setattr(asyncio, "sleep", advance)
+    monkeypatch.setattr(navigate, "time", SimpleNamespace(monotonic=lambda: c.t))
+    return c
+
+
 def attempt(root, skill, params, world, peer, carried=None, location="pickup_zone"):
     plans, carried_to, locations = [], [], []
     ctx = SkillContext(lambda fraction: None, world, attempt_id="1.t1.a1-test", run_id="run-test",
@@ -533,9 +588,11 @@ def attempt(root, skill, params, world, peer, carried=None, location="pickup_zon
 
 
 def loops_cut(view, section):
-    """view with section's loops cut to one move per drive and no turn: the bad bound (it under-counts)."""
+    """view with section's loops cut to one move per drive, no turn and no back-off confirm drive (no
+    navigate_to_tracked): the bad bound (it under-counts)."""
     policy = getattr(view.perception, section).model_copy(update={"max_moves": 1, "max_turns": 0})
-    return dataclasses.replace(view, perception=view.perception.model_copy(update={section: policy}))
+    return dataclasses.replace(view, perception=view.perception.model_copy(
+        update={section: policy, "navigate_to_tracked": None}))
 
 
 def pick(root, world, peer=None, oid=OID):
@@ -782,3 +839,95 @@ def test_a_place_with_a_lost_tracker_is_uncertain(tmp_path, fast):
     a = place(place_root(tmp_path), world)
     assert a.out.status == "failed" and error_code(a.out) == "LOCALIZATION_INVALID"
     assert world.gripper() == []
+
+
+# ------------------------------------------------------------------ a back-off the tracker dropped (gated run 8)
+
+
+def _is_confirm(move, root):
+    """move is the body's tracked confirm drive (navigate_to_tracked's numbers), backward."""
+    nav = env_of(root).view().perception.navigate_to_tracked
+    return math.isclose(move["v"], -nav.confirm_v_mps) and move["w"] == 0 and \
+        math.isclose(move["duration_s"], nav.confirm_s)
+
+
+def _after_jaws(world):
+    """The timed moves published after the gripper's last close or open."""
+    k = max(i for i, (t, _) in enumerate(world.publishes) if t == GRIPPER_TOPIC)
+    return [json.loads(m["data"]) for t, m in world.publishes[k + 1:] if t == GUARD_TIMED_TOPIC]
+
+
+def _last_failed(a):
+    return [line for line in a.log if line["kind"] == "step_failed"][-1]
+
+
+def test_a_pick_whose_back_off_the_tracker_dropped_confirms_again_and_holds(root, clock):
+    world = World(drop="unconfirmed", clock=clock)
+    a = pick(root, world)
+    assert a.out.status == "succeeded", a.out
+    assert a.out.result["held"] is True and a.carried == [OID] and world.holding is not None
+    back = _after_jaws(world)
+    assert all(m["v"] < 0 for m in back) and sum(_is_confirm(m, root) for m in back) == 1
+    assert world.confirm_at is not None  # the confirm drive came after the dropped move was judged
+    kinds = [line["kind"] for line in a.log]
+    assert kinds.index("reconfirm") < kinds.index("confirm_ready") < kinds.index("confirmed")
+    verdict = [line for line in a.log if line["kind"] == "verdict"][-1]
+    assert verdict["verdict"] == pp.HELD
+
+
+def test_a_place_whose_back_off_the_tracker_dropped_confirms_again_and_releases(tmp_path, clock):
+    r = place_root(tmp_path)
+    world = holding_world(drop="unconfirmed", clock=clock)
+    a = place(r, world)
+    assert a.out.status == "succeeded", a.out
+    assert a.out.result["released"] is True and a.carried == [None] and world.holding is None
+    assert sum(_is_confirm(m, r) for m in _after_jaws(world)) == 1
+
+
+def test_a_slipped_grasp_whose_back_off_the_tracker_dropped_is_still_grasp_missed(root, clock):
+    world = World(stuck=True, drop="unconfirmed", clock=clock)
+    a = pick(root, world)
+    assert a.out.status == "failed" and error_code(a.out) == pp.GRASP_MISSED, a.out
+    assert a.carried == [] and sum(_is_confirm(m, root) for m in _after_jaws(world)) == 1
+
+
+def test_a_confirm_drive_merged_into_the_dropped_move_never_confirms_and_is_uncertain(root, clock):
+    world = World(drop="unconfirmed", judge_s=2.5, clock=clock)  # the localizer judges later than the skill waits
+    a = pick(root, world)
+    assert a.out.status == "uncertain" and error_code(a.out) == pp.GRASP_UNCONFIRMED, a.out
+    back = _after_jaws(world)
+    assert sum(_is_confirm(m, root) for m in back) == 1 and _is_confirm(back[-1], root)  # nothing moves after it
+    assert world.holding is not None and a.carried == []  # truth: held; unconfirmed is never "held"
+    assert _last_failed(a)["step"] == "confirmed"
+
+
+@pytest.mark.parametrize("drop", ["lost", "ambiguous"])
+def test_a_back_off_the_tracker_lost_or_cannot_tell_apart_sends_no_confirm_drive(root, clock, drop):
+    world = World(drop=drop, clock=clock)
+    a = pick(root, world)
+    assert a.out.status == "uncertain" and error_code(a.out) == pp.GRASP_UNCONFIRMED, a.out
+    assert not any(_is_confirm(m, root) for m in _after_jaws(world)) and a.carried == []
+    assert _last_failed(a)["step"] == "confirm_ready"
+
+
+@pytest.mark.parametrize("guard, code", [("estop", base.LOCALIZATION_INVALID), ("override", base.MANUAL_OVERRIDE)])
+def test_a_guard_that_is_not_idle_gets_no_confirm_drive(root, clock, guard, code):
+    world = World(drop="unconfirmed", guard=guard, clock=clock)
+    a = pick(root, world)
+    assert a.out.status == "uncertain" and error_code(a.out) == pp.GRASP_UNCONFIRMED, a.out
+    assert not any(_is_confirm(m, root) for m in _after_jaws(world))
+    failed = _last_failed(a)
+    assert failed["step"] == "confirm_ready" and failed["code"] == code
+
+
+@pytest.mark.parametrize("skill, section", [("pick_object", "pick"), ("place_object", "place")])
+def test_the_elapsed_bound_counts_the_confirm_drive_of_a_tracked_body(root, skill, section):
+    """The bound without the confirm plan (a view without navigate_to_tracked: no confirm drive) is the bound of
+    the tracked body less exactly one confirm plan."""
+    env = env_of(root)
+    view = env.view()
+    untracked = dataclasses.replace(view, perception=view.perception.model_copy(update={"navigate_to_tracked": None}))
+    setup = (pp.PickObject() if section == "pick" else pp.PlaceObject()).setup(env)
+    extra = base.plan_seconds(pp.confirm_steps(env, view, setup, getattr(view.perception, section)))
+    assert extra > 0
+    assert pp.elapsed_bound(env, view, skill) == pytest.approx(pp.elapsed_bound(env, untracked, skill) + extra)
