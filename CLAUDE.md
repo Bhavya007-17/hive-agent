@@ -5,6 +5,8 @@ lidar_01, gripper_01) each control one RC car through that car's AgenticROS serv
 the cars are emulators; on the desktop they are the real cars.
 Plan: `docs/FABLE_PROMPTS.md` (work only on the pasted phase). Status: `docs/PROGRESS.md`.
 Choices: `DECISIONS.md`. Flaky results: `KNOWN_FLAKES.md`.
+hive-system (I1) brings this repo in as its submodule `src/agent`; it owns the workspace, the rosbridge fix and the
+whole-system bring-up. It is read-only from here, like Hive (rule 14).
 
 ## Start of every session
 
@@ -15,7 +17,7 @@ Choices: `DECISIONS.md`. Flaky results: `KNOWN_FLAKES.md`.
 
 | Name | Path | Pin |
 |---|---|---|
-| AGENT | `~/hive_ws/src/agent` | this repo |
+| AGENT | `~/hive_ws/src/agent` | this repo (hive-system's submodule `src/agent`) |
 | HIVE | `~/hive_ws/src/hive` | branch `feature/agent-integration` @ `b46e3252734c9b892b7fb4a040e640fbb18435e2` (A8's head, detached; `exec` @ `ec1df83` until A9) |
 | SYNAPSE | `~/hive_ws/ext/synapse` | AgenticROS (Corebrum Synapse) @ `6f7b7840e2b3345f66412a0fb800f294cb94667c` |
 
@@ -84,9 +86,10 @@ Scripts:
 | `body.py`, `arena.py` | `lint` and resolvers for `robots/` and `arena/`. |
 | `emulator_config.py` | Builds the one JSON config the emulator runs from (fleet + robots + arena, laptop files). |
 | `emulators_up.sh`, `emulators_down.sh` | Start / stop the emulated cars: the world process and one rosbridge per car (9091-9093). State in `runs/emulators/`. |
+| `car_bridges_up.sh [--robot ID]... [--dry-run]`, `car_bridges_down.sh` | A12, desktop only (the laptop profile is refused). One rosbridge per real car on this machine at `ws://127.0.0.1:<rosbridge_port>`, in the car's domain: `source ros_env.sh <id>`, then `$HIVE_WS/install/setup.bash` (the workspace's rosbridge, as fleet_up's :9090; each log names the `rosbridge_library` it imports). Refused before anything starts: a placeholder robot, a null `car_rmw`, a port already listening (holder named), no workspace install. A sim robot is skipped. UP only when each bridge's `/rosapi/topics` lists its body's `drive.cmd_topic`. State in `runs/car_bridges/`. |
 | `emu_ctl.py` | Emulator control channel from the shell (domain 99): truth, reset, obstacles, blocks, faults. Test scripts only, never agents. |
 | `graph_probe.py <domain>` | Topics of one ROS domain from a node of its own (no ros2 daemon). |
-| `rosbridge_probe.py` | Every robot of the active fleet through its rosbridge: topics, scan rate, one camera frame. |
+| `rosbridge_probe.py` | Every robot of the active fleet through its rosbridge at `ws://127.0.0.1:<rosbridge_port>` on both profiles (A12: never a car's IP): topics, scan rate, one camera frame. |
 | `interface_manifest.py` | `capture <robot_id>` writes `knowledge/<evidence>/<robot_id>.json`; `diff a b` compares two. |
 | `a0e_quirks.py` | Quirk demonstrations with truth traces and judges: hold, deadband, link_drop, gripper. |
 | `check_isolation.sh` | Gate: agent code cannot reach the emulator or its control channel; no car id literal in core, emulator package or scripts. |
@@ -97,7 +100,7 @@ Scripts:
 | `guard_floor_falsify.sh` | Gate: the floor tests must fail against a copy of the core with the floor disabled. |
 | `measure_deadband.py <id>` | Deadband commissioning through the client and the guard: emulated answers on the laptop, operator answers (MOTION REQUEST) on the desktop. |
 | `a1_checks.py`, `a1_selfcheck.sh` | The A1 laptop gate (items a-g), judges first on hand-made bad traces. Starts and stops emulators and car stacks itself. |
-| `fleet_up.sh [--conformance]`, `fleet_down.sh` | The whole agent fleet of the profile: (laptop: emulators,) guards, Hive rosbridge :9090, supervisor, one instance per robot. State in `runs/fleet/`. Down sends the instances' stops first. |
+| `fleet_up.sh [--conformance]`, `fleet_down.sh` | The whole agent fleet of the profile: (laptop: emulators; desktop: car bridges,) guards, Hive rosbridge :9090, supervisor, one instance per robot. State in `runs/fleet/`. Down sends the instances' stops first. |
 | `fleet_probe.py` | `plan`, `servers`, `ready`, `status` (one fleet_control status as JSON, with the A9 fleet report), `describe`: the fleet seen from the Hive domain (rclpy, no daemon). |
 | `check_real.mjs` | Hive's `check.mjs` retargeted to `conformance_hold`: `--via core|bridge` (8 checks), `--rejections`, `--kill <id> --pid <pid>`. Exits 1 on any failure. |
 | `a2_checks.py`, `a2_mutants.sh`, `a2_selfcheck.sh` | The A2 laptop gate (items a-g): judges, the mutation falsification of the tests, the self-check that starts and stops everything itself. |
@@ -116,7 +119,8 @@ Scripts:
 | `a6_probe.py`, `a6_checks.py`, `a6_selfcheck.sh` | The A6 laptop gate (items a-f). The probe reads emulator truth: test harness only. |
 | `a6_cancel_probe.sh`, `a6_cancel_probe.mjs`, `nav_stub.py` | A6 test: mission_cancel aborts an in-flight nav goal through the car's AgenticROS server, against a stand-in NavigateToPose server (nothing moves). |
 | `a7_checks.py`, `a7_selfcheck.sh` | The A7 laptop gate (items a-d): map_area. |
-| `a10_probe.py`, `a10_checks.py`, `a10_mutants.sh`, `a10_selfcheck.sh`, `track_record.py` | The A10 laptop gate (items a-g): the probe watches a tracked car against emulator truth and drives it through its guard, the judges read what it wrote, the mutants falsify the track core tests, `track_record.py` records scans with truth for those tests. Test harness only: they read emulator truth and use set_pose. |
+| `operator_tools.py goto\|confirm\|route-window\|wait-loc` | A12. The operator's tools for one car, on both profiles, run in the car's domain (`source ros_env.sh <id>`; `goto` and `confirm` refuse any other domain): `goto` (one NavigateToPose goal), `confirm` (one timed move through the guard, 0.25 m/s for 0.3 s, then the track's confirmed and ok state from after the move; refused above the body's `v_max_mps`), `route-window`, `wait-loc`. No emulator truth, no domain 99. On the desktop profile `goto` and `confirm` print `MOTION REQUEST: <car> <what> <max speed> <max duration>` and send nothing without a "go" line (rule 9). |
+| `a10_probe.py`, `a10_checks.py`, `a10_mutants.sh`, `a10_selfcheck.sh`, `track_record.py` | The A10 laptop gate (items a-g): the probe (`watch`) watches a tracked car against emulator truth and drives it through its guard, the judges read what it wrote, the mutants falsify the track core tests, `track_record.py` records scans with truth for those tests. The harness moves and reads through `operator_tools.py` (A12). Test harness only: they read emulator truth and use set_pose. |
 | `a11_probe.py`, `a11_checks.py`, `a11_selfcheck.sh` | The A11 laptop gate (items a-e): `a11_probe.py fault-on-close` starts camera_blackout once the gripper is commanded closed, the judges read the trials against emulator truth, the peer log, the fleet report and the Executive's exports, the self-check runs every judge first on a bad case. Test harness only: they read emulator truth and start faults. |
 | `contract_diff.py OLD NEW` | A9. The frozen contracts between two Hive commits (must be unchanged), and every other contract change with its verdict. |
 | `index_check.py` | A9. Bootstrap refuses a missing or stale knowledge index against each fleet file's pins. |
@@ -160,7 +164,7 @@ replace), `executive.py`, `bridge/server.mjs`, `docs/delivery-b-agenticros.md`,
 | 8788 | Executive | | 91 | camera_01 (provisional) |
 | 8790 | AgenticROS bridge | | 92 | lidar_01 (provisional) |
 | 9090 | rosbridge, Hive domain | | 93 | gripper_01 (provisional) |
-| 9091-9093 | rosbridge per car, same on both machines | | 50 | sim_amr_01 (sim, laptop) |
+| 9091-9093 | rosbridge per car on 127.0.0.1, same on both machines (laptop: emulators_up.sh, desktop: car_bridges_up.sh) | | 50 | sim_amr_01 (sim, laptop) |
 | 9094 | sim robot | | | |
 
 ## Rules for every phase (short form; full text in docs/FABLE_PROMPTS.md)
