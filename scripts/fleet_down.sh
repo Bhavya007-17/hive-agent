@@ -6,7 +6,8 @@
 # 1. SIGTERM to every instance: each ends its goal (reported as exit), sends estop + a zero timed_move through
 #    its car's AgenticROS server, closes the server and exits (waited for up to 20 s, then KILL, said loudly).
 # 2. The supervisor and the Hive rosbridge (TERM, then KILL).
-# 3. scripts/car_stack_down.sh (each guard sends its zeros on exit) and, on the laptop, scripts/emulators_down.sh.
+# 3. scripts/car_stack_down.sh (each guard sends its zeros on exit), then on the desktop scripts/car_bridges_down.sh
+#    and on the laptop scripts/emulators_down.sh.
 # 4. Shown: the groups are gone, port 9090 is closed and no /<robot>/execute_skill server is left in the Hive
 #    domain. Running it with nothing up is not an error.
 # Last line: FLEET: DOWN or FLEET: FAIL. Exit status: 0 down, 1 fail, 2 usage.
@@ -26,6 +27,7 @@ read_var() { sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p" "$CURRENT"; }
 groups="$(read_var FLEET_GROUPS)"
 cars="$(read_var FLEET_CARS)"
 emus="$(read_var FLEET_EMULATORS)"
+bridges="$(read_var FLEET_CAR_BRIDGES)"
 profile="$(read_var FLEET_PROFILE)"
 failed=0
 
@@ -53,6 +55,9 @@ for entry in $groups; do
 done
 if [ "$cars" = 1 ]; then
   bash "$HERE/car_stack_down.sh" | sed 's/^/[fleet]   /'; [ "${PIPESTATUS[0]}" -eq 0 ] || failed=1
+fi
+if [ "$bridges" = 1 ] && [ "$profile" = desktop ]; then
+  bash "$HERE/car_bridges_down.sh" | sed 's/^/[fleet]   /'; [ "${PIPESTATUS[0]}" -eq 0 ] || failed=1
 fi
 if [ "$emus" = 1 ] && [ "$profile" = laptop ]; then
   bash "$HERE/emulators_down.sh" | sed 's/^/[fleet]   /'; [ "${PIPESTATUS[0]}" -eq 0 ] || failed=1

@@ -279,6 +279,35 @@ def test_cli_refuses_a_placeholder_robot_of_the_desktop_fleet(tmp_path, capsys):
     assert status == 1 and "is a placeholder" in out and "(observed)" in out and "(emulated)" not in out
 
 
+def test_cli_dials_this_machine_for_a_filled_desktop_fleet(tmp_path, capsys):
+    """A12: on the desktop each car's rosbridge runs here (scripts/car_bridges_up.sh), never on the car (rule 4)."""
+    import yaml
+
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "robots").symlink_to(REPO / "robots")
+    shutil.copy(REPO / "fleet.laptop.yaml", root / "fleet.laptop.yaml")
+    doc = yaml.safe_load((REPO / "fleet.desktop.yaml").read_text())
+    doc["car_rmw"] = "rmw_cyclonedds_cpp"
+    cars = [robot for robot in doc["robots"] if not robot.get("sim", False)]
+    doc["robots"] = cars
+    for n, robot in enumerate(cars):
+        robot.update(ip=f"192.168.50.{11 + n}", placeholder=False)
+    (root / "fleet.desktop.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
+    urls = []
+
+    def connect(url):
+        urls.append(url)
+        raise rp.RosbridgeError(f"cannot connect to {url}")
+
+    status = rp.main(["--root", str(root), "--frame-dir", str(tmp_path)], environ={"HIVE_FLEET": "desktop"},
+                     connect=connect)
+    out = capsys.readouterr().out
+    print(out)
+    assert status == 1 and "(observed)" in out
+    assert urls == ["ws://127.0.0.1:9091", "ws://127.0.0.1:9092", "ws://127.0.0.1:9093"]
+
+
 def test_cli_unknown_robot_and_bad_options(tmp_path, capsys):
     assert rp.main(["--robot", "tank_07"], environ={"HIVE_FLEET": "laptop"}, connect=None) == 1
     assert "unknown robot id 'tank_07'" in capsys.readouterr().out

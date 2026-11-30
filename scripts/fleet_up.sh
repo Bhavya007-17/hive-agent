@@ -4,6 +4,8 @@
 #   scripts/fleet_up.sh [--conformance] [--robot ID]...
 #
 #   laptop:  scripts/emulators_up.sh (emulated cars + their rosbridges 9091-9093, not hardware)
+#   desktop: scripts/car_bridges_up.sh (one rosbridge per real car on this machine, 127.0.0.1:9091-9093, in the
+#            car's domain; each car's AgenticROS server dials it)
 #   both:    scripts/car_stack_up.sh (one cmd guard per car), the AgenticROS configs checked
 #            (scripts/gen_agenticros_config.py --check), then in the Hive domain (LOCALHOST, CycloneDDS as
 #            scripts/ros_local_env.sh sets it): rosbridge on 127.0.0.1:9090, the fleet supervisor
@@ -47,6 +49,7 @@ done
 STARTED=""
 CARS_STARTED=0
 EMUS_STARTED=0
+BRIDGES_STARTED=0
 fail() {
   say "FAIL: $*"
   for f in "${RUN_DIR:-/nonexistent}"/*.log; do
@@ -73,6 +76,7 @@ stop_started() {
     done
   done
   [ "$CARS_STARTED" -eq 1 ] && bash "$HERE/car_stack_down.sh" >/dev/null 2>&1
+  [ "$BRIDGES_STARTED" -eq 1 ] && bash "$HERE/car_bridges_down.sh" >/dev/null 2>&1
   [ "$EMUS_STARTED" -eq 1 ] && bash "$HERE/emulators_down.sh" >/dev/null 2>&1
 }
 port_listening() { ss -ltn 2>/dev/null | grep -qE "[:.]$1[[:space:]]"; }
@@ -132,14 +136,20 @@ RUN_DIR="$STATE_DIR/$(date -u +%Y%m%dT%H%M%S)"
 mkdir -p "$RUN_DIR"
 
 # --- 4. the cars' side ---------------------------------------------------------------------------------
+CAR_ARGS=()
+[ ${#SELECTED[@]} -eq 0 ] || for rid in $FLEET_ROBOTS; do CAR_ARGS+=(--robot "$rid"); done
 if [ "$FLEET_PROFILE" = laptop ]; then
   (bash "$HERE/emulators_up.sh") >"$RUN_DIR/emulators_up.log" 2>&1; rc=$?
   EMUS_STARTED=1
   [ $rc -eq 0 ] || fail "emulators_up.sh: $(tail -n 1 "$RUN_DIR/emulators_up.log")"
   say "emulators: $(tail -n 1 "$RUN_DIR/emulators_up.log")"
+else
+  # desktop only: the real cars' rosbridges, before the guards (UP proves each car's own cmd topic is seen)
+  (bash "$HERE/car_bridges_up.sh" "${CAR_ARGS[@]}") >"$RUN_DIR/car_bridges_up.log" 2>&1; rc=$?
+  BRIDGES_STARTED=1
+  [ $rc -eq 0 ] || fail "car_bridges_up.sh: $(tail -n 1 "$RUN_DIR/car_bridges_up.log")"
+  say "car bridges: $(tail -n 1 "$RUN_DIR/car_bridges_up.log")"
 fi
-CAR_ARGS=()
-[ ${#SELECTED[@]} -eq 0 ] || for rid in $FLEET_ROBOTS; do CAR_ARGS+=(--robot "$rid"); done
 (bash "$HERE/car_stack_up.sh" "${CAR_ARGS[@]}") >"$RUN_DIR/car_stack_up.log" 2>&1; rc=$?
 CARS_STARTED=1
 [ $rc -eq 0 ] || fail "car_stack_up.sh: $(tail -n 1 "$RUN_DIR/car_stack_up.log")"
@@ -178,6 +188,7 @@ done
   echo "FLEET_PIDS=\"${PIDS# }\""
   echo "FLEET_CARS=\"$CARS_STARTED\""
   echo "FLEET_EMULATORS=\"$EMUS_STARTED\""
+  echo "FLEET_CAR_BRIDGES=\"$BRIDGES_STARTED\""
 } >"$CURRENT"
 
 # --- 6. ready ------------------------------------------------------------------------------------------

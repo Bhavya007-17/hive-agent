@@ -24,8 +24,8 @@ STALE = {"RMW_IMPLEMENTATION": "stale_rmw", "ROS_DOMAIN_ID": "5", "ROS_STATIC_PE
          "ROS_LOCALHOST_ONLY": "1", "CYCLONEDDS_URI": "stale_uri", "FASTRTPS_DEFAULT_PROFILES_FILE": "/stale.xml"}
 CARS = [("camera_01", 91, 9091), ("lidar_01", 92, 9092), ("gripper_01", 93, 9093)]
 # The scripts that talk to a car's ROS domain; each takes that environment from scripts/ros_env.sh.
-CAR_DOMAIN_SCRIPTS = ("car_stack_up.sh", "nav_up.sh", "sim_up.sh", "emulators_up.sh", "a6_cancel_probe.sh",
-                      "a6_selfcheck.sh", "a7_selfcheck.sh")
+CAR_DOMAIN_SCRIPTS = ("car_stack_up.sh", "car_bridges_up.sh", "nav_up.sh", "sim_up.sh", "emulators_up.sh",
+                      "a6_cancel_probe.sh", "a6_selfcheck.sh", "a7_selfcheck.sh")
 # A ROS_DOMAIN_ID assignment (plain, exported or a command's prefix) whose value is not the Hive domain.
 BY_HAND_DOMAIN_RE = re.compile(r'(?:^|[\s;(&|])(?:export\s+)?ROS_DOMAIN_ID=(?!"?\$\{?HIVE_DOMAIN)')
 

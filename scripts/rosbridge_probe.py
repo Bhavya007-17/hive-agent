@@ -3,7 +3,8 @@
 
     python3 scripts/rosbridge_probe.py [--robot ID]... [--seconds 5] [--frame-dir DIR] [--root DIR]
 
-For each robot (default: all of fleet.<profile>.yaml) it connects to ws://<ip>:<rosbridge_port> and
+For each robot (default: all of fleet.<profile>.yaml) it connects to ws://127.0.0.1:<rosbridge_port> (the robot's
+rosbridge runs on this machine on both profiles; on the desktop scripts/car_bridges_up.sh starts it) and
 
 - lists every topic with its type (/rosapi/topics);
 - checks that the topics the robot's body facts name (command, lidar, camera, gripper, debug) are there
@@ -365,7 +366,9 @@ def _probe_fleet_robot(root, profile, robot, args, say, connect):
     expected, notes = expected_topics(facts, robot)
     for note in notes:
         say(f"{label}: note: {note}")
-    url = f"ws://{robot['ip']}:{robot['rosbridge_port']}"
+    # Both profiles: the robot's rosbridge runs on this machine (laptop: scripts/emulators_up.sh / sim_up.sh;
+    # desktop: scripts/car_bridges_up.sh, in the car's domain). Nothing runs on a real car (rule 4).
+    url = f"ws://127.0.0.1:{robot['rosbridge_port']}"
     return probe_robot(label, url, expected, args.seconds, args.frame_dir, say, connect)
 
 
