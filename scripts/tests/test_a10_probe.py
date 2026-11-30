@@ -1,6 +1,5 @@
 """scripts/a10_probe.py (Phase A10): the pure parts of the probe (no ROS), judged on bad cases first."""
 import json
-import math
 import subprocess
 import sys
 import threading
@@ -153,62 +152,6 @@ def test_chunks_cut_long_legs_back_to_back():
     assert [d for *_, d in got] == pytest.approx([2.5, 2.5, 2.5, 0.1])
     assert sum(d for *_, d in got) == pytest.approx(7.6)
     assert a10_probe.chunks([]) == []
-
-
-def test_route_window_refuses_nothing_and_a_full_circle():
-    with pytest.raises(ValueError):
-        a10_probe.route_window([], (0.0, 0.0, 0.0))
-    ring = [(math.cos(math.radians(a)), math.sin(math.radians(a))) for a in range(0, 360, 10)]
-    with pytest.raises(ValueError, match="no window"):
-        a10_probe.route_window(ring, (0.0, 0.0, 0.0))
-
-
-def test_route_window_is_in_the_laser_frame_not_the_map():
-    # a point due east of a laser that faces north is at -90 deg in the scan, not at 0
-    b0, b1, _, _ = a10_probe.route_window([(1.0, 0.0)], (0.0, 0.0, math.pi / 2), margin_deg=5.0)
-    assert (b0, b1) == (-95.0, -85.0)
-
-
-def test_route_window_holds_every_point_with_margins():
-    got = a10_probe.route_window([(1.0, 0.0), (1.0, 1.0)], (0.0, 0.0, 0.0), margin_deg=10.0, range_margin=0.3)
-    assert got == (-10.0, 55.0, 0.7, round(math.sqrt(2) + 0.3, 2))
-
-
-def test_route_window_wraps_through_180_as_teach_reads_it():
-    # bearings 174.3 and -174.3: the short arc crosses 180, so FROM > TO (teach route wraps the window)
-    b0, b1, _, _ = a10_probe.route_window([(-1.0, 0.1), (-1.0, -0.1)], (0.0, 0.0, 0.0), margin_deg=10.0)
-    assert (b0, b1) == (164.3, -164.3)
-    assert b0 > b1
-
-
-def test_between_zones_drops_a_point_inside_a_zone_or_its_buffer():
-    # bad cases first: the carrier's spot inside the from zone, and one 0.2 m past its edge, are not the corridor
-    from_zone, to_zone = (0.0, 0.0, 1.0, 1.0), (3.0, 3.0, 4.0, 4.0)
-    got = a10_probe.between_zones([(0.5, 0.5), (1.2, 0.5), (2.0, 0.5), (2.5, 0.5), (3.5, 3.5)],
-                                  [from_zone, to_zone], 0.3)
-    assert (0.5, 0.5) not in got and (1.2, 0.5) not in got and (3.5, 3.5) not in got
-
-
-def test_between_zones_keeps_the_corridor_between_the_buffers_in_order():
-    pts = [(0.5, 0.5), (1.31, 0.5), (2.0, 0.5), (2.69, 0.5), (3.5, 0.5)]
-    got = a10_probe.between_zones(pts, [(0.0, 0.0, 1.0, 1.0), (3.0, 0.0, 4.0, 1.0)], 0.3)
-    assert got == [(1.31, 0.5), (2.0, 0.5), (2.69, 0.5)]
-    assert pts[0] == (0.5, 0.5) and len(pts) == 5  # the input is not changed
-
-
-def test_between_zones_refuses_a_route_with_no_corridor_left():
-    with pytest.raises(ValueError, match="between"):
-        a10_probe.between_zones([(0.5, 0.5), (1.1, 0.5)], [(0.0, 0.0, 1.0, 1.0)], 0.3)
-
-
-def test_between_zones_refuses_a_negative_buffer():
-    with pytest.raises(ValueError, match="buffer"):
-        a10_probe.between_zones([(2.0, 0.5), (2.5, 0.5)], [(0.0, 0.0, 1.0, 1.0)], -0.1)
-
-
-def test_route_window_never_starts_inside_the_observer():
-    _, _, d0, _ = a10_probe.route_window([(0.2, 0.0), (1.0, 0.0)], (0.0, 0.0, 0.0), range_margin=0.3)
-    assert d0 == a10_probe.MIN_RANGE_M
 
 
 class _Msg:

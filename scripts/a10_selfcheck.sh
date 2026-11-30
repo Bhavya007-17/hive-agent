@@ -213,9 +213,7 @@ operator_place() {  # x y yaw zone: the operator puts the tracked car there (emu
   operator_track "$4"
 }
 confirm_drive() {  # tag: the operator's confirm drive through the guard (0.25 m/s for 0.3 s), then the track ok
-  run ontrk "$PY" "$HERE/a10_probe.py" watch --seconds 5 --car "$TRACKED" --legs 0.25,0,0.3 --lead 1 \
-    --out "$OUT/$1.jsonl" | tail -1
-  run ontrk "$PY" "$HERE/a10_probe.py" wait-loc --ok true --timeout 8
+  run ontrk "$PY" "$HERE/operator_tools.py" confirm --car "$TRACKED" --out "$OUT/$1.json"
 }
 
 # the installed hive_agent comes first on PYTHONPATH and shadows the source: build it from this tree first
@@ -277,7 +275,7 @@ run "$PY" "$HERE/observer_place.py" "$TRACKED" --observer "$OBSERVER" --map "$OU
 [ "${PIPESTATUS[0]}" -eq 0 ] || abort "observer_place found no parking pose that sees both ends of $ROUTE"
 read -r PARK_ZONE PARK_X PARK_Y < <("$PY" -c 'import json, sys; b = json.load(open(sys.argv[1]))["best"]; print(b["zone"], b["pose"][0], b["pose"][1])' "$OUT/place.json")
 say "best parking pose: $PARK_ZONE ($PARK_X, $PARK_Y), yaw $OBS_YAW by choice"
-run onobs "$PY" "$HERE/a10_probe.py" goto "$PARK_X" "$PARK_Y" "$OBS_YAW" --car "$OBSERVER" --out "$OUT/park_goto.json" | cut -c1-300
+run onobs "$PY" "$HERE/operator_tools.py" goto "$PARK_X" "$PARK_Y" "$OBS_YAW" --car "$OBSERVER" --out "$OUT/park_goto.json" | cut -c1-300
 [ "${PIPESTATUS[0]}" -eq 0 ] || abort "the harness's goal to the parking pose"
 teach place "$OBSERVER" "$PARK_ZONE" || abort "teach place $OBSERVER $PARK_ZONE"
 say "$OBSERVER parks with its own navigate_to: $OBS_START, then $PARK_ZONE"
@@ -287,7 +285,7 @@ for loc in "$OBS_START" "$PARK_ZONE"; do
   outcome "$OUT/park_$loc.json" >/dev/null || abort "$OBSERVER navigate_to $loc"
 done
 echo "observer truth parked: $(truth "$OBSERVER" "$OUT/observer_parked.json")"
-run onobs "$PY" "$HERE/a10_probe.py" route-window --route "$ROUTE" >"$OUT/route_window.txt"
+run onobs "$PY" "$HERE/operator_tools.py" route-window --route "$ROUTE" >"$OUT/route_window.txt"
 [ $? -eq 0 ] || abort "route-window for $ROUTE"
 cut -c1-300 "$OUT/route_window.txt"
 read -r -a RW < <(tail -1 "$OUT/route_window.txt")
@@ -319,16 +317,16 @@ mutate_lines "$OUT/b_east.jsonl" "$OUT/b_east_bad.jsonl" \
 expect_fail "the east drive's poses 0.15 m off" judge accuracy --car "$TRACKED" "$OUT/b_east_bad.jsonl" \
   "$OUT/b_uturn.jsonl" "$OUT/b_west.jsonl" || ok=0
 judge accuracy --car "$TRACKED" "$OUT/b_east.jsonl" "$OUT/b_uturn.jsonl" "$OUT/b_west.jsonl" || ok=0
-run ontrk "$PY" "$HERE/a10_probe.py" wait-loc --ok true --timeout 8 || ok=0
+run ontrk "$PY" "$HERE/operator_tools.py" wait-loc --ok true --timeout 8 || ok=0
 [ "$ok" -eq 1 ] && pass b || fail b "tracking accuracy"
 
 # ===== teach the far place (test harness: a Nav2 goal puts the car there)
 say "===== teaching $TRACKED $FAR (the harness's Nav2 goal, then teach on the tracked pose)"
 taught=1
-run ontrk "$PY" "$HERE/a10_probe.py" goto "${FAR_POSE[@]}" --car "$TRACKED" --out "$OUT/teach_goto_$FAR.json" \
+run ontrk "$PY" "$HERE/operator_tools.py" goto "${FAR_POSE[@]}" --car "$TRACKED" --out "$OUT/teach_goto_$FAR.json" \
   | cut -c1-300
 [ "${PIPESTATUS[0]}" -eq 0 ] || taught=0
-run ontrk "$PY" "$HERE/a10_probe.py" wait-loc --ok true --timeout 8 || taught=0
+run ontrk "$PY" "$HERE/operator_tools.py" wait-loc --ok true --timeout 8 || taught=0
 teach place "$TRACKED" "$FAR" || taught=0
 echo "taught truth: $(truth "$TRACKED" "$OUT/teach_truth_$FAR.json")"
 [ "$taught" -eq 1 ] || say "teaching $FAR failed: e and f cannot pass"

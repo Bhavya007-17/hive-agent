@@ -240,9 +240,7 @@ operator_track() {  # zone: track_up from the operator's initial pose (the harne
   return "$rc"
 }
 confirm_drive() {  # tag: the operator's confirm drive through the guard (0.25 m/s for 0.3 s), then the track ok
-  run ontrk "$PY" "$HERE/a10_probe.py" watch --seconds 5 --car "$TRACKED" --legs 0.25,0,0.3 --lead 1 \
-    --out "$OUT/$1.jsonl" | tail -1
-  run ontrk "$PY" "$HERE/a10_probe.py" wait-loc --ok true --timeout 8
+  run ontrk "$PY" "$HERE/operator_tools.py" confirm --car "$TRACKED" --out "$OUT/$1.json"
 }
 hive_start() {  # tag: Hive --agents (Baseline planner) in its own process group; 0 once the Executive answers
   local i
@@ -321,13 +319,13 @@ run "$PY" "$HERE/observer_place.py" "$TRACKED" --observer "$OBSERVER" --map "$OU
 [ "${PIPESTATUS[0]}" -eq 0 ] || abort "observer_place found no parking pose that sees both ends of $ROUTE"
 read -r PARK_ZONE PARK_X PARK_Y < <("$PY" -c 'import json, sys; b = json.load(open(sys.argv[1]))["best"]; print(b["zone"], b["pose"][0], b["pose"][1])' "$OUT/place.json")
 say "best parking pose: $PARK_ZONE ($PARK_X, $PARK_Y), yaw $OBS_YAW by choice"
-run onobs "$PY" "$HERE/a10_probe.py" goto "$PARK_X" "$PARK_Y" "$OBS_YAW" --car "$OBSERVER" --out "$OUT/park_goto.json" | cut -c1-300
+run onobs "$PY" "$HERE/operator_tools.py" goto "$PARK_X" "$PARK_Y" "$OBS_YAW" --car "$OBSERVER" --out "$OUT/park_goto.json" | cut -c1-300
 [ "${PIPESTATUS[0]}" -eq 0 ] || abort "the harness's goal to the parking pose"
 teach place "$OBSERVER" "$PARK_ZONE" || abort "teach place $OBSERVER $PARK_ZONE"
 # a slam_toolbox map save (teach place) stalls the observer's pose for about 1 s, starting up to 2.4 s after it
 # (gated run 7, KNOWN_FLAKES.md): let it pass, then require localization ok before navigate_to's precheck
 sleep 3
-run onobs "$PY" "$HERE/a10_probe.py" wait-loc --ok true --timeout 8 || abort "$OBSERVER's localization after teach"
+run onobs "$PY" "$HERE/operator_tools.py" wait-loc --ok true --timeout 8 || abort "$OBSERVER's localization after teach"
 say "$OBSERVER parks with its own navigate_to: $OBS_START, then $PARK_ZONE"
 for loc in "$OBS_START" "$PARK_ZONE"; do
   skill "$OBSERVER" navigate_to "{\"location_id\": \"$loc\", \"route_id\": null}" "$OUT/park_$loc.json" --timeout 120
@@ -335,7 +333,7 @@ for loc in "$OBS_START" "$PARK_ZONE"; do
   outcome "$OUT/park_$loc.json" >/dev/null || abort "$OBSERVER navigate_to $loc"
 done
 echo "observer truth parked: $(truth "$OBSERVER" "$OUT/observer_parked.json")"
-run onobs "$PY" "$HERE/a10_probe.py" route-window --route "$ROUTE" >"$OUT/route_window.txt"
+run onobs "$PY" "$HERE/operator_tools.py" route-window --route "$ROUTE" >"$OUT/route_window.txt"
 [ $? -eq 0 ] || abort "route-window for $ROUTE"
 cut -c1-300 "$OUT/route_window.txt"
 read -r -a RW < <(tail -1 "$OUT/route_window.txt")
@@ -349,10 +347,10 @@ teach place "$TRACKED" "$START" || abort "teach place $TRACKED $START"
 say "teaching $TRACKED $PICKUP and $WORK (the harness's Nav2 goal, then teach on the tracked pose)"
 for spec in "$PICKUP ${PICKUP_POSE[*]}" "$WORK ${WORK_POSE[*]}"; do
   read -r loc px py pyaw <<<"$spec"
-  run ontrk "$PY" "$HERE/a10_probe.py" goto "$px" "$py" "$pyaw" --car "$TRACKED" --out "$OUT/teach_goto_$loc.json" \
+  run ontrk "$PY" "$HERE/operator_tools.py" goto "$px" "$py" "$pyaw" --car "$TRACKED" --out "$OUT/teach_goto_$loc.json" \
     | cut -c1-300
   [ "${PIPESTATUS[0]}" -eq 0 ] || abort "the harness's goal to $loc"
-  run ontrk "$PY" "$HERE/a10_probe.py" wait-loc --ok true --timeout 8 || abort "the track at $loc"
+  run ontrk "$PY" "$HERE/operator_tools.py" wait-loc --ok true --timeout 8 || abort "the track at $loc"
   teach place "$TRACKED" "$loc" || abort "teach place $TRACKED $loc"
   echo "taught truth: $(truth "$TRACKED" "$OUT/teach_truth_$loc.json")"
 done
