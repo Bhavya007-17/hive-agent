@@ -74,6 +74,10 @@ mutant crowded_overlap_weak "$T" 'return float(np.min(depth)) > params.crowd_ove
 mutant crowded_big_best "$T" 'cs, cb = plausible(fit_of(small)), plausible(fit_of(big))' 'cs, cb = plausible(fit_of(small)), fit_of(big).centre[None, :]'
 mutant crowded_not_nearest "$T" $' or \\\n                nearness[big.tobytes()] > min(nearness[g.tobytes()] for g in in_gate):' ':'
 mutant crowded_bigger_too "$T" 'if diameter(pts[small]) >= diameter(pts[big]) or \' 'if False or \'
+# a plausible box is not seen through (A11 run 12: a block's boxes, the wall behind them): ignored, a seen-through
+# body kept
+mutant plausible_seen_through "$T" '(fit.through <= params.max_through)' '(fit.through >= 0)'
+mutant crowded_seen_through_kept "$T" $'if not len(cs):\n            return True' $'if not len(cs):\n            return False'
 # the measurement: occluders, beams past the box, the spread
 mutant fit_occluder_costs "$T" 'occluded = (r < t - params.occlusion_tol_m) & ~is_own' 'occluded = np.zeros(r.shape, dtype=bool) & ~is_own'
 mutant fit_ignores_beyond "$T" 'use = np.isfinite(t) & np.isfinite(r) & ~occluded' 'use = np.isfinite(t) & np.isfinite(r) & ~occluded & (r <= t)'

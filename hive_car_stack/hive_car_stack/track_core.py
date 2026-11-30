@@ -319,6 +319,7 @@ class Fit:
     centres: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # (C, 2) every candidate centre
     costs: np.ndarray = field(default_factory=lambda: np.zeros(0))  # (C,) their costs
     supports: np.ndarray = field(default_factory=lambda: np.zeros(0))  # (C,) their supports
+    through: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))  # (C,) beams seen through each box
 
 
 def fit_centre(scan, beams, box, yaw, params):
@@ -335,7 +336,9 @@ def fit_centre(scan, beams, box, yaw, params):
     along a face whose ends are hidden the spread is wide and the EKF keeps its prediction there. The prediction
     gives only the yaw: the centre is the data's. support: the fraction of the cluster's own returns within
     support_sigmas x fit_sigma_m of the best candidate's faces (on_box, their beams). A cluster that is no car
-    (a block beside one) fits to the car whose returns share its window: its own returns are off that box."""
+    (a block beside one) fits to the car whose returns share its window: its own returns are off that box.
+    through: per candidate, the beams not the cluster's that return from beyond its box by more than support_sigmas
+    x fit_sigma_m (the box seen through: no car is there)."""
     own = np.unique(np.asarray(beams, dtype=int))
     o = np.asarray(scan.origin, dtype=float)
     dirs = np.stack([np.cos(scan.beam_theta), np.sin(scan.beam_theta)], axis=1)
@@ -378,7 +381,10 @@ def fit_centre(scan, beams, box, yaw, params):
     with np.errstate(invalid="ignore"):
         on = np.isfinite(t_own) & (np.abs(r_own - t_own) <= params.support_sigmas * params.fit_sigma_m)
     supports = on.mean(axis=1) if on.shape[1] else np.zeros(len(centres))
-    return Fit(mean, 0.5 * (cov + cov.T), best, float(supports[k]), window[own_cols][on[k]], centres, cost, supports)
+    with np.errstate(invalid="ignore"):
+        seen = np.isfinite(t) & np.isfinite(r) & ~is_own & (r > t + params.support_sigmas * params.fit_sigma_m)
+    return Fit(mean, 0.5 * (cov + cov.T), best, float(supports[k]), window[own_cols][on[k]], centres, cost, supports,
+               seen.sum(axis=1))
 
 
 def box_fit_yaw(points, step_rad=math.radians(1.0)):
@@ -428,6 +434,7 @@ class TrackParams:
     min_support: float = 0.5  # a cluster is a body (a candidate, a second car) when its fit holds this fraction
     crowd_overlap_m: float = 0.02  # the crowded rule (observe): every box of the smaller body's overlaps every box
     # of the other's by more than this (overlap depth, m)
+    max_through: int = 1  # a plausible box (observe) is seen through by at most this many beams (one stray return)
     yaw_sigma_rad: float = 0.04  # the box-fit yaw's sigma floor (yaw_sigma)
     yaw_sigma_scale: float = 2.0
     yaw_min_points: int = 6
@@ -637,23 +644,29 @@ def observe(state, scan, static_map, params, t):
     nearness = {}  # each in-gate cluster's gate distance (its key: the indices' bytes)
 
     def plausible(fit):
-        """The centres of fit's boxes that hold its returns (min_support) and fit nearly as well as its best (within
-        fit_cap: one stray beam): where its car may be."""
-        ok = (fit.supports >= params.min_support) & (fit.costs - fit.cost <= params.fit_cap)
+        """The centres of fit's boxes that hold its returns (min_support), fit nearly as well as its best (within
+        fit_cap: one stray beam) and that beams do not see through (max_through: one stray return): where its car
+        may be. A box with two or more returns from beyond it is no place a car is (a released block's boxes, the
+        wall behind them seen through: gated run 12's L3)."""
+        ok = (fit.supports >= params.min_support) & (fit.costs - fit.cost <= params.fit_cap) & \
+            (fit.through <= params.max_through)
         return fit.centres[ok]
 
     def crowded(small, big):
         """small is no second car beside big: small spans less, big is nearest the prediction of all the clusters
         in the gate, and every plausible box of small's overlaps every plausible box of big's by more than
         crowd_overlap_m, at the gate's yaw. Two cars never overlap, so when both are cars each has a plausible box
-        near its own place and those two clear each other: no car fits beside big. Both are bodies, so each one's
-        best box is plausible; an empty set is never crowded (the safe side: the scan stays ambiguous)."""
+        near its own place and those two clear each other: no car fits beside big. small with no plausible box is
+        crowded (both are bodies, so its best box holds its returns: every such box is seen through, no car is
+        there); big with none never crowds (the safe side: the scan stays ambiguous)."""
         if diameter(pts[small]) >= diameter(pts[big]) or \
                 nearness[big.tobytes()] > min(nearness[g.tobytes()] for g in in_gate):
             return False
         cs, cb = plausible(fit_of(small)), plausible(fit_of(big))
-        if not len(cs) or not len(cb):
+        if not len(cb):
             return False
+        if not len(cs):
+            return True
         d =(cb[None, :, :] - cs[:, None, :]) @ _box_frame(yaw).T
         depth = np.minimum(params.box.length_m - np.abs(d[..., 0]), params.box.width_m - np.abs(d[..., 1]))
         return float(np.min(depth)) > params.crowd_overlap_m

@@ -317,6 +317,39 @@ def test_bad_block_ahead_in_a_wide_gate_is_crowded(smap, sigma, ahead):
     assert len(ambiguous) <= 1, ambiguous
 
 
+@pytest.mark.parametrize("sigma, dyaw", [(0.06, 0.0), (0.06, -0.08), (0.08, -0.08)])
+def test_bad_block_ahead_that_beams_see_through_is_crowded(smap, sigma, dyaw):
+    """Gated run 12's L3 end (the place's back-off 0.294 m behind the released block) in the gate the live track
+    had once a scan went ambiguous (sigma 0.045 to 0.08, its heading up to 0.08 rad off), seen by the emulator's own
+    lidar model (fx.load_a11_run12_l3: _raycast_bodies never shows it). The block's 3 returns are car sized, in the
+    gate, and hold their box fit, but every box that holds them and fits nearly as well as its best has two or more
+    beams returning from beyond it (the wall seen through the box): no car is there. Weighing those boxes, the
+    crowded rule found the block's farthest clear of the car's (overlap -0.003 to 0.019 m), so 17 to 22 of these 60
+    scans were ambiguous, the track never re-confirmed, and the place ended uncertain. A box that beams see through
+    is no place a car may be: the block is crowded and the car stays the one update."""
+    doc, p = fx.load_a11_run12_l3(), fx.params()
+    car = tuple(doc["car"])
+    state = dataclasses.replace(tc.initial_state((car[0], car[1], car[2] + dyaw), 0.0, sigma_xy=sigma),
+                                confirmed=False)
+    block_bodies = 0
+    for ranges in doc["scans"]:
+        scan = tc.scan_points([r if r >= 0 else math.inf for r in ranges], doc["angle_min"], doc["angle_increment"],
+                              doc["range_min"], doc["range_max"], tuple(doc["laser_tf"]))
+        new, ob = tc.observe(state, scan, smap, p, 0.0)
+        assert not ob.ambiguous and ob.candidates == 1, ob
+        assert math.hypot(ob.z[0] - car[0], ob.z[1] - car[1]) < 0.03, ob.z
+        dyn = scan.subset(smap.dynamic(scan.xy))
+        for g in tc.clusters(dyn.xy, dyn.ranges, scan.angle_increment, p.cluster):
+            if not BLOCK_5CM.contains(dyn.xy[g], doc["block"][0], doc["block"][1], doc["block"][2], margin=0.03).all():
+                continue
+            fit = tc.fit_centre(scan, dyn.beam[g], fx.GRIPPER, state.x[tc.IYAW], p)
+            rz = fit.cov + np.eye(2) * tc.meas_sigma(p, 1.0) ** 2
+            if tc.size_class(dyn.xy[g], fx.GRIPPER, p.cluster) == "car" and fit.support >= p.min_support and \
+                    tc.mahalanobis2(state, fit.centre, rz) <= p.gate_chi2:
+                block_bodies += 1  # the block alone a body in the gate: the case exercised
+    assert block_bodies >= 15, block_bodies
+
+
 # Two cars 90 degrees apart (the A11 crowded sweeps, DECISIONS.md): from lidar_01 the tracked car, west of the
 # other, is mostly hidden behind it
 TWO_CARS_LIDAR = (2.0 + 0.8 * math.cos(math.radians(30.0)), 1.9)
@@ -734,6 +767,34 @@ def test_fit_spread_follows_what_the_scan_fixes():
     assert spread["clean"] < 0.012 and spread["east_hidden"] < 0.02, spread
     assert spread["east_hidden_west_open"] > 2.5 * spread["east_hidden"], spread
     assert spread["east_hidden_west_open"] > 0.03, spread
+
+
+def test_fit_through_counts_the_beams_seen_past_a_box():
+    """The car's south face seen from 1 m, the wall 3 m out behind it. The box at the car's place is seen through
+    by no beam (its face's returns are its own); the box 0.15 m east of it overhangs the face's east end, where the
+    beams return from the wall beyond it: several see through it. One 0.10 m north (behind the face) hides behind
+    the car's own returns: none see through it, though it no longer holds them."""
+    p = fx.params()
+    origin, pose, box = (2.0, 0.0), (2.0, 1.0, 0.0), fx.GRIPPER
+
+    def wall(theta):
+        s = np.sin(theta)
+        return np.where(s > 0.05, 3.0 / np.where(s > 0.05, s, 1.0), np.inf)
+
+    scan, on_box = _raycast_scan(origin, box, pose, wall, None)
+    own = np.nonzero(on_box[scan.beam] & (scan.ranges > 0.6))[0]
+    fit = tc.fit_centre(scan, scan.beam[own], box, 0.0, p)
+    assert fit.through.shape == fit.costs.shape
+
+    def at(dx, dy):
+        k = int(np.argmin(np.hypot(fit.centres[:, 0] - pose[0] - dx, fit.centres[:, 1] - pose[1] - dy)))
+        assert math.hypot(fit.centres[k, 0] - pose[0] - dx, fit.centres[k, 1] - pose[1] - dy) < 0.006, (dx, dy)
+        return k
+
+    true, east, north = at(0.0, 0.0), at(0.15, 0.0), at(0.0, 0.10)
+    assert fit.through[true] == 0 and fit.supports[true] >= p.min_support, (fit.through[true], fit.supports[true])
+    assert fit.through[east] >= 3, fit.through[east]
+    assert fit.through[north] == 0 and fit.supports[north] < p.min_support, (fit.through[north], fit.supports[north])
 
 
 def test_measurement_does_not_follow_the_prediction(doc, smap):

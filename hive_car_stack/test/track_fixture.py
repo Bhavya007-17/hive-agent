@@ -34,6 +34,17 @@ def load_recording():
         return json.load(handle)
 
 
+# A11 gate run 12's L3 end scene (runs/selfcheck/a11/20261130T005139): 60 scans of the emulator's own lidar model
+# (hive_car_emulator.lidar.simulate_scan from lidar_01's truth, seeds 0-59: its phase, binning and dropout), the
+# laser's TF pose the live tracker used, the car's and the block's truth (runs/scratch/a11/s172_record.py)
+A11_RUN12_L3 = HERE / "data" / "track_a11_run12_l3.json.gz"
+
+
+def load_a11_run12_l3():
+    with gzip.open(A11_RUN12_L3, "rt") as handle:
+        return json.load(handle)
+
+
 def arena():
     return yaml.safe_load(ARENA.read_text())
 

@@ -158,9 +158,14 @@ confirm.
    A body is crowded by another, and dropped, when no car fits beside the other: it spans less, the other is
    nearest the prediction of all the clusters in the gate (smallest gate distance), and every plausible box of
    its own overlaps every plausible box of the other's by more than `crowd_overlap_m` 0.02 m. A plausible box is
-   one at the gate's yaw that holds the cluster's returns (support ≥ 0.5) and fits nearly as well as its best
-   (cost within `fit_cap`, one stray beam); the overlap of two boxes is min(L − |dx|, W − |dy|) in the box frame.
-   A body's best box is plausible, so neither set is empty (an empty one would never be crowded). Two cars never overlap:
+   one at the gate's yaw that holds the cluster's returns (support ≥ 0.5), fits nearly as well as its best
+   (cost within `fit_cap`, one stray beam) and that beams do not see through: at most `max_through` 1 beam not the
+   cluster's returns from beyond it by more than 3 × 0.02 m (`Fit.through`); the overlap of two boxes is
+   min(L − |dx|, W − |dy|) in the box frame. A body whose every such box is seen through is crowded (no car is
+   there: a released block's 3 returns, the wall behind its boxes seen through, gated run 12's L3, where weighing
+   those boxes left the block's farthest just clear of the car's, overlap −0.003 to 0.019 m, and 17 to 22 of 60
+   scans ambiguous once the gate had widened to sigma 0.06); the other with none never crowds (the scan stays
+   ambiguous). A car's box at its true place has no return beyond it, so a hidden second car keeps it. Two cars never overlap:
    when both clusters are cars each has a plausible box near its own place, and those two clear each other, so
    the crowded body is an object beside the car (a block released straight ahead holds its own box fit there).
    A car hidden down to a fragment keeps a box clear of the other's and stays a second body. Both guards are needed: without the nearest
