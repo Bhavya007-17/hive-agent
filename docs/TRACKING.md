@@ -119,10 +119,14 @@ unconfirmed (A11 gated run 8: L1's second back-off move, effect true, uncertain 
 JUDGED_WAIT_S = 1.5 s first (the localizer judges the dropped move's episode about 1.1-1.2 s after its last
 command; a command before that extends the episode, which then never confirms), then `confirm_ready` (as above,
 without `strip_free`: this drive goes backward, along the back-off), the confirm drive backward at confirm_v_mps for
-confirm_s, `confirmed` and the tracked pose. It runs only while the drive's travel cap (TRAVEL_CAP × back-off)
-still covers the move and the confirm drive, so it may overshoot the back-off by at most confirm_v_mps × confirm_s
-(0.075 m) inside the commanded cap; the drive then ends without a move back. Lost, ambiguous or the observer's
-reasons end the pick or place uncertain, as does a second drop or a confirm that does not confirm.
+confirm_s, `confirmed` and the tracked pose. The confirm drive is one fixed drive on top of the drive's travel cap
+(TRAVEL_CAP × back-off; elapsed_bound counts it apart): the emulated car makes about half of a commanded back-off
+move, so a back-off's two moves command nearly all of the cap, and a check that the cap also covers the confirm drive
+(`e977cb9`) refused it whenever the second move dropped (gated run 11's L3: 0.481 of 0.5 m commanded, then
+uncertain). It counts into the travel, so no move follows it once the cap is spent; it may overshoot the back-off by
+at most confirm_v_mps × confirm_s (0.075 m commanded), and the drive then ends without a move back. Lost, ambiguous
+or the observer's reasons end the pick or place uncertain, as does a second drop or a confirm that does not
+confirm.
 
 ## Track core (hive_car_stack/track_core.py, pure)
 

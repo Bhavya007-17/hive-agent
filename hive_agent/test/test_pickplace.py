@@ -374,20 +374,22 @@ class World:
     turns by w*duration*turn_eff, then drives v*duration*drive_eff along the heading (back_eff when reversing). A
     close holds the block whose centre is between the jaws (stuck: the jaws never move); an open lets it go.
 
-    The tracker (A10): drop (a track reason) is what the first backward move after the jaws moved leaves the track in,
-    as gated run 8's L1 back-off (a lost scan, re-acquired unconfirmed). An unconfirmed track confirms again only on
+    The tracker (A10): drop (a track reason) is what backward move drop_move (1: the first) after the jaws moved leaves
+    the track in, as gated run 8's L1 and run 11's L3 back-offs (their second move: a lost or ambiguous scan,
+    re-acquired unconfirmed). An unconfirmed track confirms again only on
     a backward command of at least 3 cm sent judge_s after the dropping move ended (the localizer judged that move
     by then; a command before it merges into that episode and never confirms), judge_s after the command ends.
     lost / ambiguous never confirm. guard: the cmd guard's mode. clock: the test's virtual clock (its t)."""
 
     def __init__(self, car=PLACE_POSE, blocks=(BLOCK,), *, holding=None, arrive=(0.0, 0.0, 0.0), turn_eff=0.85,
                  drive_eff=0.9, back_eff=0.9, stuck=False, blocked_yaw_sign=None, lost_after_close=False,
-                 drop=None, judge_s=1.2, guard="idle", clock=None):
+                 drop=None, drop_move=1, judge_s=1.2, guard="idle", clock=None):
         self.car, self.blocks = car, [tuple(b) for b in blocks]
         self.holding = holding  # index of the block held, its offset in the car frame
         self.arrive, self.turn_eff, self.drive_eff, self.back_eff = arrive, turn_eff, drive_eff, back_eff
         self.stuck, self.blocked_yaw_sign, self.lost_after_close = stuck, blocked_yaw_sign, lost_after_close
         self.drop, self.judge_s, self.guard, self.clock = drop, judge_s, guard, clock
+        self.drop_move, self.back_moves = drop_move, 0  # the backward moves after the jaws moved, so far
         self.dropped_end = self.confirm_at = None  # when the dropping move ended; when the track confirms again
         self.k, self.closed, self.opened = 0, False, False
         self.missions, self.publishes, self.reads = [], [], []
@@ -429,7 +431,8 @@ class World:
         if cmd["v"] >= 0 or not (self.closed or self.opened):
             return
         now, end = self._now(), self._now() + cmd["duration_s"]
-        if self.drop is not None and self.dropped_end is None:
+        self.back_moves += 1
+        if self.drop is not None and self.dropped_end is None and self.back_moves >= self.drop_move:
             self.dropped_end = end
         elif self.dropped_end is not None and self.confirm_at is None and self.drop == "unconfirmed" \
                 and now >= self.dropped_end + self.judge_s and abs(cmd["v"]) * cmd["duration_s"] >= 0.03:
@@ -882,6 +885,41 @@ def test_a_place_whose_back_off_the_tracker_dropped_confirms_again_and_releases(
     assert a.out.status == "succeeded", a.out
     assert a.out.result["released"] is True and a.carried == [None] and world.holding is None
     assert sum(_is_confirm(m, r) for m in _after_jaws(world)) == 1
+
+
+# the emulated car's backward share of a commanded move (gated runs 10 and 11: 0.12-0.14 m of 0.25 m), so the back-off's
+# two moves command nearly all of TRAVEL_CAP x backoff_m
+EMULATED_BACK_EFF = 0.52
+
+
+def _check_confirm_on_top_of_the_cap(r, world, a, section):
+    """The back-off's second move dropped with the travel cap all but spent: the confirm drive still ran, as the last
+    move, though the moves and it command more than the cap (the old check refused it); the moves stay within it."""
+    assert a.out.status == "succeeded", a.out
+    back = _after_jaws(world)
+    assert len(back) == 3 and _is_confirm(back[-1], r) and not any(_is_confirm(m, r) for m in back[:-1])
+    env = env_of(r)
+    view = env.view()
+    nav, cap = view.perception.navigate_to_tracked, pp.TRAVEL_CAP * pp._policy(env, view, section).backoff_m
+    moves = sum(abs(m["v"]) * m["duration_s"] for m in back[:-1])
+    assert moves <= cap + 1e-9 < moves + nav.confirm_v_mps * nav.confirm_s
+    assert world.confirm_at is not None
+
+
+def test_a_pick_back_off_dropped_on_its_last_move_confirms_on_top_of_the_travel_cap(root, clock):
+    world = World(drop="unconfirmed", drop_move=2, back_eff=EMULATED_BACK_EFF, clock=clock)
+    a = pick(root, world)
+    _check_confirm_on_top_of_the_cap(root, world, a, "pick")
+    assert a.out.result["held"] is True and a.carried == [OID] and world.holding is not None
+
+
+def test_a_place_back_off_dropped_on_its_last_move_confirms_on_top_of_the_travel_cap(tmp_path, clock):
+    """Gated run 11's L3 (run 8's L1 the same): uncertain release_unconfirmed at loc_ok on e977cb9, the cap spent."""
+    r = place_root(tmp_path)
+    world = holding_world(drop="unconfirmed", drop_move=2, back_eff=EMULATED_BACK_EFF, clock=clock)
+    a = place(r, world)
+    _check_confirm_on_top_of_the_cap(r, world, a, "place")
+    assert a.out.result["released"] is True and a.carried == [None] and world.holding is None
 
 
 def test_a_slipped_grasp_whose_back_off_the_tracker_dropped_is_still_grasp_missed(root, clock):

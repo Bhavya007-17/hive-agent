@@ -23,9 +23,10 @@ pick attempt    locate: a peer snapshot; a blob of the label already at the jaw 
                 the jaw centre and jaw_half_width_m across (else NOT_ARRIVED). final: gripper open, wait actuation_s,
                 straight moves at the floor speed until the jaw centre is within final_tol_m of the spot (max_moves).
                 Effect: mark_effect, close, wait actuation_s; back off backoff_m closed loop on the tracked pose
-                (max_moves, the commanded total at most TRAVEL_CAP x backoff_m); a peer snapshot; held_verdict.
+                (max_moves, the moves' commanded total at most TRAVEL_CAP x backoff_m); a peer snapshot; held_verdict.
                 Every pose read re-checks localization (ok, the place's epoch). A back-off move the tracker
-                dropped (re-acquired unconfirmed) gets one confirm drive backward (docs/TRACKING.md, Confirmation).
+                dropped (re-acquired unconfirmed) gets one confirm drive backward, on top of the travel cap
+                (docs/TRACKING.md, Confirmation).
 pick outcome    held: succeeded {object_id, held: true, location_id} and the carried belief; missed (the blob still
                 at its spot): failed grasp_missed; anything else after the effect (camera stale, frozen, unusable,
                 occluded or ambiguous, tracker lost, the car not backed off): uncertain GRASP_UNCONFIRMED. Before
@@ -84,6 +85,7 @@ PLACE_PRIMITIVES = ("check_fresh", "read", "timed_move", "gripper_set", "wait")
 MIN_MOVE_S = 0.05     # the shortest timed move sent
 RATIO_RANGE = (0.5, 2.0)  # the learned achieved / commanded ratio of a move is held inside this range
 TRAVEL_CAP = 2.0      # a closed-loop move phase commands at most TRAVEL_CAP x its planned distance in total
+# (a back-off's one confirm drive comes on top: _Attempt._drive)
 # a back-off move the tracker dropped (a lost or ambiguous scan, re-acquired unconfirmed): the confirm drive waits for
 # the localizer to judge that move first, else its command extends that episode and never confirms. The localizer
 # judges end_gap_s (0.25) + settle_s (0.5) + 3 track centres after the last command: about 1.2 s at the emulated
@@ -762,9 +764,11 @@ class _Attempt:
         """Straight moves at the floor speed until the car moved `distance` (signed, along the heading of `here`)
         within final_tol_m, at most max_moves moves and cap_m commanded in total. The pose after.
         confirm (a back-off): once per drive, a move whose localization check fails (the tracker dropped the track
-        during it) is followed by the confirm drive (confirm_steps) when the travel cap still covers it; any other
-        failure, or a second one, ends the drive. A confirm drive that took the car past `distance` ends it too: no
-        move back, each further move is one more the tracker could drop."""
+        during it) is followed by the confirm drive (confirm_steps), one fixed drive on top of cap_m (elapsed_bound
+        counts it apart): the car makes about half of a commanded back-off move, so a back-off's moves command
+        nearly all of cap_m (gated run 11's L3). It counts into the travel, so no move follows it once cap_m is
+        spent. Any other failure, or a second one, ends the drive. A confirm drive that took the car past `distance`
+        ends it too: no move back, each further move is one more the tracker could drop."""
         p, v = self.policy, self.setup.v
         start, heading = here, (math.cos(here[2]), math.sin(here[2]))
         moves, travel, again = 0, 0.0, False
@@ -786,12 +790,9 @@ class _Attempt:
                 if not confirm or failure.code != LOCALIZATION_INVALID or failure.step != "loc_ok":
                     raise
                 nav = self.view.perception.navigate_to_tracked
-                travel_after = travel + v * duration + nav.confirm_v_mps * nav.confirm_s
-                if travel_after > cap_m:
-                    raise
                 confirm, again = False, True
                 here = await self._reconfirm(failure, why)
-                moves, travel = moves + 1, travel_after
+                moves, travel = moves + 1, travel + v * duration + nav.confirm_v_mps * nav.confirm_s
                 continue
             achieved = sign * ((here[0] - before[0]) * heading[0] + (here[1] - before[1]) * heading[1])
             self.ratio[sign] = _learn(achieved, v * duration)
