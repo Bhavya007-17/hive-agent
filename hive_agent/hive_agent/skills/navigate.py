@@ -482,6 +482,8 @@ class NavigateTo(Skill):
                 result = await reading.read_newer(run.client, topic, mtype, min(pose_ms, remaining),
                                                   after=seen.get(topic))
             except reading.NoNewMessage as exc:  # occluded past the coast limit: the localizer publishes none
+                if remaining < pose_ms:  # the window's last read, cut short by the window: NOT_ARRIVED at the top
+                    continue
                 raise await self._lost(run, step, StepFailure(SENSOR_STALE, str(exc), step.id)) from None
             except Exception as exc:  # noqa: BLE001 - the server's own read timeout is the same: no new pose
                 raise await self._lost(run, step, _failure_of(exc, step)) from None

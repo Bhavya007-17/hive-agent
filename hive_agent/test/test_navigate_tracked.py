@@ -418,6 +418,48 @@ def test_too_few_fresh_updates_in_the_bounds_is_not_arrived(root):
     assert "of 3 consecutive" in r.out.error["message"] and r.locations == [None, None]
 
 
+def test_a_pose_read_cut_short_by_the_arrival_window_is_not_arrived_not_stale(root, monkeypatch):
+    """The window's last read gets only the time left (min(pose_ms, remaining)); no pose in it is the end of the
+    window, NOT_ARRIVED, not a silent localizer. Seen as a flake of the test above: ~1 ms left truncated to a 0 ms
+    read_newer, NoNewMessage after 0 reads, SENSOR_STALE."""
+    real, full = navigate.reading.read_newer, []
+
+    async def cut_short(client, topic, mtype, timeout_ms, **kw):
+        if topic == POSE_TOPIC and full and timeout_ms < max(full):  # the window's last, shortened read
+            await asyncio.sleep(timeout_ms / 1000)
+            raise navigate.reading.NoNewMessage(topic, kw.get("after"), timeout_ms, 0)
+        if topic == POSE_TOPIC:
+            full.append(timeout_ms)
+        return await real(client, topic, mtype, timeout_ms, **kw)
+
+    monkeypatch.setattr(navigate.reading, "read_newer", cut_short)
+    far = (0.5, 0.0, 0.0)
+    car = TrackedCar(offsets=itertools.cycle([(0.0, 0.0, 0.0), (0.0, 0.0, 0.0), far]))  # never 3 in a row
+    r = run(env_of(root), car)
+    assert r.out.status == "failed" and r.out.error["code"] == "NOT_ARRIVED", r.out.error
+    assert "of 3 consecutive" in r.out.error["message"]
+
+
+def test_a_full_pose_period_without_a_pose_in_the_arrival_window_is_still_stale(root, monkeypatch):
+    """Only the window's shortened last read is the window's end; a full pose period with no pose is a silent
+    localizer (occluded past the coast limit): SENSOR_STALE, as before."""
+    real = navigate.reading.read_newer
+    calls = []
+
+    async def silent_after_two(client, topic, mtype, timeout_ms, **kw):
+        if topic == POSE_TOPIC and car.navigated:
+            calls.append(timeout_ms)
+            if len(calls) > 2:
+                raise navigate.reading.NoNewMessage(topic, kw.get("after"), timeout_ms, 1)
+        return await real(client, topic, mtype, timeout_ms, **kw)
+
+    monkeypatch.setattr(navigate.reading, "read_newer", silent_after_two)
+    car = TrackedCar()
+    r = run(env_of(root), car)
+    assert r.out.status == "failed" and r.out.error["code"] == "SENSOR_STALE", r.out.error
+    assert calls[-1] == max(calls)  # a full pose period, not a shortened read
+
+
 def test_a_cancel_mid_route_propagates_and_commits_no_effect(root):
     env, car = env_of(root), TrackedCar(navs=["hang"])
     locations = []
