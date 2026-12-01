@@ -39,10 +39,11 @@ check_location() {
   good "workspace path $real is in the Linux filesystem"
 }
 
-# verify_pin <dir> <expected commit prefix> <label>
+# verify_pin <dir> <expected commit prefix> <label>. A checkout has its own .git: a directory (a clone) or a file
+# (a submodule in a `git clone --recursive` of hive-system: "gitdir: ../../.git/modules/<path>").
 verify_pin() {
   local dir="$1" want="$2" label="$3" have
-  if [ ! -d "$dir/.git" ]; then bad "$label: $dir is not a git checkout"; return; fi
+  if [ ! -e "$dir/.git" ]; then bad "$label: $dir is not a git checkout"; return; fi
   have="$(git -C "$dir" rev-parse HEAD)"
   case "$have" in
     "$want"*) good "$label at $have" ;;
@@ -55,11 +56,11 @@ if [ "$fail" -ne 0 ]; then echo "BOOTSTRAP: FAIL"; exit 1; fi
 
 if [ "$VERIFY_ONLY" -eq 0 ]; then
   mkdir -p "$HIVE_WS/src" "$HIVE_WS/ext"
-  if [ ! -d "$HIVE_WS/src/hive/.git" ]; then
+  if [ ! -e "$HIVE_WS/src/hive/.git" ]; then
     git clone -q --branch "$HIVE_BRANCH" "$HIVE_REPO" "$HIVE_WS/src/hive"
     git -C "$HIVE_WS/src/hive" checkout -q --detach "$HIVE_COMMIT"
   fi
-  if [ ! -d "$HIVE_WS/ext/synapse/.git" ]; then
+  if [ ! -e "$HIVE_WS/ext/synapse/.git" ]; then
     git clone -q "$SYNAPSE_REPO" "$HIVE_WS/ext/synapse"
     git -C "$HIVE_WS/ext/synapse" checkout -q --detach "$SYNAPSE_COMMIT"
   fi
@@ -67,7 +68,7 @@ fi
 
 verify_pin "$HIVE_WS/src/hive" "$HIVE_COMMIT" "hive ($HIVE_BRANCH)"
 verify_pin "$HIVE_WS/ext/synapse" "$SYNAPSE_COMMIT" "synapse"
-if [ -d "$HIVE_WS/src/agent/.git" ]; then good "agent repo at $HIVE_WS/src/agent"; else bad "agent repo missing at $HIVE_WS/src/agent"; fi
+if [ -e "$HIVE_WS/src/agent/.git" ]; then good "agent repo at $HIVE_WS/src/agent"; else bad "agent repo missing at $HIVE_WS/src/agent"; fi
 
 # No stale or missing knowledge index passes (A9).
 AGENT="$HIVE_WS/src/agent"
