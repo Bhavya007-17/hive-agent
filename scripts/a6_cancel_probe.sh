@@ -55,7 +55,9 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 echo "[probe] $ROBOT: domain $DOMAIN, rosbridge 127.0.0.1:$PORT, server $SERVER, out $OUT"
-setsid ros2 launch rosbridge_server rosbridge_websocket_launch.xml "port:=$PORT" address:=127.0.0.1 \
+# rosbridge_websocket and rosapi_node start with #!/usr/bin/env python3: the venv's, as fleet_up.sh
+PATH="$ROOT/.venv/bin:$PATH" setsid ros2 launch rosbridge_server rosbridge_websocket_launch.xml "port:=$PORT" \
+  address:=127.0.0.1 \
   >"$OUT/rosbridge.log" 2>&1 & PGIDS+=($!)
 setsid "$PY" "$HERE/nav_stub.py" serve --run-s 15 >"$OUT/stub.jsonl" 2>"$OUT/stub.err" & PGIDS+=($!)
 for _ in $(seq 1 60); do

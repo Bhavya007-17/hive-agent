@@ -244,6 +244,27 @@ def test_every_car_domain_script_goes_through_ros_env(name):
     assert by_hand == [], f"{name} sets a ROS domain that is not the Hive domain by hand"
 
 
+ROSBRIDGE_START = "ros2 launch rosbridge_server rosbridge_websocket_launch.xml"
+VENV_FIRST = 'PATH="$ROOT/.venv/bin:$PATH"'
+
+
+def test_every_rosbridge_start_runs_the_venvs_python3():
+    """rosbridge_websocket and rosapi_node start with #!/usr/bin/env python3: every script that starts a rosbridge puts
+    the repo's .venv first on PATH, on the launch line or on a line before it, as fleet_up.sh does (A12.2: a python3
+    without tornado first on the desktop's PATH kept the bridge down)."""
+    starters, offenders = [], []
+    for path in sorted(SCRIPTS.glob("*.sh")):
+        lines = code_lines(path)
+        for i, (n, line) in enumerate(lines):
+            if ROSBRIDGE_START in line:
+                starters.append(path.name)
+                if not any(VENV_FIRST in text for _, text in lines[:i + 1]):
+                    offenders.append(f"{path.name}:{n}: {line.strip()}")
+    assert sorted(set(starters)) == ["a6_cancel_probe.sh", "car_bridges_up.sh", "emulators_up.sh", "fleet_up.sh",
+                                     "sim_up.sh"]
+    assert offenders == []
+
+
 @pytest.mark.parametrize("line, by_hand", [
     ('oncar() { ROS_DOMAIN_ID="$CAR_DOMAIN" "$@"; }', True),
     ('export ROS_DOMAIN_ID="$DOMAIN"', True),

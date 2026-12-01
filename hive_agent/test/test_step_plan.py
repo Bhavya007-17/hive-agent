@@ -1,6 +1,7 @@
 """hive.step-plan.v1 and its validator, against the real laptop bodies. The validator is shown rejecting each bad
 plan (unknown primitive, a primitive the body lacks, an over-limit arg, a sensor read before check_fresh, a commit
 point that names no step, another body) before it approves the skills' own templates."""
+import json
 from pathlib import Path
 
 import pytest
@@ -101,8 +102,22 @@ def test_camera_template_shape_passes(camera):
 
 
 def test_plan_json_round_trip(lidar):
+    """The wire form (as_json, by alias, json.dumps'd onto /<robot_id>/agent/plan, read back by a4_checks.py)."""
     p = plan(lidar, scan_steps())
-    assert sp.StepPlan.model_validate_json(p.model_dump_json()) == p
+    wire = json.dumps(p.as_json(), sort_keys=True)
+    assert "schema_" not in json.loads(wire) and json.loads(wire)["schema"] == sp.SCHEMA
+    assert sp.StepPlan.model_validate_json(wire) == p
+    assert sp.StepPlan.model_validate_json(p.model_dump_json(by_alias=True)) == p
+
+
+def test_the_field_name_schema_is_not_a_plan_key(lidar):
+    """extra="forbid" without validate_by_name: "schema_" is an extra key. pydantic-core 2.50 (pydantic 2.14) refuses
+    it in JSON as well; 2.46 (pydantic 2.13) dropped it there unseen and filled the default, so only the Python path
+    is the same on both."""
+    data = plan(lidar, scan_steps()).as_json()
+    data["schema_"] = data.pop("schema")
+    with pytest.raises(ValidationError, match="schema_"):
+        sp.StepPlan.model_validate(data)
 
 
 @pytest.mark.parametrize("args, expect", [

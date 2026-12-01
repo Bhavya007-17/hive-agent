@@ -41,7 +41,7 @@ import tornado.web, tornado.websocket
 args = sys.argv[1:]
 port = int(next(a.split(":=", 1)[1] for a in args if a.startswith("port:=")))
 names = ("RMW_IMPLEMENTATION", "ROS_DOMAIN_ID", "ROS_AUTOMATIC_DISCOVERY_RANGE", "ROS_STATIC_PEERS",
-         "ROS_LOCALHOST_ONLY", "CYCLONEDDS_URI", "PYTHONPATH", "SCRATCH_WS_SOURCED")
+         "ROS_LOCALHOST_ONLY", "CYCLONEDDS_URI", "PYTHONPATH", "SCRATCH_WS_SOURCED", "PATH")
 record = {"argv": args, "env": {k: os.environ[k] for k in names if k in os.environ}, "pid": os.getpid(),
           "pgid": os.getpgid(0)}
 Path(os.environ["FAKE_RECORD_DIR"], f"{port}.json").write_text(json.dumps(record))
@@ -292,6 +292,8 @@ def test_up_starts_one_bridge_per_car_in_its_domain_and_down_stops_them(tmp_path
         site = stand_in[2] / "install/site"
         path = env["PYTHONPATH"].split(":")
         assert path.index(str(site)) < path.index(ROS_SITE)  # the workspace in front of the ROS base
+        # the stand-in first (HIVE_TEST_BIN), then the repo's .venv: rosbridge_websocket's #!/usr/bin/env python3
+        assert env["PATH"].split(os.pathsep)[:2] == [str(stand_in[0]), str(REPO / ".venv" / "bin")]
         assert rec["pgid"] == rec["pid"] != os.getpgid(0)  # its own process group
         log = (run_dirs[0] / f"rosbridge_{rid}.log").read_text()
         assert f"rosbridge_library: {site}/rosbridge_library" in log

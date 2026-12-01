@@ -137,7 +137,9 @@ say "starting the simulation (log: $RUN_DIR/sim.log)"
 setsid ros2 launch "${LAUNCH[@]}" >"$RUN_DIR/sim.log" 2>&1 &
 STARTED="$!:sim"
 say "starting the rosbridge of $ROBOT (log: $RUN_DIR/rosbridge_$ROBOT.log)"
-setsid ros2 launch rosbridge_server rosbridge_websocket_launch.xml "port:=$PORT" address:=127.0.0.1 \
+# rosbridge_websocket and rosapi_node start with #!/usr/bin/env python3: the venv's, as fleet_up.sh
+PATH="$ROOT/.venv/bin:$PATH" setsid ros2 launch rosbridge_server rosbridge_websocket_launch.xml "port:=$PORT" \
+  address:=127.0.0.1 \
   >"$RUN_DIR/rosbridge_$ROBOT.log" 2>&1 &
 STARTED="$STARTED $!:rosbridge"
 {

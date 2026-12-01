@@ -3,8 +3,8 @@
 Falsification first: the message checks and the probe are shown FAILING (bad step, no frame, silent lidar,
 missing expected topic, nothing listening) before the same probe passes on a healthy stand-in. The
 message handling runs on rosbridge JSON as recorded from a real rosbridge (inf -> null, uint8[] -> base64).
-The integration tests start scripts/tests/stub_car.py and a rosbridge of their own in test domains 61 / 62
-on ports 9161 / 9162 and always stop them.
+The integration tests start scripts/tests/stub_car.py and a rosbridge of their own in test domains 61 / 62 / 63
+on ports 9161 / 9162 / 9164 and always stop them.
 """
 import base64
 import os
@@ -23,6 +23,7 @@ import rosbridge_probe as rp
 
 REPO = Path(__file__).resolve().parents[2]
 STUB = REPO / "scripts" / "tests" / "stub_car.py"
+VENV_BIN = REPO / ".venv" / "bin"  # first on the rosbridge's PATH (#!/usr/bin/env python3), as fleet_up.sh
 LABEL = "stub (emulated)"
 
 TOPICS_VALUES = {
@@ -347,7 +348,7 @@ def stub_with_rosbridge(domain, port, *stub_args):
     if shutil.which("ros2") is None:
         pytest.skip("ros2 is not on PATH: source scripts/ros_local_env.sh to run this test")
     assert not listening(port), f"port {port} is already in use"
-    env = {**os.environ, "ROS_DOMAIN_ID": str(domain)}
+    env = {**os.environ, "ROS_DOMAIN_ID": str(domain), "PATH": f"{VENV_BIN}{os.pathsep}{os.environ.get('PATH', '')}"}
     quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "start_new_session": True, "env": env}
     started = [
         subprocess.Popen([sys.executable, str(STUB), "--domain", str(domain), "--hold", "180", *stub_args], **quiet),
@@ -380,6 +381,27 @@ def test_nothing_listening_fails_in_bounded_time(tmp_path):
     print(f"REJECTED after {elapsed:.1f} s:", problems)
     assert len(problems) == 1 and "cannot connect to ws://127.0.0.1:9163" in problems[0]
     assert elapsed < 10
+
+
+def test_a_real_rosbridge_comes_up_with_a_python3_without_tornado_first_on_path(tmp_path, monkeypatch):
+    """rosbridge_websocket and rosapi_node start with #!/usr/bin/env python3. A python3 without the system's
+    dist-packages (no tornado) first on the caller's PATH, as on the desktop at S2, must not keep the bridge down:
+    the fixture puts the repo's .venv first, as scripts/fleet_up.sh does."""
+    if subprocess.run(["/usr/bin/python3", "-c", "import tornado"], capture_output=True).returncode != 0:
+        pytest.skip("/usr/bin/python3 cannot import tornado: no rosbridge on this machine")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    hostile = bin_dir / "python3"
+    hostile.write_text('#!/bin/sh\nexec /usr/bin/python3 -S "$@"\n')
+    hostile.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    assert shutil.which("python3") == str(hostile)
+    refused = subprocess.run(["python3", "-c", "import tornado"], capture_output=True, text=True)
+    assert refused.returncode == 1 and "No module named 'tornado'" in refused.stderr  # the bad interpreter is first
+    with stub_with_rosbridge(63, 9164) as url:
+        with rp.RosbridgeClient(url) as client:
+            assert set(STUB_EXPECTED) <= set(client.topics())
+    assert not listening(9164)
 
 
 def test_silent_lidar_fails_then_a_healthy_stub_passes_through_a_real_rosbridge(tmp_path):

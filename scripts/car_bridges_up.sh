@@ -219,6 +219,7 @@ for row in "${CARS[@]}"; do
     # shellcheck source=scripts/ros_env.sh
     source "$HERE/ros_env.sh" "$car" || exit 1
     set +u; source "$WS_SETUP"; set -u  # the workspace, as fleet_up.sh's :9090 rosbridge
+    export PATH="$ROOT/.venv/bin:$PATH"  # the bridge's #!/usr/bin/env python3: the venv's, as fleet_up.sh
     python3 -c 'import os, rosbridge_library as r; print("rosbridge_library:", os.path.dirname(r.__file__))' \
       || echo "rosbridge_library: not importable"
     [ -z "${HIVE_TEST_BIN-}" ] || export PATH="$HIVE_TEST_BIN:$PATH"
