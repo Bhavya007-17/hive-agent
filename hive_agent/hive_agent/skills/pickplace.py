@@ -19,9 +19,13 @@ pick attempt    locate: a peer snapshot; a blob of the label already at the jaw 
                 pose (mean of pose_reads) within arrival_xy_m (else NOT_ARRIVED). re-observe: exactly one blob in the
                 polygon, within jaw_radius_m of the spot (the spot becomes that blob's; else object_not_present).
                 face: turns in place at the guard's floor rate until the bearing error is within heading_tol_rad
-                (max_turns, the achieved / commanded ratio learned per turn); the object within max_final_m ahead of
-                the jaw centre and jaw_half_width_m across (else NOT_ARRIVED). final: gripper open, wait actuation_s,
-                straight moves at the floor speed until the jaw centre is within final_tol_m of the spot (max_moves).
+                (max_turns, the achieved / commanded ratio learned per turn); every turn first needs the object clear
+                of the finger tips: its centre at least jaw_half_width_m outside the circle the tips sweep about the
+                turn centre, radius hypot(jaw_x_max_m, jaw_half_width_m) (else NOT_ARRIVED with no turn: the spot
+                may be stale after a contact, the next attempt locates the object again); the object within
+                max_final_m ahead of the jaw centre and jaw_half_width_m across (else NOT_ARRIVED). final: gripper
+                open, wait actuation_s, straight moves at the floor speed until the jaw centre is within final_tol_m
+                of the spot (max_moves).
                 Effect: mark_effect, close, wait actuation_s; back off backoff_m closed loop on the tracked pose
                 (max_moves, the moves' commanded total at most TRAVEL_CAP x backoff_m); a peer snapshot; held_verdict.
                 Every pose read re-checks localization (ok, the place's epoch). A back-off move the tracker
@@ -259,6 +263,7 @@ class Setup:
     camera: tuple
     jaw_c: float
     jaw_half_m: float
+    jaw_x_max: float  # the finger tips' reach ahead of the pose origin (gripper.jaw_x_max_m)
     actuation_s: float
     v: float
     w: float
@@ -318,7 +323,7 @@ def _body_setup(env, skill, primitives, turns):
                                            f"w_max_radps {w_max:g}")
     jaw_c = (number("gripper.jaw_x_min_m") + number("gripper.jaw_x_max_m")) / 2
     return Setup(loc, pose, sources[0], camera, jaw_c, number("gripper.jaw_half_width_m"),
-                 number("gripper.actuation_s"), v, w, track)
+                 number("gripper.jaw_x_max_m"), number("gripper.actuation_s"), v, w, track)
 
 
 def _policy(env, view, section):
@@ -867,6 +872,22 @@ class _Pick(_Attempt):
         if self.place is None:
             raise StepFailure(PLACE_NOT_TAUGHT, f"no place {location} is taught for {self.env.robot_id}")
 
+    def _clear_of_fingers(self, here, spot, oid):
+        """Before a turn of the face step: a turn about the pose origin moves every point of the jaws on a circle
+        about it, the finger tips (jaw_x_max_m ahead, jaw_half_width_m across) on the largest. An object the jaw can
+        grasp reaches at most jaw_half_width_m from its centre, so a centre at least jaw_half_width_m outside the tips'
+        circle keeps the whole object outside every finger's path, at any bearing; closer, a turn could sweep a finger
+        into it: NOT_ARRIVED, no turn (the spot is located once: after a contact it would be stale). The guard trusts
+        the tracked pose and the spot, as the face does: no margin for their error."""
+        s = self.setup
+        ahead, across = _car_frame(here, spot)
+        tips = math.hypot(s.jaw_x_max, s.jaw_half_m)
+        if math.hypot(ahead, across) - s.jaw_half_m < tips:
+            raise StepFailure(NOT_ARRIVED, f"{oid} is {ahead:+.3f} m ahead and {across:+.3f} m across, not clear of "
+                                           f"the finger tips (its centre within {s.jaw_half_m:g} m of the "
+                                           f"{tips:.3f} m circle they sweep): a turn could push it with a finger, "
+                                           f"no turn")
+
     async def attempt(self):
         s, p, oid = self.setup, self.policy, self.params["object_id"]
         # locate: where the car is, and one frame of the camera
@@ -938,6 +959,7 @@ class _Pick(_Attempt):
             error = math.remainder(math.atan2(spot[1] - here[1], spot[0] - here[0]) - here[2], 2 * math.pi)
             if abs(error) <= p.heading_tol_rad:
                 break
+            self._clear_of_fingers(here, spot, oid)
             if turn == p.max_turns:
                 raise StepFailure(NOT_ARRIVED, f"after {p.max_turns} turns the bearing error is {error:+.3f} rad "
                                                f"(tolerance {p.heading_tol_rad:g})")

@@ -379,12 +379,16 @@ class World:
     re-acquired unconfirmed). An unconfirmed track confirms again only on
     a backward command of at least 3 cm sent judge_s after the dropping move ended (the localizer judged that move
     by then; a command before it merges into that episode and never confirms), judge_s after the command ends.
-    lost / ambiguous never confirm. guard: the cmd guard's mode. clock: the test's virtual clock (its t)."""
+    lost / ambiguous never confirm. guard: the cmd guard's mode. clock: the test's virtual clock (its t).
+
+    short: Nav2 stops this far short of its goal along the goal's heading (its xy tolerance; S3's run-30b1cede arrived
+    0.11 m short; negative: past it)."""
 
     def __init__(self, car=PLACE_POSE, blocks=(BLOCK,), *, holding=None, arrive=(0.0, 0.0, 0.0), turn_eff=0.85,
                  drive_eff=0.9, back_eff=0.9, stuck=False, blocked_yaw_sign=None, lost_after_close=False,
-                 drop=None, drop_move=1, judge_s=1.2, guard="idle", clock=None):
+                 drop=None, drop_move=1, judge_s=1.2, guard="idle", clock=None, short=0.0):
         self.car, self.blocks = car, [tuple(b) for b in blocks]
+        self.short = short
         self.holding = holding  # index of the block held, its offset in the car frame
         self.arrive, self.turn_eff, self.drive_eff, self.back_eff = arrive, turn_eff, drive_eff, back_eff
         self.stuck, self.blocked_yaw_sign, self.lost_after_close = stuck, blocked_yaw_sign, lost_after_close
@@ -449,6 +453,7 @@ class World:
             reply = _ok_answer(cap, self.car, target)
         if cap == "nav_goal" and reply.status == "ok":
             dx, dy, dyaw = self.arrive
+            dx, dy = dx - self.short * math.cos(target[2]), dy - self.short * math.sin(target[2])
             self._move_to((target[0] + dx, target[1] + dy, math.remainder(target[2] + dyaw, 2 * math.pi)))
         return mission_id, dataclasses.replace(reply, steps=tuple({**s, "id": step["id"]} for s in reply.steps))
 
@@ -640,6 +645,19 @@ def test_a_pick_turns_to_face_the_object_when_nav_leaves_it_askew(root, fast):
     a = pick(root, world)
     assert a.out.status == "succeeded", a.out
     assert any(m["w"] != 0 and m["v"] == 0 for m in world.timed_moves())
+
+
+def test_a_first_face_with_the_object_beside_a_finger_is_not_arrived_with_no_turn(root, fast):
+    """Nav2 stops 0.12 m past its goal (within arrival_xy_m 0.15, standoff_m 0.15) and askew: the object 0.20 m
+    from the car, beside a finger. The first turn toward it would sweep the finger into it: NOT_ARRIVED, no move, the
+    jaws never commanded."""
+    world = World(short=-0.12, arrive=(0.0, 0.0, -0.3))
+    a = pick(root, world)
+    assert a.out.status == "failed" and error_code(a.out) == "NOT_ARRIVED", a.out
+    ahead, across = pp._car_frame(world.car, BLOCK)
+    assert ahead < 0.21 + 0.045 and abs(across) > 0.045, (ahead, across)  # beside the finger line, inside the tips
+    assert world.timed_moves() == [] and not world.closed and not world.opened
+    assert "finger" in a.out.error["message"]
 
 
 @pytest.mark.parametrize("section", ["pick", "place"])
