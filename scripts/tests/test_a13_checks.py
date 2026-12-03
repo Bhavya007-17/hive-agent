@@ -5,6 +5,7 @@ before it passes the good one. The evidence shapes follow scripts/skill_goal.py 
 the console's runs/console/*.jsonl records and the a13_checks run driver; the ids are made up (the judges take the
 robot ids from the command line)."""
 import copy
+import json
 import math
 
 import pytest
@@ -310,6 +311,27 @@ def test_inspect_found_per_truth():
 
 def test_zone_truth():
     assert ck.in_zone(truth(), "red_block", (2.4, 1.4, 3.9, 2.9)) is True
+
+
+def _moved_record(tmp_path):
+    path = tmp_path / "inspect.json"
+    path.write_text(json.dumps({"outcome": outcome("rejected", rejection=MOVED)}), encoding="utf-8")
+    return path
+
+
+def test_bad_judge_command_line_refuses_an_unknown_option(tmp_path):
+    with pytest.raises(SystemExit) as err:
+        ck.main(["judge", "inspect", "--code", "camera_moved", "--bogus", str(_moved_record(tmp_path))])
+    assert err.value.code == 2
+
+
+@pytest.mark.parametrize("code, verdict", [("target_lost", "FAIL"), ("camera_moved", "PASS")])
+def test_judge_command_line_takes_the_file_after_its_options(tmp_path, capsys, code, verdict):
+    """a13_selfcheck.sh calls `judge KIND --option VALUE FILE`. argparse ends a nargs='*' positional at the first
+    option, so the file after the options must still reach the judge (self-check run 2 died on 'unrecognized
+    arguments' there, and its bad cases counted that usage error as their refusal)."""
+    rc = ck.main(["judge", "inspect", "--code", code, str(_moved_record(tmp_path))])
+    assert (rc, capsys.readouterr().out.splitlines()[-1]) == (int(verdict == "FAIL"), f"inspect: {verdict}")
     assert ck.in_zone(truth(block=(1.0, 1.0)), "red_block", (2.4, 1.4, 3.9, 2.9)) is False
     assert ck.in_zone(truth(block=None), "red_block", (2.4, 1.4, 3.9, 2.9)) is False
 

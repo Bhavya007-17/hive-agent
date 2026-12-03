@@ -615,7 +615,12 @@ def _parser():
 
 
 def main(argv=None):
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args, extra = parser.parse_known_args(argv)
+    if args.cmd == "judge" and not any(a.startswith("-") for a in extra):
+        args.args += extra  # argparse ends judge's nargs="*" files at the first option: `--code X FILE` lands here
+    elif extra:
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
     if args.cmd == "run":
         args.goal = [a for a in args.goal if a != "--"]
         if bool(args.move_to) != (args.move_when_moved is not None) or \
