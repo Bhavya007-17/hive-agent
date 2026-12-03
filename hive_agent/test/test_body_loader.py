@@ -13,7 +13,8 @@ import yaml
 
 from body_builders import (
     CAPABILITIES, ROBOT, body, camera, declared, drive, edit_fact, emulated, gripper, inferred, lidar, measured,
-    observed, overlay, robots_dir, unknown, with_fact, with_in, with_top, write_yaml,
+    observed, overlay, policy, robots_dir, self_measured, self_overlay, unknown, with_fact, with_in, with_top,
+    write_yaml,
 )
 from hive_agent.body import PRIMITIVES, BodyLoadError, LoadedBody, load_body
 
@@ -23,8 +24,9 @@ WHEEL = "drive.wheel_base_m"  # declared in body(), a timed_move binding fact
 NAV_PRIMITIVES = ("nav_goal", "path_check", "save_map")  # A6: Nav2 / slam_toolbox on the agent machine
 
 
-def load(tmp_path, base=None, measured_file=None, emulated_file=None, profile="laptop"):
-    folder = robots_dir(tmp_path / "robots", body() if base is None else base, measured_file, emulated_file)
+def load(tmp_path, base=None, measured_file=None, emulated_file=None, profile="laptop", self_file=None):
+    folder = robots_dir(tmp_path / "robots", body() if base is None else base, measured_file, emulated_file,
+                        self_file=self_file)
     return load_body(folder, ROBOT, profile)
 
 
@@ -119,6 +121,138 @@ def test_emulated_value_for_a_known_fact_refused(tmp_path, key, cls, files):
     error = refused(tmp_path, f"fact '{key}': the emulated overlay may only fill a fact that is unknown, but it is {cls}",
                     emulated_file=overlay("emulated", {key: emulated(value)}), **files)
     assert error.problems[0][0] == "rover_a.emulated.yaml"
+
+
+# ---------------------------------------------------------------- B0 refusals: self_measured and policy
+
+FLOOR = "deadband.wheel_start_mps"
+CAP_KEY = "speed_caps.wheeled_ground.v_max_mps"
+TOP_SPEED = "drive.top_speed_mps"  # unknown in body(); a policy fact in these tests
+
+
+def write_policy(root, entries):
+    """arena/policy.yaml under root (the robots dir's parent) holding {dotted key: value}."""
+    nested = {}
+    for key, value in entries.items():
+        *groups, name = key.split(".")
+        node = nested
+        for group in groups:
+            node = node.setdefault(group, {})
+        node[name] = {"value": value, "why": "test policy"}
+    (root / "arena").mkdir(parents=True, exist_ok=True)
+    return write_yaml(root / "arena" / "policy.yaml", {"schema": "hive.policy.v1", "policy": nested})
+
+
+def with_policy_fact(value=0.3, key=CAP_KEY):
+    return with_fact(body(), TOP_SPEED, policy(value, key=key))
+
+
+def creeping_body():
+    """body() plus a skill that requires the deadband floor (a self-measurable fact)."""
+    return with_top(body(), skills={**body()["skills"], "creep": {"requires": ["timed_move", FLOOR]}})
+
+
+def test_b0_policy_fact_naming_a_missing_key_refused(tmp_path):
+    write_policy(tmp_path, {"mission.radius_m": 4.0})
+    error = refused(tmp_path, f"fact '{TOP_SPEED}': policy key '{CAP_KEY}' is not in arena/policy.yaml",
+                    base=with_policy_fact())
+    assert error.problems[0][0] == "rover_a.yaml"
+
+
+def test_b0_policy_fact_without_a_policy_file_refused(tmp_path):
+    refused(tmp_path, "arena/policy.yaml", base=with_policy_fact())
+
+
+def test_b0_policy_fact_with_another_value_than_the_policy_refused(tmp_path):
+    write_policy(tmp_path, {CAP_KEY: 0.25})
+    refused(tmp_path, f"fact '{TOP_SPEED}': value 0.3 but arena/policy.yaml {CAP_KEY} is 0.25",
+            base=with_policy_fact())
+
+
+def test_b0_invalid_policy_file_refused(tmp_path):
+    (tmp_path / "arena").mkdir()
+    (tmp_path / "arena" / "policy.yaml").write_text("schema: hive.policy.v1\npolicy: {mission: {radius_m: 4}}\n",
+                                                    encoding="utf-8")
+    refused(tmp_path, "policy.mission.radius_m must be an entry {value, why}", base=with_policy_fact())
+
+
+@pytest.mark.parametrize("profile", ["laptop", "desktop"])
+def test_b0_invalid_self_overlay_refused_on_every_profile(tmp_path, profile):
+    files = {"self_file": self_overlay({"camera.topic": self_measured("/front/image")}, profile=profile)}
+    error = refused(tmp_path, "fact 'camera.topic': not a physical response value", profile=profile, **files)
+    assert error.problems[0][0] == "rover_a.self.yaml"
+
+
+def test_b0_self_overlay_fact_of_a_feature_the_body_lacks_refused(tmp_path):
+    refused(tmp_path, "fact 'lidar.mount_x_m': rover_a.yaml has no lidar",
+            self_file=self_overlay({"lidar.mount_x_m": self_measured(0.05)}))
+
+
+def test_b0_desktop_still_refuses_emulated_and_a_laptop_self_overlay_does_not_lift_it(tmp_path):
+    files = {"emulated_file": overlay("emulated", {FLOOR: emulated(0.15)}),
+             "self_file": self_overlay({FLOOR: self_measured(0.12)}, profile="laptop")}
+    refused(tmp_path, f"would need an emulated value: {FLOOR}", profile="desktop", base=creeping_body(), **files)
+
+
+# ---------------------------------------------------------------- B0 loads (after the refusals)
+
+
+def test_b0_a_self_overlay_changes_the_body_digest(tmp_path):
+    plain = load(tmp_path / "plain")
+    calibrated = load(tmp_path / "self", self_file=self_overlay({FLOOR: self_measured(0.12)}))
+    assert plain.digest != calibrated.digest
+    assert calibrated.facts[FLOOR].value == 0.12 and calibrated.facts[FLOOR].evidence_class == "self_measured"
+    assert calibrated.facts[FLOOR].evidence.by == ROBOT and calibrated.facts[FLOOR].evidence.data.startswith("runs/calib/")
+    assert load(tmp_path / "self").digest == calibrated.digest  # the same files, the same digest
+
+
+@pytest.mark.parametrize("profile", ["laptop", "desktop"])
+def test_b0_self_measured_beats_declared_measured_and_emulated(tmp_path, profile):
+    base = with_fact(body(), "drive.left_gain", declared(1.0, contains="gain"))
+    files = {"measured_file": overlay("measured", {"drive.right_gain": measured(0.96)}),
+             "emulated_file": overlay("emulated", {FLOOR: emulated(0.15)}),
+             "self_file": self_overlay({"drive.left_gain": self_measured(0.97), "drive.right_gain": self_measured(0.98),
+                                        FLOOR: self_measured(0.12)}, profile=profile)}
+    lb = load(tmp_path, base=base, profile=profile, **files)
+    for key, value in (("drive.left_gain", 0.97), ("drive.right_gain", 0.98), (FLOOR, 0.12)):
+        assert (lb.facts[key].value, lb.facts[key].evidence_class) == (value, "self_measured"), key
+    assert lb.summary()["evidence"]["self_measured"] == 3
+
+
+def test_b0_a_self_overlay_of_the_other_profile_is_not_applied(tmp_path):
+    base = with_fact(body(), "drive.left_gain", declared(1.0, contains="gain"))
+    for profile, other in (("laptop", "desktop"), ("desktop", "laptop")):
+        lb = load(tmp_path / profile, base=base, profile=profile,
+                  self_file=self_overlay({"drive.left_gain": self_measured(0.97)}, profile=other))
+        assert (lb.facts["drive.left_gain"].value, lb.facts["drive.left_gain"].evidence_class) == (1.0, "declared")
+        assert lb.digest == load(tmp_path / f"{profile}_plain", base=base, profile=profile).digest
+
+
+def test_b0_desktop_loads_once_its_own_self_overlay_fills_the_fact(tmp_path):
+    files = {"emulated_file": overlay("emulated", {FLOOR: emulated(0.15)}),
+             "self_file": self_overlay({FLOOR: self_measured(0.12)}, profile="desktop")}
+    lb = load(tmp_path, base=creeping_body(), profile="desktop", **files)
+    assert lb.unknown_requirements("creep") == () and lb.facts[FLOOR].evidence_class == "self_measured"
+
+
+def test_b0_the_loader_checks_the_format_of_data_not_its_file(tmp_path):
+    """The raw data under runs/calib/ is machine-local: scripts/body_lint.py checks it exists, the loader does not."""
+    lb = load(tmp_path, self_file=self_overlay({FLOOR: self_measured(0.12, data="runs/calib/gone/run.jsonl")}))
+    assert not (tmp_path / "runs").exists() and lb.facts[FLOOR].value == 0.12
+
+
+def test_b0_a_policy_fact_loads_labelled_with_its_key(tmp_path):
+    write_policy(tmp_path, {CAP_KEY: 0.3, "mission.radius_m": 4})
+    lb = load(tmp_path, base=with_policy_fact())
+    assert (lb.facts[TOP_SPEED].value, lb.facts[TOP_SPEED].evidence_class) == (0.3, "policy")
+    assert lb.facts[TOP_SPEED].evidence.key == CAP_KEY and lb.summary()["evidence"]["policy"] == 1
+    write_policy(tmp_path / "int", {"mission.radius_m": 4.0})  # an int fact equals a float policy of its value
+    lb = load(tmp_path / "int", base=with_fact(body(), "drive.pwm_max", policy(4, key="mission.radius_m")))
+    assert lb.facts["drive.pwm_max"].evidence_class == "policy"
+
+
+def test_b0_a_body_without_policy_facts_needs_no_policy_file(tmp_path):
+    assert not (tmp_path / "arena").exists() and load(tmp_path).summary()["evidence"]["policy"] == 0
 
 
 # ---------------------------------------------------------------- refusals: (a) primitives without a binding
@@ -338,7 +472,7 @@ def test_summary_is_json_safe_and_complete(tmp_path):
         "skills": {"capture_image": {"requires": ["snapshot", "camera.topic", "camera.type"], "unknown": []},
                    "look_wide": {"requires": ["snapshot", HFOV], "unknown": [HFOV]}},
         "evidence": {"declared": 5, "observed": 0, "measured": 0, "inferred": 3, "emulated": 1,
-                     "unknown": len(lb.facts) - 9},
+                     "unknown": len(lb.facts) - 9, "self_measured": 0, "policy": 0},
         "parked_at": None, "safety": {"v_max_mps": 0.3, "w_max_radps": 2.0},
     }
 

@@ -68,6 +68,21 @@ def emulated(value, note="ASSUMED: test value"):
     return {"value": value, "evidence": {"class": "emulated", "note": note}}
 
 
+CALIB_DATA = "runs/calib/test/run.jsonl"  # B0: where a self_measured fact's raw data lives (relative to the root)
+CALIB_DATE = "2026-12-03T12:00:00+00:00"
+
+
+def self_measured(value, method="test sweep", data=CALIB_DATA, date=CALIB_DATE, by=ROBOT, **extra):
+    """B0: a value a robot's own (or a peer's) sensor measured; only robots/<id>.self.yaml holds the class."""
+    return {"value": value, "evidence": {"class": "self_measured", "method": method, "data": data, "date": date,
+                                         "by": by, **extra}}
+
+
+def policy(value, key="mission.radius_m", **extra):
+    """B0: a margin or budget of arena/policy.yaml, named by its dotted key."""
+    return {"value": value, "evidence": {"class": "policy", "key": key, **extra}}
+
+
 # ---------------------------------------------------------------- groups
 
 
@@ -125,6 +140,11 @@ def overlay(kind, facts, robot_id=ROBOT):
     return {"schema": f"hive.body-{kind}.v1", "robot_id": robot_id, "facts": copy.deepcopy(facts)}
 
 
+def self_overlay(facts, profile="laptop", robot_id=ROBOT):
+    """B0: robots/<id>.self.yaml, written by calibration code on one profile's machine."""
+    return {"schema": "hive.body-self.v1", "robot_id": robot_id, "profile": profile, "facts": copy.deepcopy(facts)}
+
+
 # ---------------------------------------------------------------- edits by flat fact key
 
 
@@ -173,7 +193,7 @@ def without_fact(data, key):
     return out
 
 
-_EVIDENCE_FIELDS = ("source", "contains", "note")
+_EVIDENCE_FIELDS = ("source", "contains", "note", "method", "data", "date", "by", "key")
 
 
 def edit_fact(data, key, **changes):
@@ -222,10 +242,11 @@ def write_yaml(path, data):
     return Path(path)
 
 
-def robots_dir(folder, base=None, measured=None, emulated=None, robot_id=ROBOT):
+def robots_dir(folder, base=None, measured=None, emulated=None, robot_id=ROBOT, self_file=None):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    for suffix, data in ((".yaml", base), (".measured.yaml", measured), (".emulated.yaml", emulated)):
+    for suffix, data in ((".yaml", base), (".measured.yaml", measured), (".emulated.yaml", emulated),
+                         (".self.yaml", self_file)):
         if data is not None:
             write_yaml(folder / f"{robot_id}{suffix}", data)
     return folder

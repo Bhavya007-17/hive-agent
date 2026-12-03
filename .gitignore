@@ -13,6 +13,10 @@ runs/*
 !runs/.gitkeep
 !runs/COLCON_IGNORE
 
+# B0: self-measured overlays are written by calibration code on one machine, next to their raw data under
+# runs/calib/ (machine-local too), never committed
+robots/*.self.yaml
+
 # car repos are cloned read-only into knowledge/cache/, never committed here
 knowledge/cache/
 # knowledge indexes are built from that cache (hive-agent index), never committed

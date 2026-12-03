@@ -23,7 +23,9 @@ hive_agent.knowledge.index.load_index (a refused index - missing, malformed, sta
       a gap "declared from <source>, not the car's code".
   observed: knowledge/observed/<id>.json exists, is an observed capture and lists the value (topics, services,
       nodes, a topic's type); measured: robots/<id>.measured.yaml holds it; emulated: robots/<id>.emulated.yaml
-      holds it, and on the desktop an emulated value is a FAIL.
+      holds it, and on the desktop an emulated value is a FAIL. B0: self_measured: robots/<id>.self.yaml holds it
+      and its raw data (evidence data, under runs/calib/) exists; policy: arena/policy.yaml holds its key with the
+      same value.
   topics: every body topic and service (sensor / gripper topics, drive cmd_topic and debug_topics, lidar services)
       is named by an extracted fact, or listed in knowledge/emulated/<id>.json (laptop) or
       knowledge/observed/<id>.json (desktop).
@@ -59,6 +61,7 @@ from pathlib import Path
 
 import body as bodyfiles  # puts hive_agent on sys.path
 import fleet
+from hive_agent import policy as policy_file
 from hive_agent.body import BodyLoadError, load_body as load_agent_body, loader as body_loader, schema
 
 INDEX_SCHEMA = "hive.knowledge-index.v1"
@@ -413,18 +416,54 @@ def _manifest_holds(doc, key, value, facts):
 
 
 def _overlay_facts(root, robot_id, kind):
-    loader = bodyfiles.load_measured if kind == "measured" else bodyfiles.load_emulated
+    loader = {"measured": bodyfiles.load_measured, "emulated": bodyfiles.load_emulated,
+              "self": bodyfiles.load_self}[kind]
     try:
         return bodyfiles.file_facts(loader(Path(root) / "robots", robot_id)), None
     except bodyfiles.BodyError as exc:
         return {}, str(exc)
 
 
-def evidence_problems(root, robot_id, profile, facts):
-    """Problems of loaded facts (key -> schema.Fact) of classes observed, measured and emulated."""
+def _self_measured_problems(root, robot_id, pairs):
+    """B0: a self_measured value is held by robots/<id>.self.yaml and its raw data still exists under the root."""
+    held, error = _overlay_facts(root, robot_id, "self")
+    label = f"robots/{bodyfiles.file_name(robot_id, 'self')}"
     problems = []
+    for key, fact in pairs:
+        entry = held.get(key) if isinstance(held.get(key), dict) else {}
+        if not (entry.get("value") == fact.value and bodyfiles._evidence(entry).get("class") == "self_measured"):
+            problems.append(f"{key}: self_measured {show(fact.value)} but {label} does not hold it"
+                            + (f" ({error})" if error else ""))
+        if not (Path(root) / fact.evidence.data).exists():
+            problems.append(f"{key}: self_measured {show(fact.value)} but its raw data {fact.evidence.data} does not "
+                            "exist (measured on another machine, or deleted): measure it again")
+    return problems
+
+
+def _policy_problems(root, pairs):
+    """B0: a policy value is the value of its key in arena/policy.yaml."""
+    try:
+        policy = policy_file.load_policy(policy_file.policy_path(root))
+    except policy_file.PolicyError as exc:
+        return [f"{key}: policy {show(fact.value)} but arena/policy.yaml does not load ({exc})" for key, fact in pairs]
+    problems = []
+    for key, fact in pairs:
+        name = fact.evidence.key
+        if name not in policy:
+            problems.append(f"{key}: policy key {name!r} is not in arena/policy.yaml")
+        elif policy.value(name) != fact.value:
+            problems.append(f"{key}: policy {show(fact.value)} but arena/policy.yaml {name} is "
+                            f"{show(policy.value(name))}")
+    return problems
+
+
+def evidence_problems(root, robot_id, profile, facts):
+    """Problems of loaded facts (key -> schema.Fact) of classes observed, measured, emulated, self_measured and
+    policy (B0)."""
     by_class = {cls: [(k, f) for k, f in facts.items() if f.evidence_class == cls]
-                for cls in ("observed", "measured", "emulated")}
+                for cls in ("observed", "measured", "emulated", "self_measured", "policy")}
+    problems = _self_measured_problems(root, robot_id, by_class["self_measured"]) if by_class["self_measured"] else []
+    problems += _policy_problems(root, by_class["policy"]) if by_class["policy"] else []
     if by_class["observed"]:
         doc, why = read_manifest(root, "observed", robot_id)
         where = f"knowledge/observed/{robot_id}.json"
@@ -557,21 +596,28 @@ def reached_files(facts, paths, car_repos):
 
 
 def desktop_view(raw, robots_dir, robot_id):
-    """The body with its measured overlay applied, never the emulated one; None when either does not validate."""
+    """The body with its measured overlay applied, then (B0) a self-measured overlay of profile desktop, never the
+    emulated one; None when any of them does not validate."""
     model, problems = schema.validate_file(raw, "body", robot_id)
     if model is None:
         return None
-    try:
-        measured = bodyfiles.load_measured(robots_dir, robot_id)
-    except bodyfiles.BodyError:
-        return None
-    if measured is None:
-        return model
-    overlay, problems = schema.validate_file(measured, "measured", robot_id)
-    if overlay is None:
-        return None
-    merged, problems = body_loader.apply_facts(model, schema.overlay_facts(overlay))
-    return None if problems else merged
+    merged = model
+    for kind, loader in (("measured", bodyfiles.load_measured), ("self", bodyfiles.load_self)):
+        try:
+            data = loader(robots_dir, robot_id)
+        except bodyfiles.BodyError:
+            return None
+        if data is None:
+            continue
+        overlay, problems = schema.validate_file(data, kind, robot_id)
+        if overlay is None:
+            return None
+        if kind == "self" and overlay.profile != "desktop":
+            continue
+        merged, problems = body_loader.apply_facts(merged, schema.overlay_facts(overlay))
+        if problems:
+            return None
+    return merged
 
 
 def _source_roots(root, environ, robot_id):

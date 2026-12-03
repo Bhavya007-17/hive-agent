@@ -31,6 +31,7 @@ GUARD_SCHEMA = "hive.guard-params.v1"
 CAP_KEYS = ("v_max_mps", "w_max_radps")
 TWIST = "geometry_msgs/msg/Twist"
 FLOOR_FACT = "deadband.wheel_start_mps"
+FLOOR_CLASSES = ("self_measured", "emulated")  # B0: the evidence classes the guard's floor is read from
 UNKNOWN = {"value": None, "evidence": "unknown"}
 # (feature, topic key, body facts of its topic and type); the feature names are Synapse's frozen vocabulary.
 STREAMS = (
@@ -140,11 +141,17 @@ def _wheel_base(robot_id, facts):
 
 
 def _floor(robot_id, facts):
-    """The per-wheel deadband floor from the body fact when it carries a value, else an explicit unknown."""
+    """The per-wheel deadband floor, else an explicit unknown. B0 (rules v2.0): the floor reads the body fact only
+    when a robot's sensor measured it (self_measured, robots/<id>.self.yaml) or, on the laptop, when it is the
+    emulator's stand-in (emulated; the desktop never loads one). Any other class (an operator's measured answer, a
+    declared or inferred value) runs the guard with no floor, as before a floor was known; the note says why."""
     fact = facts.get(FLOOR_FACT)
     value = fact.get("value") if isinstance(fact, dict) else None
     if value is None:
         return dict(UNKNOWN)
+    if fact["evidence"] not in FLOOR_CLASSES:
+        return {**UNKNOWN, "note": f"{FLOOR_FACT} is {fact['evidence']} ({value}); the guard's floor takes a "
+                                   "self_measured value only (B0; an emulated one on the laptop): no floor"}
     if not _positive(value):
         raise CarParamsError(f"{robot_id}: {FLOOR_FACT} must be a finite number > 0 (m/s), {_got(value)}")
     return {"value": value, "evidence": fact["evidence"]}

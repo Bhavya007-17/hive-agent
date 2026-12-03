@@ -10,7 +10,8 @@ import pytest
 
 from body_builders import (
     ALL_KEYS, CAPABILITIES, ROBOT, body, camera, declared, drive, drop_field, edit_fact, emulated, gripper, inferred,
-    lidar, measured, observed, overlay, unknown, with_fact, with_in, with_top, without_fact, without_top,
+    lidar, measured, observed, overlay, policy, self_measured, self_overlay, unknown, with_fact, with_in, with_top,
+    without_fact, without_top,
 )
 from hive_agent.body import schema
 
@@ -439,6 +440,154 @@ def test_validate_file_refuses_an_unknown_file_kind():
         schema.validate_file(body(), "observed")
 
 
+# ---------------------------------------------------------------- B0: self_measured and policy (rules v2.0)
+
+FLOOR = "deadband.wheel_start_mps"
+GAIN = "drive.left_gain"
+
+
+def self_file():
+    return self_overlay({FLOOR: self_measured(0.12), GAIN: self_measured(0.97)})
+
+
+B0_FACT_REJECTED = [
+    # a value with no class at all
+    pytest.param(lambda: with_fact(body(), WHEEL, {"value": 0.2032, "evidence": {"source": "repo:src/bridge.py:3"}}),
+                 "missing key 'class' in evidence", id="value_without_class"),
+    # self_measured lives only in robots/<id>.self.yaml
+    pytest.param(lambda: with_fact(body(), GAIN, self_measured(0.97)),
+                 "evidence 'self_measured' is not allowed in a body file", id="self_measured_in_body"),
+    # policy: a number of arena/policy.yaml, named by its key
+    pytest.param(lambda: with_fact(body(), "drive.top_speed_mps", {"value": 0.3, "evidence": {"class": "policy"}}),
+                 "policy facts need key", id="policy_without_key"),
+    pytest.param(lambda: with_fact(body(), "drive.top_speed_mps", policy(0.3, key=" ")), "policy facts need key",
+                 id="policy_key_blank"),
+    pytest.param(lambda: with_fact(body(), "drive.top_speed_mps", policy(0.3, key="radius")),
+                 "key must be a dotted key of arena/policy.yaml", id="policy_key_not_dotted"),
+    pytest.param(lambda: with_fact(body(), "drive.top_speed_mps", policy(0.3, key="Mission.Radius")),
+                 "key must be a dotted key of arena/policy.yaml", id="policy_key_upper_case"),
+    pytest.param(lambda: with_fact(body(), "drive.top_speed_mps", policy(None)), "must not be null",
+                 id="policy_null"),
+    pytest.param(lambda: with_fact(body(), TOPIC, policy("/cmd_vel")), "a policy value is a number",
+                 id="policy_topic"),
+    pytest.param(lambda: with_fact(body(), "drive.holds_last_command", policy(True)), "a policy value is a number",
+                 id="policy_bool_fact"),
+    pytest.param(lambda: with_fact(body(), "drive.top_speed_mps", policy(0.3, source="arena/policy.yaml:3")),
+                 "source is not allowed with evidence policy", id="policy_with_source"),
+    pytest.param(lambda: with_fact(body(), "drive.top_speed_mps", policy(0.3, by=ROBOT)),
+                 "by is not allowed with evidence policy", id="policy_with_by"),
+    # the new evidence fields stay out of the old classes
+    pytest.param(lambda: edit_fact(body(), WHEEL, by=ROBOT), "by is not allowed with evidence declared",
+                 id="declared_with_by"),
+    pytest.param(lambda: edit_fact(body(), QOS, method="sweep"), "method is not allowed with evidence inferred",
+                 id="inferred_with_method"),
+    pytest.param(lambda: with_fact(body(), PWM_START, unknown(data="runs/calib/x.json")),
+                 "data is not allowed with evidence unknown", id="unknown_with_data"),
+    pytest.param(lambda: with_fact(body(), PWM_START, unknown(key="mission.radius_m")),
+                 "key is not allowed with evidence unknown", id="unknown_with_key"),
+    pytest.param(lambda: with_fact(body(), PWM_START, {"value": None, "evidence": {"class": "unknown", "why": "x"}}),
+                 "allowed: class, source, contains, note, method, data, date, by, key", id="evidence_keys_listed"),
+]
+
+
+@pytest.mark.parametrize("build, expect", B0_FACT_REJECTED)
+def test_b0_body_fact_rejected(build, expect):
+    assert_rejected(problems_of(build()), expect)
+
+
+B0_SELF_REJECTED = [
+    pytest.param(lambda: with_top(self_file(), schema="hive.body-measured.v1"), "schema must be 'hive.body-self.v1'",
+                 id="self_wrong_schema"),
+    pytest.param(lambda: with_top(self_file(), robot_id="rover_b"), "robot_id must equal", id="self_robot_id"),
+    pytest.param(lambda: without_top(self_file(), "profile"), "missing key 'profile'", id="self_without_profile"),
+    pytest.param(lambda: with_top(self_file(), profile="lab"), "profile must be one of 'laptop' or 'desktop'",
+                 id="self_profile_unknown"),
+    pytest.param(lambda: with_top(self_file(), facts={}), "facts must be a non-empty mapping", id="self_facts_empty"),
+    # only self_measured in a self-measured overlay
+    pytest.param(lambda: with_overlay_fact(self_file(), GAIN, measured(0.97)),
+                 "evidence 'measured' is not allowed in a self-measured overlay", id="measured_in_self"),
+    pytest.param(lambda: with_overlay_fact(self_file(), GAIN, emulated(0.97)),
+                 "evidence 'emulated' is not allowed in a self-measured overlay", id="emulated_in_self"),
+    pytest.param(lambda: with_overlay_fact(self_file(), GAIN, declared(0.97)),
+                 "evidence 'declared' is not allowed in a self-measured overlay", id="declared_in_self"),
+    pytest.param(lambda: with_overlay_fact(self_file(), GAIN, policy(0.97)),
+                 "evidence 'policy' is not allowed in a self-measured overlay", id="policy_in_self"),
+    # self_measured needs method, data under runs/calib/, date, by
+    pytest.param(lambda: drop_overlay_field(self_file(), FLOOR, "data"), "self_measured facts need data",
+                 id="self_measured_without_data"),
+    pytest.param(lambda: with_overlay_fact(self_file(), FLOOR, self_measured(0.12, data="runs/commissioning/x.json")),
+                 "data must be a relative path under runs/calib/", id="self_measured_data_elsewhere"),
+    pytest.param(lambda: with_overlay_fact(self_file(), FLOOR, self_measured(0.12, data="/home/x/runs/calib/a.json")),
+                 "data must be a relative path under runs/calib/", id="self_measured_data_absolute"),
+    pytest.param(lambda: with_overlay_fact(self_file(), FLOOR, self_measured(0.12, data="runs/calib/../secrets.json")),
+                 "data must be a relative path under runs/calib/", id="self_measured_data_dotdot"),
+    pytest.param(lambda: with_overlay_fact(self_file(), FLOOR, self_measured(0.12, data="runs/calib/")),
+                 "data must be a relative path under runs/calib/", id="self_measured_data_the_folder"),
+    pytest.param(lambda: drop_overlay_field(self_file(), FLOOR, "method"), "self_measured facts need method",
+                 id="self_measured_without_method"),
+    pytest.param(lambda: drop_overlay_field(self_file(), FLOOR, "date"), "self_measured facts need date",
+                 id="self_measured_without_date"),
+    pytest.param(lambda: edit_overlay_fact(self_file(), FLOOR, date="yesterday"),
+                 "date must be an ISO 8601 time with a UTC offset", id="self_measured_date_text"),
+    pytest.param(lambda: edit_overlay_fact(self_file(), FLOOR, date="2026-12-03T12:00:00"),
+                 "date must be an ISO 8601 time with a UTC offset", id="self_measured_date_naive"),
+    pytest.param(lambda: drop_overlay_field(self_file(), FLOOR, "by"), "self_measured facts need by",
+                 id="self_measured_without_by"),
+    pytest.param(lambda: edit_overlay_fact(self_file(), FLOOR, by="Camera 01"), "by must be a robot id",
+                 id="self_measured_by_not_an_id"),
+    pytest.param(lambda: edit_overlay_fact(self_file(), FLOOR, value=None), "must not be null",
+                 id="self_measured_null"),
+    pytest.param(lambda: edit_overlay_fact(self_file(), FLOOR, source="runs/calib/a.json"),
+                 "source is not allowed with evidence self_measured", id="self_measured_with_source"),
+    pytest.param(lambda: with_overlay_fact(self_file(), FLOOR, self_measured(0.12, key="mission.radius_m")),
+                 "key is not allowed with evidence self_measured", id="self_measured_with_key"),
+    # physical response values only: topics, types, nodes and frames stay declared / observed
+    pytest.param(lambda: with_overlay_fact(self_file(), "camera.topic", self_measured("/camera/raw")),
+                 "fact 'camera.topic': not a physical response value", id="self_measured_topic"),
+    pytest.param(lambda: with_overlay_fact(self_file(), "drive.cmd_type", self_measured("geometry_msgs/msg/Twist")),
+                 "fact 'drive.cmd_type': not a physical response value", id="self_measured_type"),
+    pytest.param(lambda: with_overlay_fact(self_file(), "frames.base", self_measured("base_link")),
+                 "fact 'frames.base': not a physical response value", id="self_measured_frame"),
+]
+
+
+@pytest.mark.parametrize("build, expect", B0_SELF_REJECTED)
+def test_b0_self_overlay_rejected(build, expect):
+    assert_rejected(problems_of(build(), "self"), expect)
+
+
+def test_b0_measured_overlay_refuses_the_new_classes_and_fields():
+    assert_rejected(problems_of(with_overlay_fact(measured_file(), LEFT, self_measured(0.97)), "measured"),
+                    "evidence 'self_measured' is not allowed in a measured overlay")
+    assert_rejected(problems_of(edit_overlay_fact(measured_file(), LEFT, method="sweep"), "measured"),
+                    "method is not allowed with evidence measured")
+    assert_rejected(problems_of(with_overlay_fact(emulated_file(), PWM_START, policy(60)), "emulated"),
+                    "evidence 'policy' is not allowed in an emulated overlay")
+
+
+def test_b0_self_measured_keys_are_physical_response_values():
+    keys = schema.SELF_MEASURED_KEYS
+    assert set(keys) <= set(schema.fact_keys())
+    assert {"deadband.v_start_mps", "deadband.w_start_radps", FLOOR, GAIN, "drive.right_gain",
+            "drive.motor_time_constant_s", "body.length_m", "body.width_m", "lidar.mount_x_m", "lidar.mount_yaw_rad",
+            "camera.mount_x_m", "camera.mount_z_m", "camera.pitch_down_deg"} <= set(keys)
+    assert not [k for k in keys if k.rsplit(".", 1)[1] in ("topic", "type", "node", "frame_id", "services", "base",
+                                                             "cmd_topic", "cmd_type", "debug_topics", "encoding")]
+    assert all(schema.FACT_TYPES[k] in ("int", "float") for k in keys)
+
+
+def test_b0_new_classes_are_accepted_where_they_belong():
+    """After the rejections: a self-measured overlay of both profiles, a policy fact in a body file."""
+    assert problems_of(self_file(), "self") == []
+    assert problems_of(with_top(self_file(), profile="desktop"), "self") == []
+    assert problems_of(edit_overlay_fact(self_file(), FLOOR, date="2026-12-03T12:00:00Z", by="rover_b",
+                                         note="the peer's lidar watched the wheels"), "self") == []
+    assert problems_of(with_fact(body(), "drive.top_speed_mps", policy(0.3, key="speed_caps.wheeled_ground.v_max_mps",
+                                                                          note="our cap, not the car's"))) == []
+    assert problems_of(with_fact(body(), "drive.pwm_max", policy(255, key="a.b"))) == []
+    assert set(schema.EVIDENCE_CLASSES) >= {"self_measured", "policy"}
+
+
 # ---------------------------------------------------------------- acceptance (after the rejections)
 
 
@@ -536,7 +685,8 @@ def test_primitives_are_a_closed_list_and_every_one_has_a_binding_entry():
         ("robot_pose", "pose"), ("localization", "localization"), ("track_state", "track")]
     assert schema.POSE_SENSORS["tracked"][:2] == schema.POSE_SENSORS["slam"]
     assert schema.AGENTICROS_CAPABILITIES == tuple(sorted(CAPABILITIES + ["nav_goal", "path_check", "save_map"]))
-    assert schema.EVIDENCE_CLASSES == ("declared", "observed", "measured", "inferred", "emulated", "unknown")
+    assert schema.EVIDENCE_CLASSES == ("declared", "observed", "measured", "inferred", "emulated", "unknown",
+                                       "self_measured", "policy")  # B0 added the last two
 
 
 def test_a_dumped_body_validates_back_to_the_same_model():

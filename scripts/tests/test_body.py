@@ -118,6 +118,17 @@ def measured_data(robot_id="lidar_01"):
     return {"schema": "hive.body-measured.v1", "robot_id": robot_id, "facts": {LEFT: measured(0.96)}}
 
 
+def self_measured(value, data="runs/calib/test/floor.jsonl"):
+    """B0: a value measured by a robot's own (or a peer's) sensor; only robots/<id>.self.yaml holds the class."""
+    return {"value": value, "evidence": {"class": "self_measured", "method": "test sweep", "data": data,
+                                         "date": "2026-12-03T12:00:00Z", "by": "lidar_01"}}
+
+
+def self_data(robot_id="lidar_01", profile="laptop", facts=None):
+    return {"schema": "hive.body-self.v1", "robot_id": robot_id, "profile": profile,
+            "facts": {FLOOR: self_measured(0.12)} if facts is None else facts}
+
+
 def emulated_data(robot_id="lidar_01"):
     return {
         "schema": "hive.body-emulated.v1",
@@ -947,6 +958,11 @@ LINT_REJECTED = [
                  id="fleet_robot_without_body"),
     pytest.param(lambda: {**good_files(), "lidar_01.backup.yaml": body_data()}, ("lidar_01",),
                  "FAIL  robots/lidar_01.backup.yaml: file name must be", id="unexpected_file_name"),
+    pytest.param(lambda: {**good_files(), "lidar_01.self.yaml": self_data(facts={"lidar.topic": self_measured("/scan")})},
+                 ("lidar_01",), "FAIL  robots/lidar_01.self.yaml: fact 'lidar.topic': not a physical response value",
+                 id="b0_self_overlay_topic"),
+    pytest.param(lambda: {**good_files(), "lidar_01.self.yaml": self_data(profile="lab")}, ("lidar_01",),
+                 "FAIL  robots/lidar_01.self.yaml: profile must be one of", id="b0_self_overlay_profile"),
     pytest.param(good_files, None, "FAIL  fleet.laptop.yaml: cannot read", id="fleet_file_missing"),
     pytest.param(lambda: {**good_files(), "lidar_01.yaml": with_fact(body_data(), FLOOR, {"value": 0.15, "evidence":
                                                                                       {"class": "unknown"}})},
@@ -1041,6 +1057,21 @@ def test_lint_accepts_a_valid_temp_root(tmp_path, checkout, capsys):
     root = make_root(tmp_path, files, fleet_ids=("lidar_01", "camera_01"))
     assert body.main(["lint", "--root", str(root), "--source", f"repo={checkout}"], environ={}) == 0
     assert capsys.readouterr().out.splitlines() == ["BODY LINT: OK"]
+
+
+def test_b0_lint_and_resolve_take_a_valid_self_overlay(tmp_path, checkout, capsys):
+    """B0: robots/<id>.self.yaml (calibration code's overlay) is a known file kind: validated, loaded, applied on its
+    own profile only, where its self_measured values win."""
+    assert body._classify("lidar_01.self.yaml") == ("lidar_01", "self")
+    assert body._classify("lidar_01.selfie.yaml") is None
+    root = make_root(tmp_path, {**good_files(), "lidar_01.self.yaml": self_data()})
+    assert body.main(["lint", "--root", str(root), "--source", f"repo={checkout}"], environ={}) == 0
+    assert capsys.readouterr().out.splitlines() == ["BODY LINT: OK"]
+    assert body.load_self(root / "robots", "lidar_01")["profile"] == "laptop"
+    assert body.load_self(make_root(tmp_path / "none", good_files()) / "robots", "lidar_01") is None
+    laptop = body.resolve(root / "robots", "lidar_01", "laptop")
+    assert (laptop[FLOOR]["value"], laptop[FLOOR]["evidence"]) == (0.12, "self_measured")
+    assert body.resolve(root / "robots", "lidar_01", "desktop")[FLOOR]["evidence"] == "unknown"
 
 
 def test_cli_resolve_prints_the_facts_of_the_active_profile(tmp_path, capsys):

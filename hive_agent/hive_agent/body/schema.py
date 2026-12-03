@@ -7,18 +7,23 @@ safety policy, places, and how its AgenticROS server is configured. Every physic
     {value: <value or null>, evidence: {class: <evidence class>, source?, contains?, note?}}
 
 Evidence classes (one rule each, see fact_problems):
-    declared  read in a pinned source checkout: source `<name>:<path>:<line>[-<line>]` (name a key of sources)
-              and contains (text that occurs in those lines)
-    observed  seen on the robot: source (where), no contains
-    measured  a commissioning run: source (the run), no contains
-    inferred  derived, not read: note (from what), no source / contains
-    emulated  ASSUMED for an emulated robot: note starting with "ASSUMED", no source / contains
-    unknown   value null, no source / contains; unknown never defaults to a number
+    declared       read in a pinned source checkout: source `<name>:<path>:<line>[-<line>]` (name a key of sources)
+                   and contains (text that occurs in those lines)
+    observed       seen on the robot: source (where), no contains
+    measured       a commissioning run: source (the run), no contains
+    inferred       derived, not read: note (from what), no source / contains
+    emulated       ASSUMED for an emulated robot: note starting with "ASSUMED", no source / contains
+    unknown        value null, no source / contains; unknown never defaults to a number
+    self_measured  B0: measured by the robot's own or a peer's sensor: method, data (a relative path under
+                   runs/calib/, the raw data), date (ISO 8601 with a UTC offset) and by (the robot whose sensor
+                   measured it); only robots/<id>.self.yaml holds it, and only for SELF_MEASURED_KEYS
+    policy         B0: a margin or budget of arena/policy.yaml: key (its dotted key there); numbers only
+The fields method, data, date, by belong to self_measured and key to policy; no other class carries them.
 
 Every fact has a stable flat key, the id every consumer uses: the body group gives body.<field>, a sensor or
 actuator item gives <item id>.<field>, the drive's nested deadband group gives deadband.<field>, then
 frames.<field> and places.<field>. FACT_TYPES lists every key with its value type, in the order of the model
-fields. Overlays (`<id>.measured.yaml`, `<id>.emulated.yaml`) hold facts by flat key.
+fields. Overlays (`<id>.measured.yaml`, `<id>.emulated.yaml`, B0's `<id>.self.yaml`) hold facts by flat key.
 
 Everything is strict: unknown keys are refused at every level, every fact of a present group must be listed
 (unknown is written out, never left out), and value types are checked exactly (an integer is not a bool, a
@@ -27,6 +32,7 @@ float is finite). validate_file() returns (model, problems) for any parsed file.
 import math
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from types import MappingProxyType
 from typing import Annotated, Any, ClassVar, Literal, Union
 
@@ -37,11 +43,28 @@ from pydantic import (
 SCHEMA = "hive.body.v1"
 MEASURED_SCHEMA = "hive.body-measured.v1"
 EMULATED_SCHEMA = "hive.body-emulated.v1"
+SELF_SCHEMA = "hive.body-self.v1"
 
-EVIDENCE_CLASSES = ("declared", "observed", "measured", "inferred", "emulated", "unknown")
-FILE_CLASSES = {"body": ("declared", "inferred", "unknown"), "measured": ("measured", "observed"),
-                "emulated": ("emulated",)}
-FILE_LABELS = {"body": "a body file", "measured": "a measured overlay", "emulated": "an emulated overlay"}
+EVIDENCE_CLASSES = ("declared", "observed", "measured", "inferred", "emulated", "unknown", "self_measured", "policy")
+FILE_CLASSES = {"body": ("declared", "inferred", "unknown", "policy"), "measured": ("measured", "observed"),
+                "emulated": ("emulated",), "self": ("self_measured",)}
+FILE_LABELS = {"body": "a body file", "measured": "a measured overlay", "emulated": "an emulated overlay",
+               "self": "a self-measured overlay"}
+SELF_PROFILES = ("laptop", "desktop")  # the profile a self-measured overlay was measured on (loader.PROFILES)
+# B0: the physical response values a robot's own (or a peer's) sensor may measure into <id>.self.yaml, where they
+# win over every other class: deadband, gains, coast (the motor time constant), footprint, mounts. Topics, types,
+# nodes and frames stay declared / observed only. A key the calibration needs that is not here (a motor sign) is
+# added by the phase that measures it.
+SELF_MEASURED_KEYS = (
+    "deadband.v_start_mps", "deadband.w_start_radps", "deadband.wheel_start_mps",
+    "drive.left_gain", "drive.right_gain",
+    "drive.motor_time_constant_s",
+    "body.length_m", "body.width_m", "body.height_m",
+    "lidar.mount_x_m", "lidar.mount_y_m", "lidar.mount_yaw_rad",
+    "camera.mount_x_m", "camera.mount_z_m", "camera.pitch_down_deg",
+)
+CALIB_DIR = "runs/calib/"  # a self_measured fact's raw data lives under it, relative to the repo root
+_POLICY_KEY_RE = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+")  # hive_agent.policy KEY_PATTERN
 MORPHOLOGIES = ("wheeled_ground", "tracked_ground", "multirotor", "fixed_manipulator", "mobile_manipulator")
 PRIMITIVES = ("read", "snapshot", "timed_move", "stop", "gripper_set", "nav_goal", "path_check", "save_map", "wait",
               "check_fresh")
@@ -81,14 +104,19 @@ _CITATION_RE = re.compile(
 _COMMIT_RE = re.compile(r"[0-9a-f]{7,40}")
 
 # Fields a fact of each evidence class may not carry (declared needs source + contains, see fact_problems).
+_SELF_FIELDS = ("method", "data", "date", "by")  # B0: self_measured's own fields
+_NEW_FIELDS = _SELF_FIELDS + ("key",)  # B0: the fields no older class carries (key is policy's)
 FORBIDDEN_FIELDS = MappingProxyType({
-    "declared": (),
-    "observed": ("contains",),
-    "measured": ("contains",),
-    "inferred": ("source", "contains"),
-    "emulated": ("source", "contains"),
-    "unknown": ("source", "contains"),
+    "declared": _NEW_FIELDS,
+    "observed": ("contains",) + _NEW_FIELDS,
+    "measured": ("contains",) + _NEW_FIELDS,
+    "inferred": ("source", "contains") + _NEW_FIELDS,
+    "emulated": ("source", "contains") + _NEW_FIELDS,
+    "unknown": ("source", "contains") + _NEW_FIELDS,
+    "self_measured": ("source", "contains", "key"),
+    "policy": ("source", "contains") + _SELF_FIELDS,
 })
+EVIDENCE_FIELDS = ("class", "source", "contains", "note") + _NEW_FIELDS
 
 
 # ------------------------------------------------------------------------------- value checks
@@ -179,6 +207,11 @@ class Evidence(_Sparse):
     source: str | None = None
     contains: str | None = None
     note: str | None = None
+    method: str | None = None  # B0 self_measured: how it was measured
+    data: str | None = None  # B0 self_measured: the raw data, a path under runs/calib/
+    date: str | None = None  # B0 self_measured: when, ISO 8601 with a UTC offset
+    by: str | None = None  # B0 self_measured: the robot whose sensor measured it
+    key: str | None = None  # B0 policy: the dotted key of arena/policy.yaml
 
     @field_validator("class_", mode="before")
     @classmethod
@@ -239,6 +272,16 @@ def fact_problems(type_tag, value, evidence):
         problems.append("measured facts need source: the commissioning run the value came from")
     if cls_ == "observed" and not _is_text(evidence.source):
         problems.append("observed facts need source: where on the robot the value was seen")
+    if cls_ == "self_measured":
+        problems += _self_measured_problems(evidence)
+    if cls_ == "policy":
+        if not _is_text(evidence.key):
+            problems.append("policy facts need key: the dotted key of arena/policy.yaml that holds the value")
+        elif not _POLICY_KEY_RE.fullmatch(evidence.key):
+            problems.append(f"key must be a dotted key of arena/policy.yaml (group.name), got {evidence.key!r}")
+        if type_tag not in ("int", "float"):
+            problems.append(f"a policy value is a number (a margin or a budget); this fact is {type_tag}, so it "
+                            "cannot be policy")
     note = evidence.note
     if cls_ == "inferred" and not _is_text(note):
         problems.append("inferred facts need a note saying what the value is inferred from")
@@ -246,6 +289,41 @@ def fact_problems(type_tag, value, evidence):
         problems.append("emulated facts need a note starting with 'ASSUMED' that says what the value stands for")
     elif "note" in given and not _is_text(note):
         problems.append(f"note must be a non-empty string, got {note!r}")
+    return problems
+
+
+def _calib_data_problem(data):
+    """None when data is a relative POSIX path of a file or folder under runs/calib/, else the problem."""
+    parts = data.split("/")
+    if (data.startswith(CALIB_DIR) and len(data) > len(CALIB_DIR) and ".." not in parts and "" not in parts[2:]
+            and "\\" not in data):
+        return None
+    return f"data must be a relative path under {CALIB_DIR} (the raw data of the measurement), got {data!r}"
+
+
+def _date_problem(date):
+    try:
+        parsed = datetime.fromisoformat(date)
+    except ValueError:
+        parsed = None
+    if parsed is None or parsed.tzinfo is None:
+        return f"date must be an ISO 8601 time with a UTC offset (2026-12-03T12:00:00Z), got {date!r}"
+    return None
+
+
+def _self_measured_problems(evidence):
+    """B0: method, data under runs/calib/, date and by, each present and well formed."""
+    problems = []
+    for field, what in (("method", "how it was measured"), ("data", f"the raw data, a path under {CALIB_DIR}"),
+                        ("date", "when, ISO 8601 with a UTC offset"), ("by", "the robot whose sensor measured it")):
+        value = getattr(evidence, field)
+        if not _is_text(value):
+            problems.append(f"self_measured facts need {field}: {what}")
+            continue
+        problem = {"data": _calib_data_problem, "date": _date_problem}.get(field, lambda _: None)(value)
+        if field == "by" and not _ROBOT_ID_RE.fullmatch(value):
+            problem = f"by must be a robot id (^{ROBOT_ID_PATTERN}$), got {value!r}"
+        problems += [problem] if problem else []
     return problems
 
 
@@ -735,6 +813,26 @@ class EmulatedOverlay(_Model):
     facts: OverlayFacts
 
 
+class SelfOverlay(_Model):
+    """B0: robots/<id>.self.yaml, written only by calibration code, on the machine of one profile. profile says
+    which: the loader applies it on that profile only (a laptop's self-measurement read emulated sensors)."""
+
+    schema_: Literal[SELF_SCHEMA] = Field(alias="schema")
+    robot_id: str
+    profile: Literal[SELF_PROFILES]
+    facts: OverlayFacts
+
+    @model_validator(mode="after")
+    def _physical_response_values_only(self):
+        keys = [OverlayFacts.model_fields[name].alias for name in self.facts.model_fields_set]
+        problems = [f"fact {key!r}: not a physical response value; a self-measured overlay holds only "
+                    f"{', '.join(SELF_MEASURED_KEYS)} (topics, types, nodes and frames stay declared / observed)"
+                    for key in sorted(keys, key=_ORDER.get) if key not in SELF_MEASURED_KEYS]
+        if problems:
+            raise ValueError("\n".join(problems))
+        return self
+
+
 def overlay_facts(overlay):
     """{fact key: Fact} of an overlay model, in registry order."""
     facts = overlay.facts
@@ -783,7 +881,7 @@ def _fact_error(key, rest, error):
         if not rest:
             return [f"{where}: not a registered fact key (COMMON contract 2); check the spelling"]
         if rest[0] == "evidence":
-            return [f"{where}: unknown key {rest[-1]!r} in evidence (allowed: class, source, contains, note)"]
+            return [f"{where}: unknown key {rest[-1]!r} in evidence (allowed: {', '.join(EVIDENCE_FIELDS)})"]
         return [f"{where}: unknown key {rest[-1]!r} (allowed: value, evidence)"]
     if kind == "missing":
         if not rest:
@@ -841,7 +939,7 @@ def format_errors(exc):
 
 # ------------------------------------------------------------------------------------- validating
 
-_FILE_MODELS = {"body": Body, "measured": MeasuredOverlay, "emulated": EmulatedOverlay}
+_FILE_MODELS = {"body": Body, "measured": MeasuredOverlay, "emulated": EmulatedOverlay, "self": SelfOverlay}
 
 
 def _stem_problems(data, kind, robot_id):
@@ -854,7 +952,7 @@ def _stem_problems(data, kind, robot_id):
 
 
 def validate_file(data, kind, robot_id=None):
-    """(model, []) of a parsed file of one kind (body, measured, emulated), or (None, problems).
+    """(model, []) of a parsed file of one kind (body, measured, emulated, self), or (None, problems).
 
     robot_id, when given, is the file name stem the file's robot_id must equal.
     """

@@ -94,8 +94,24 @@ def patch_facts(monkeypatch, extra=None, drop=()):
     monkeypatch.setattr(body, "resolved_facts", resolved_facts)
 
 
-def floor_fact(value, evidence="measured"):
-    return {FLOOR: {"value": value, "evidence": evidence, "source": "runs/commissioning/test.json", "note": None}}
+def floor_fact(value, evidence="self_measured"):
+    """B0: the guard's floor is read only from a self_measured value (or an emulated one on the laptop)."""
+    return {FLOOR: {"value": value, "evidence": evidence, "source": None, "note": None}}
+
+
+def fill_desktop_fleet(root):
+    filled = [{"id": rid, "ip": f"192.168.50.{11 + n}", "domain_id": 91 + n, "rosbridge_port": 9091 + n,
+               "emulated": False, "placeholder": False} for n, rid in enumerate(ROBOT_IDS)]
+    edit_yaml(root / "fleet.desktop.yaml", lambda d: {**d, "robots": filled})
+
+
+def write_self_floor(root, robot_id, value, profile):
+    """robots/<id>.self.yaml holding a self_measured deadband floor (what calibration code writes)."""
+    evidence = {"class": "self_measured", "method": "test sweep", "data": "runs/calib/test/floor.jsonl",
+                "date": "2026-12-03T12:00:00+00:00", "by": robot_id}
+    (root / "robots" / f"{robot_id}.self.yaml").write_text(yaml.safe_dump({
+        "schema": "hive.body-self.v1", "robot_id": robot_id, "profile": profile,
+        "facts": {FLOOR: {"value": value, "evidence": evidence}}}, sort_keys=False), encoding="utf-8")
 
 
 def g2_accepted(doc):
@@ -428,10 +444,39 @@ def test_kind_and_caps_come_from_the_body(tmp_path):
     assert car_params.resolve(root, "camera_01", "laptop")["caps"] == CAPS  # one body, one car
 
 
+@pytest.mark.parametrize("evidence", ["measured", "observed", "declared", "inferred"])
+def test_b0_a_floor_that_no_sensor_of_ours_measured_is_no_floor(tmp_path, monkeypatch, evidence):
+    """B0 (rules v2.0): the guard's floor reads deadband.wheel_start_mps only when it is self_measured (or, on the
+    laptop, the emulator's emulated stand-in); any other class runs the guard with no floor, as before a floor
+    was known. The note says why the value is not used."""
+    patch_facts(monkeypatch, floor_fact(0.12, evidence))
+    params = car_params.resolve(copy_root(tmp_path), "lidar_01", "laptop")
+    floor = params["wheel_start_mps"]
+    assert (floor["value"], floor["evidence"]) == (None, "unknown"), floor
+    assert f"{FLOOR} is {evidence} (0.12)" in floor["note"] and "self_measured" in floor["note"]
+    assert car_params.guard_params(params)["wheel_start_mps"] is None
+    assert g2_accepted(car_params.guard_params(params)).wheel_start_mps is None
+
+
+def test_b0_the_floor_comes_from_the_self_measured_overlay_on_both_profiles(tmp_path):
+    root = copy_root(tmp_path)
+    fill_desktop_fleet(root)
+    assert car_params.resolve(root, "camera_01", "desktop")["wheel_start_mps"] == {"value": None, "evidence": "unknown"}
+    write_self_floor(root, "camera_01", 0.12, "desktop")
+    params = car_params.resolve(root, "camera_01", "desktop")
+    assert params["wheel_start_mps"] == {"value": 0.12, "evidence": "self_measured"}
+    assert g2_accepted(car_params.guard_params(params)).wheel_start_mps == 0.12
+    # the laptop: the emulated floor (0.15) as before, until a laptop self overlay beats it
+    assert car_params.resolve(root, "camera_01", "laptop")["wheel_start_mps"] == COMMISSIONED_FLOOR
+    write_self_floor(root, "camera_01", 0.12, "laptop")
+    assert car_params.resolve(root, "camera_01", "laptop")["wheel_start_mps"] == {"value": 0.12,
+                                                                                  "evidence": "self_measured"}
+
+
 def test_floor_from_the_body_fact_is_carried_and_switchable(tmp_path, monkeypatch):
     patch_facts(monkeypatch, floor_fact(0.12))
     params = car_params.resolve(copy_root(tmp_path), "lidar_01", "laptop")
-    assert params["wheel_start_mps"] == {"value": 0.12, "evidence": "measured"}
+    assert params["wheel_start_mps"] == {"value": 0.12, "evidence": "self_measured"}
     assert car_params.guard_params(params)["wheel_start_mps"] == 0.12
     assert car_params.guard_params(params, no_floor=True)["wheel_start_mps"] is None
     assert g2_accepted(car_params.guard_params(params)).wheel_start_mps == 0.12
@@ -463,9 +508,7 @@ def test_fleet_camera_topic_wins_over_the_body(tmp_path):
 
 def test_desktop_profile_never_reads_the_emulated_overlay(tmp_path):
     root = copy_root(tmp_path)
-    filled = [{"id": rid, "ip": f"192.168.50.{11 + n}", "domain_id": 91 + n, "rosbridge_port": 9091 + n,
-               "emulated": False, "placeholder": False} for n, rid in enumerate(ROBOT_IDS)]
-    edit_yaml(root / "fleet.desktop.yaml", lambda d: {**d, "robots": filled})
+    fill_desktop_fleet(root)
     (root / "robots" / "camera_01.emulated.yaml").write_text("facts: [not, a, valid, overlay\n", encoding="utf-8")
     params = car_params.resolve(root, "camera_01", "desktop")
     assert params["emulated"] is False and params["profile"] == "desktop"

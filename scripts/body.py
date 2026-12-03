@@ -10,6 +10,9 @@ strict pydantic schema hive.body.v1, and the loader the agent uses:
     <id>.measured.yaml    hive.body-measured.v1   flat fact keys, classes measured / observed; win over the body
     <id>.emulated.yaml    hive.body-emulated.v1   flat fact keys, class emulated (ASSUMED); fill only unknown facts,
                                                   and only on the laptop profile or for the emulator
+    <id>.self.yaml        hive.body-self.v1       B0: flat fact keys, class self_measured, written only by
+                                                  calibration code for one profile (gitignored); physical response
+                                                  values only; win over every other file on that profile
 
 A fact is {value, evidence: {class, source?, contains?, note?}}. This module keeps the flat view the scripts use:
 resolve() gives fact key -> {value, evidence (the class), source, note}. Fact keys and their types are COMMON
@@ -44,9 +47,10 @@ if _AGENT_PACKAGE not in sys.path:  # the agent package is used from the checkou
 from hive_agent import body as agent_body  # noqa: E402
 from hive_agent.body import schema  # noqa: E402
 
-KINDS = ("body", "measured", "emulated")
-SCHEMAS = {"body": schema.SCHEMA, "measured": schema.MEASURED_SCHEMA, "emulated": schema.EMULATED_SCHEMA}
-SUFFIXES = {"body": ".yaml", "measured": ".measured.yaml", "emulated": ".emulated.yaml"}
+KINDS = ("body", "measured", "emulated", "self")
+SCHEMAS = {"body": schema.SCHEMA, "measured": schema.MEASURED_SCHEMA, "emulated": schema.EMULATED_SCHEMA,
+           "self": schema.SELF_SCHEMA}
+SUFFIXES = {"body": ".yaml", "measured": ".measured.yaml", "emulated": ".emulated.yaml", "self": ".self.yaml"}
 LABELS = dict(schema.FILE_LABELS)
 
 # COMMON contract 2, in the order of the body schema's models (= the order of the body files and of the emulator
@@ -154,6 +158,11 @@ def load_emulated(robots_dir, robot_id):
     return _load(robots_dir, robot_id, "emulated")
 
 
+def load_self(robots_dir, robot_id):
+    """B0: the parsed <robot_id>.self.yaml, None when the file does not exist. Raises BodyError."""
+    return _load(robots_dir, robot_id, "self")
+
+
 def _evidence(fact):
     evidence = fact.get("evidence") if isinstance(fact, dict) else None
     return evidence if isinstance(evidence, dict) else {}
@@ -208,7 +217,13 @@ def validate_emulated(data, robot_id):
     return _validate(data, robot_id, "emulated")
 
 
-VALIDATORS = {"body": validate_body, "measured": validate_measured, "emulated": validate_emulated}
+def validate_self(data, robot_id):
+    """B0: problems with one <robot_id>.self.yaml overlay; empty when valid."""
+    return _validate(data, robot_id, "self")
+
+
+VALIDATORS = {"body": validate_body, "measured": validate_measured, "emulated": validate_emulated,
+              "self": validate_self}
 
 
 def validate_shadowing(body, measured, emulated):
@@ -298,7 +313,7 @@ def resolve(robots_dir, robot_id, profile, for_emulator=False):
 
     Loaded through hive_agent.body: the measured overlay wins over the body file; on the laptop the emulated
     overlay fills unknown facts; on the desktop it is never applied (opened only to refuse a body that would need
-    an emulated value). for_emulator gives the facts the emulator is built from: loaded as on the laptop on any
+    an emulated value). B0: the self-measured overlay of the active profile wins over all of them. for_emulator gives the facts the emulator is built from: loaded as on the laptop on any
     profile, without the deadband, frames and places groups (EMULATOR_EXCLUDED_GROUPS).
     """
     return resolved_facts(load(robots_dir, robot_id, profile, for_emulator=for_emulator), for_emulator=for_emulator)
@@ -421,7 +436,7 @@ def verify_citations(body, source_roots):
 
 def _classify(name):
     """(robot_id, kind) of a robots/ file name, None when it is not a body or overlay file name."""
-    for kind in ("measured", "emulated", "body"):
+    for kind in ("measured", "emulated", "self", "body"):
         if name.endswith(SUFFIXES[kind]):
             stem = name[: -len(SUFFIXES[kind])]
             return (stem, kind) if _ROBOT_ID_RE.fullmatch(stem) else None
@@ -488,8 +503,9 @@ def lint(root, source_roots):
     for path in sorted(robots_dir.glob("*.yaml")):
         classified = _classify(path.name)
         if classified is None:
-            problems.append((f"robots/{path.name}", "file name must be <robot_id>.yaml, <robot_id>.measured.yaml or "
-                             f"<robot_id>.emulated.yaml with robot_id matching ^{fleet.ROBOT_ID_PATTERN}$"))
+            problems.append((f"robots/{path.name}", "file name must be <robot_id>.yaml, <robot_id>.measured.yaml, "
+                             "<robot_id>.emulated.yaml or <robot_id>.self.yaml with robot_id matching "
+                             f"^{fleet.ROBOT_ID_PATTERN}$"))
         else:
             robot_id, kind = classified
             found = {**found, robot_id: found.get(robot_id, ()) + (kind,)}

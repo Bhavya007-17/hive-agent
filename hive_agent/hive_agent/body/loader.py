@@ -3,17 +3,25 @@
     from hive_agent.body import load_body, BodyLoadError
     lb = load_body(robots_dir, robot_id, "laptop" | "desktop")       # raises BodyLoadError
 
-robots/ holds up to three files per robot (schema.py has the format):
+robots/ holds up to four files per robot (schema.py has the format):
 
-    <id>.yaml             hive.body.v1            classes declared / inferred / unknown
+    <id>.yaml             hive.body.v1            classes declared / inferred / unknown / policy (B0)
     <id>.measured.yaml    hive.body-measured.v1   classes measured / observed: win over the body file
     <id>.emulated.yaml    hive.body-emulated.v1   class emulated: fills only facts still unknown
+    <id>.self.yaml        hive.body-self.v1       B0, class self_measured, written only by calibration code on one
+                                                  profile's machine (gitignored, like its raw data under runs/calib/):
+                                                  physical response values only; wins over every other file
 
 laptop  = body + measured (overrides) + emulated (fills only unknown facts; an emulated value for a fact that is
-          known in the body or the measured overlay is refused).
-desktop = body + measured. The emulated overlay is never applied; it is opened only to judge, and only when a
-          required fact (a skill's requires, a listed primitive's binding) is unknown: when the emulated overlay has
-          a value for it, the body is refused, because on the desktop it would need an emulated value.
+          known in the body or the measured overlay is refused) + self (profile laptop; overrides).
+desktop = body + measured + self (profile desktop; overrides). The emulated overlay is never applied; it is opened
+          only to judge, and only when a required fact (a skill's requires, a listed primitive's binding) is unknown:
+          when the emulated overlay has a value for it, the body is refused, because on the desktop it would need an
+          emulated value.
+A self overlay of the other profile is validated and then left out (a laptop's self-measurement read emulated
+sensors). The loader checks a self_measured fact's fields, not that its raw data still exists (scripts/body_lint.py
+does). A policy fact of the body file must name a key of arena/policy.yaml (hive_agent.policy) holding the same
+value; the policy file is read from the robots dir's parent only when the body has a policy fact.
 The overlaid body must then pass the sanity checks of its values, and every listed primitive needs its binding
 (schema.PRIMITIVE_BINDINGS) on it. The digest is the sha256 of normalized_yaml, the overlaid model dumped as YAML
 with sorted keys: the same files give the same digest, any changed value a different one.
@@ -26,11 +34,13 @@ from typing import Mapping
 
 import yaml
 
+from .. import policy as policy_file
 from . import schema
 from .strict_yaml import StrictYamlError, load_yaml_strict
 
-PROFILES = ("laptop", "desktop")
-SUFFIXES = MappingProxyType({"body": ".yaml", "measured": ".measured.yaml", "emulated": ".emulated.yaml"})
+PROFILES = schema.SELF_PROFILES
+SUFFIXES = MappingProxyType({"body": ".yaml", "measured": ".measured.yaml", "emulated": ".emulated.yaml",
+                             "self": ".self.yaml"})
 
 
 class BodyLoadError(Exception):
@@ -122,16 +132,39 @@ def _desktop_problems(robots_dir, robot_id, merged):
     if not needed:
         return []
     by = "; ".join(f"{key} by {', '.join(required[key])}" for key in needed)
-    files = f"{file_name(robot_id, 'body')} and {file_name(robot_id, 'measured')}"
+    files = (f"{file_name(robot_id, 'body')}, {file_name(robot_id, 'measured')} and "
+             f"{file_name(robot_id, 'self')}")
     return [(f"{robot_id} (desktop)",
              f"the desktop never takes an emulated value, and this body would need an emulated value: "
-             f"{', '.join(needed)} (required: {by}; unknown in {files}); measure it into "
-             f"{file_name(robot_id, 'measured')} or drop what requires it")]
+             f"{', '.join(needed)} (required: {by}; unknown in {files}); let the robot measure it (calibration "
+             f"writes {file_name(robot_id, 'self')}) or drop what requires it")]
 
 
 def _resolved_problems(merged):
     values = {key: fact.value for key, fact in schema.flatten(merged).items()}
     return schema.sanity_problems(values) + schema.binding_problems(merged)
+
+
+def _policy_problems(robots_dir, robot_id, base):
+    """B0: each policy fact of the body file names a key of arena/policy.yaml that holds the same value. The policy
+    file is read only when there is such a fact."""
+    facts = {key: fact for key, fact in schema.flatten(base).items() if fact.evidence_class == "policy"}
+    if not facts:
+        return []
+    label, path = file_name(robot_id, "body"), policy_file.policy_path(Path(robots_dir).parent)
+    try:
+        policy = policy_file.load_policy(path)
+    except policy_file.PolicyError as exc:
+        return [(label, f"policy facts ({', '.join(facts)}) need arena/policy.yaml: {exc}")]
+    problems = []
+    for key, fact in facts.items():
+        name = fact.evidence.key
+        if name not in policy:
+            problems.append((label, f"fact {key!r}: policy key {name!r} is not in arena/policy.yaml"))
+        elif fact.value != policy.value(name):
+            problems.append((label, f"fact {key!r}: value {fact.value!r} but arena/policy.yaml {name} is "
+                                    f"{policy.value(name)!r}"))
+    return problems
 
 
 def load_body(robots_dir, robot_id, profile):
@@ -140,7 +173,7 @@ def load_body(robots_dir, robot_id, profile):
         raise BodyLoadError(f"profile must be one of laptop, desktop, got {profile!r}")
     if not (isinstance(robot_id, str) and schema._ROBOT_ID_RE.fullmatch(robot_id)):
         raise BodyLoadError(f"robot id must match ^{schema.ROBOT_ID_PATTERN}$, got {robot_id!r}")
-    kinds = ("body", "measured", "emulated") if profile == "laptop" else ("body", "measured")
+    kinds = ("body", "measured", "emulated", "self") if profile == "laptop" else ("body", "measured", "self")
     models, problems = {}, []
     for kind in kinds:
         try:
@@ -150,8 +183,11 @@ def load_body(robots_dir, robot_id, profile):
         problems += found
     if problems:
         _refuse(robot_id, problems)
+    if models["self"] is not None and models["self"].profile != profile:
+        models["self"] = None  # measured on the other profile's machine: never applied here
     overlays = {kind: schema.overlay_facts(models[kind]) for kind in kinds[1:] if models[kind] is not None}
-    problems = _feature_problems(robot_id, models["body"], overlays)
+    problems = _feature_problems(robot_id, models["body"], overlays) + _policy_problems(robots_dir, robot_id,
+                                                                                         models["body"])
     if problems:
         _refuse(robot_id, problems)
     merged, found = apply_facts(models["body"], overlays.get("measured", {}))
@@ -161,7 +197,10 @@ def load_body(robots_dir, robot_id, profile):
         if not problems:
             merged, found = apply_facts(merged, overlays.get("emulated", {}))
             problems = [(f"{robot_id} (resolved)", p) for p in found]
-    elif not problems:
+    if not problems:
+        merged, found = apply_facts(merged, overlays.get("self", {}))  # B0: self_measured wins over every file
+        problems = [(f"{robot_id} (resolved)", p) for p in found]
+    if not problems and profile == "desktop":
         problems = _desktop_problems(robots_dir, robot_id, merged)
     problems = problems or [(f"{robot_id} (resolved)", p) for p in _resolved_problems(merged)]
     if problems:

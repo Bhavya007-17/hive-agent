@@ -677,6 +677,40 @@ def test_measured_value_the_overlay_does_not_hold_is_a_problem(tree):
     assert body_lint.evidence_problems(tree.root, ROVER, "laptop", facts) == []
 
 
+CALIB = {"method": "test sweep", "data": "runs/calib/floor/run.jsonl", "date": "2026-12-03T12:00:00Z", "by": ROVER}
+
+
+def test_b0_self_measured_value_needs_its_overlay_and_its_raw_data(tree):
+    facts = {"deadband.wheel_start_mps": loaded_fact(schema.FloatFact, 0.12, "self_measured", **CALIB)}
+    problems = body_lint.evidence_problems(tree.root, ROVER, "laptop", facts)
+    assert len(problems) == 2, problems
+    assert any(f"robots/{ROVER}.self.yaml does not hold it" in p for p in problems)
+    assert any("raw data runs/calib/floor/run.jsonl does not exist" in p for p in problems)
+    write_yaml(tree.robots / f"{ROVER}.self.yaml", {
+        "schema": "hive.body-self.v1", "robot_id": ROVER, "profile": "laptop",
+        "facts": {"deadband.wheel_start_mps": {"value": 0.12, "evidence": {"class": "self_measured", **CALIB}}}})
+    problems = body_lint.evidence_problems(tree.root, ROVER, "laptop", facts)
+    assert len(problems) == 1 and "does not exist" in problems[0]
+    (tree.root / "runs" / "calib" / "floor").mkdir(parents=True)
+    (tree.root / "runs" / "calib" / "floor" / "run.jsonl").write_text("{}\n", encoding="utf-8")
+    assert body_lint.evidence_problems(tree.root, ROVER, "laptop", facts) == []
+
+
+def test_b0_policy_value_needs_its_key_in_the_policy_file(tree):
+    key = "speed_caps.wheeled_ground.v_max_mps"
+    facts = {"drive.top_speed_mps": loaded_fact(schema.FloatFact, 0.3, "policy", key=key)}
+    problems = body_lint.evidence_problems(tree.root, ROVER, "laptop", facts)
+    assert len(problems) == 1 and "arena/policy.yaml" in problems[0], problems
+    (tree.root / "arena").mkdir(exist_ok=True)
+    write_yaml(tree.root / "arena" / "policy.yaml", {"schema": "hive.policy.v1", "policy": {
+        "speed_caps": {"wheeled_ground": {"v_max_mps": {"value": 0.25, "why": "test"}}}}})
+    problems = body_lint.evidence_problems(tree.root, ROVER, "laptop", facts)
+    assert len(problems) == 1 and f"arena/policy.yaml {key} is 0.25" in problems[0], problems
+    write_yaml(tree.root / "arena" / "policy.yaml", {"schema": "hive.policy.v1", "policy": {
+        "speed_caps": {"wheeled_ground": {"v_max_mps": {"value": 0.3, "why": "test"}}}}})
+    assert body_lint.evidence_problems(tree.root, ROVER, "laptop", facts) == []
+
+
 def test_body_that_does_not_load_fails(tree, capsys):
     tree.edit_body(ROVER, lambda d: {**d, "morphology": "submarine"})
     code, out = run(tree, "laptop", ROVER, capsys=capsys)
