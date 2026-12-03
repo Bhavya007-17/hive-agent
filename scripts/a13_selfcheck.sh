@@ -71,6 +71,14 @@ expect_fail() {  # name, command...: the bad case must be refused
   if "$@"; then say "BAD CASE NOT REFUSED: $name"; return 1; fi
   say "bad case refused as it must be: $name"; return 0
 }
+expect_refused() {  # name, pattern, command...: the bad case must be refused, and for the reason the pattern names
+  local name="$1" pattern="$2" text; shift 2
+  echo "\$ $* (bad case)"
+  if text="$("$@" 2>&1)"; then echo "$text"; say "BAD CASE NOT REFUSED: $name"; return 1; fi
+  echo "$text"
+  grep -qE "$pattern" <<<"$text" || { say "BAD CASE REFUSED FOR ANOTHER REASON (no /$pattern/): $name"; return 1; }
+  say "bad case refused as it must be, for its reason (/$pattern/): $name"; return 0
+}
 cleanup() {
   bash "$HERE/fleet_down.sh" >/dev/null 2>&1
   git diff --quiet -- "$ARENA" || { git checkout -- "$ARENA" && say "restored $ARENA (the teach of this run)"; }
@@ -99,6 +107,10 @@ echo "\$ python scripts/hive_pin_check.py"
 # shellcheck source=scripts/ros_local_env.sh
 source "$HERE/ros_local_env.sh"
 set +u; source "$HOME/hive_ws/install/setup.bash"; set -u
+# teach and camera-home read the camera through the car's AgenticROS server (node)
+command -v node >/dev/null 2>&1 || { [ -s "$HOME/.nvm/nvm.sh" ] && { set +u; source "$HOME/.nvm/nvm.sh" >/dev/null; set -u; }; }
+command -v node >/dev/null 2>&1 || { say "node is not on PATH (nvm)"; echo "A13 SELF-CHECK: FAIL"; exit 1; }
+say "node $(node --version)"
 mutate() {  # in, out, python statement on `doc`: a deliberately bad copy of an evidence file
   "$PY" - "$1" "$2" "$3" <<'EOF'
 import json, sys
@@ -258,7 +270,7 @@ emu remove-block "$OID"
 emu place-block "$(block_json "$OID" "$LABEL" red "${STOP_XY[@]}")"
 emu place-block "$(block_json red_block_2 "$LABEL" red "${SECOND_XY[@]}")"
 geo
-expect_fail "teach approach with two blobs in view" teach approach "$CAMERA" --standoff-m "$STANDOFF" \
+expect_refused "teach approach with two blobs in view" "2 blobs in the frame" teach approach "$CAMERA" --standoff-m "$STANDOFF" \
   || abort "teach approach took a frame with two blobs"
 emu remove-block red_block_2
 teach approach "$CAMERA" --standoff-m "$STANDOFF" || abort "teach approach"
