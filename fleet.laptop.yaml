@@ -21,7 +21,7 @@ emulator_control_domain_id: 99
 robots:
   - id: camera_01
     ip: 127.0.0.1
-    domain_id: 91
+    domain_id: 42         # the real camera car's domain (fleet.desktop.yaml): both files agree (A0)
     rosbridge_port: 9091
     emulated: true
     # The camera stream the emulator publishes: the Hive preset (hive src/fleet/presets.jsx:28 at the pinned

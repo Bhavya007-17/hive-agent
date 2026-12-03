@@ -24,7 +24,7 @@ DOWN = SCRIPTS / "car_bridges_down.sh"
 JAZZY = Path("/opt/ros/jazzy/setup.bash")
 ROS_SITE = "/opt/ros/jazzy/lib/python3.12/site-packages"
 CAR_RMW = "rmw_cyclonedds_cpp"
-CARS = [("camera_01", 91, 9091, "192.168.50.11"), ("lidar_01", 92, 9092, "192.168.50.12"),
+CARS = [("camera_01", 42, 9091, "192.168.50.11"), ("lidar_01", 92, 9092, "192.168.50.12"),
         ("gripper_01", 93, 9093, "192.168.50.13")]
 PORTS = [port for _, _, port, _ in CARS]
 # What a caller's shell may carry in: the bridge's environment must not keep any of it.
@@ -79,17 +79,17 @@ ports_free = pytest.mark.skipif(any(listening(port) for port in PORTS),
 
 
 def fleet_root(tmp_path, filled=True, car_rmw=CAR_RMW):
-    """A fleet root (HIVE_FLEET_ROOT) from the repo's own fleet files: the desktop's car_rmw and cars filled as asked."""
+    """A fleet root (HIVE_FLEET_ROOT) from the repo's own fleet files: the desktop's car_rmw and cars filled as asked
+    (filled=False makes every car a placeholder, whatever the real desktop file has filled in)."""
     root = tmp_path / "root"
     root.mkdir()
     (root / "fleet.laptop.yaml").write_text((REPO / "fleet.laptop.yaml").read_text())
     doc = yaml.safe_load((REPO / "fleet.desktop.yaml").read_text())
     doc["car_rmw"] = car_rmw
-    if filled:
-        for robot in doc["robots"]:
-            for rid, _, _, ip in CARS:
-                if robot["id"] == rid:
-                    robot.update(ip=ip, placeholder=False)
+    for robot in doc["robots"]:
+        for rid, _, _, ip in CARS:
+            if robot["id"] == rid:
+                robot.update(ip=ip if filled else None, placeholder=not filled)
     (root / "fleet.desktop.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
     return root
 

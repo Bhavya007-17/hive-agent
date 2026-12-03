@@ -19,7 +19,7 @@ import emulator_config
 
 REPO = Path(__file__).resolve().parents[2]
 CONFIG_PY = REPO / "scripts" / "emulator_config.py"
-CARS = [("camera_01", 91, 9091), ("lidar_01", 92, 9092), ("gripper_01", 93, 9093)]
+CARS = [("camera_01", 42, 9091), ("lidar_01", 92, 9092), ("gripper_01", 93, 9093)]  # the real fleet.laptop.yaml
 
 
 def copy_root(tmp_path):

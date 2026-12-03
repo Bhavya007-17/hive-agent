@@ -388,7 +388,9 @@ def test_the_body_schema_allows_exactly_the_allowlist():
 
 
 def test_write_refuses_desktop_placeholders_and_check_skips_them(tmp_path, capsys):
-    root = copy_root(tmp_path)
+    root = copy_root(tmp_path)  # every robot a placeholder, whatever the real desktop file has filled in
+    edit_yaml(root / "fleet.desktop.yaml", lambda d: {**d, "robots": [{**r, "ip": None, "placeholder": True}
+                                                                       for r in d["robots"]]})
     code, out, err = run_main(capsys, "--root", str(root), "--profile", "desktop")
     show(capsys, out + err)
     assert code == 1 and err.count("is a placeholder") == 4 and not config_dir(root, "desktop").exists()

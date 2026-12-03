@@ -26,11 +26,11 @@ emulator_control_domain_id: 99
 car_rmw: null             # PLACEHOLDER: the real cars' RMW, measured in Phase D0
 robots:
   - id: camera_01
-    ip: null              # PLACEHOLDER: the real car's IP
-    domain_id: 91         # PLACEHOLDER: must equal the real car's ROS_DOMAIN_ID; change fleet.laptop.yaml to match
+    ip: 192.168.0.142     # declared by the operator (CAM session): the camera car on the lab router
+    domain_id: 42         # declared by the operator: the car's ROS_DOMAIN_ID since S4; fleet.laptop.yaml matches
     rosbridge_port: 9091
     emulated: false
-    placeholder: true     # set false only when ip and domain_id are the real car's values
+    placeholder: false
     repos: []
   - id: lidar_01
     ip: null              # PLACEHOLDER: the real car's IP

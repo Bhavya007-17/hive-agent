@@ -22,8 +22,13 @@ FLEET_ENV_SH = REPO / "scripts" / "fleet_env.sh"
 REAL_LAPTOP = REPO / "fleet.laptop.yaml"
 REAL_DESKTOP = REPO / "fleet.desktop.yaml"
 
-# (id, domain_id, rosbridge_port) of the three robots, in file order.
+# (id, domain_id, rosbridge_port) of the three robots, in file order, for the in-memory fleets below.
 CARS = [("camera_01", 91, 9091), ("lidar_01", 92, 9092), ("gripper_01", 93, 9093)]
+# The same for the repo's real fleet files: camera_01 is the real camera car's domain since the CAM session.
+REAL_CARS = [("camera_01", 42, 9091), ("lidar_01", 92, 9092), ("gripper_01", 93, 9093)]
+# The robot of the real fleet.desktop.yaml that is filled in (CAM session), and one that is still a placeholder.
+REAL_DESKTOP_FILLED = {"camera_01": "192.168.0.142"}
+REAL_DESKTOP_PLACEHOLDER = "lidar_01"
 
 
 # ---------------------------------------------------------------- in-memory fleet builders
@@ -326,7 +331,7 @@ def test_robot_env_refuses_fleet_that_does_not_validate():
 
 def test_load_fleet_rejects_duplicate_yaml_key(tmp_path):
     path = tmp_path / "fleet.laptop.yaml"
-    text = REAL_LAPTOP.read_text().replace("    domain_id: 91\n", "    domain_id: 91\n    domain_id: 94\n")
+    text = REAL_LAPTOP.read_text().replace("    domain_id: 92\n", "    domain_id: 92\n    domain_id: 94\n")
     assert text.count("\n    domain_id: ") == 5  # the duplicate key really is in the text (four robots + 1)
     path.write_text(text)
     with pytest.raises(fleet.FleetError, match="duplicate key"):
@@ -407,7 +412,7 @@ def test_cli_env_rejects_unknown_robot():
 
 
 def test_cli_env_refuses_real_desktop_placeholder_and_prints_nothing():
-    result = run_cli("env", "camera_01", env=base_env(HIVE_FLEET="desktop"))
+    result = run_cli("env", REAL_DESKTOP_PLACEHOLDER, env=base_env(HIVE_FLEET="desktop"))
     assert result.returncode == 1
     assert result.stdout == ""
     assert "placeholder" in result.stderr
@@ -478,13 +483,16 @@ def test_real_files_validate_and_pass_pair_check():
 @pytest.mark.parametrize("path", [REAL_LAPTOP, REAL_DESKTOP], ids=["laptop", "desktop"])
 def test_real_files_list_exactly_the_three_cars_and_the_sim_robot(path):
     data = fleet.load_fleet(path)
-    assert [(r["id"], r["domain_id"], r["rosbridge_port"]) for r in data["robots"]] == CARS + [("sim_amr_01", 50, 9094)]
+    assert [(r["id"], r["domain_id"], r["rosbridge_port"]) for r in data["robots"]] == (
+        REAL_CARS + [("sim_amr_01", 50, 9094)])
 
 
-def test_real_desktop_robots_are_all_placeholders_for_now():
-    # Update this test when a real car is filled into fleet.desktop.yaml.
+def test_real_desktop_robots_filled_or_placeholders():
+    # Update this test when another real car is filled into fleet.desktop.yaml.
     desktop = fleet.load_fleet(REAL_DESKTOP)
-    assert all(r["placeholder"] is True and r["ip"] is None for r in desktop["robots"])
+    filled = {r["id"]: r["ip"] for r in desktop["robots"] if r["placeholder"] is False}
+    assert filled == REAL_DESKTOP_FILLED
+    assert all(r["placeholder"] is True and r["ip"] is None for r in desktop["robots"] if r["id"] not in filled)
 
 
 def test_robot_env_laptop():
@@ -519,17 +527,18 @@ def test_resolve_env_var_wins_over_env_file(tmp_path):
     assert fleet.resolve_profile({"HIVE_FLEET": "laptop"}, env_file) == "laptop"
 
 
-def test_cli_lint_real_files_ok_with_four_placeholder_notes():
+def test_cli_lint_real_files_ok_with_a_note_per_placeholder():
     result = run_cli("lint", env=base_env())
     assert result.returncode == 0, result.stdout + result.stderr
     lines = result.stdout.splitlines()
     assert lines[-1] == "FLEET LINT: OK"
     notes = [line for line in lines if line.startswith("note") and "placeholder" in line]
-    assert len(notes) == 4
+    assert len(notes) == 4 - len(REAL_DESKTOP_FILLED)
     assert all("fleet.desktop.yaml" in note for note in notes)
+    assert not any(robot_id in note for note in notes for robot_id in REAL_DESKTOP_FILLED)
 
 
-@pytest.mark.parametrize("robot_id, domain_id, port", CARS)
+@pytest.mark.parametrize("robot_id, domain_id, port", REAL_CARS)
 def test_cli_env_laptop_real_files(robot_id, domain_id, port):
     result = run_cli("env", robot_id, env=base_env(HIVE_FLEET="laptop"))
     assert result.returncode == 0, result.stderr
@@ -588,12 +597,21 @@ def test_main_in_process_lint_refuses_broken_then_accepts_real(tmp_path, capsys)
 
 
 def test_main_in_process_env_refuses_placeholder_then_prints_laptop(capsys):
-    assert fleet.main(["--root", str(REPO), "env", "camera_01"], environ={"HIVE_FLEET": "desktop"}) == 1
+    assert fleet.main(["--root", str(REPO), "env", REAL_DESKTOP_PLACEHOLDER], environ={"HIVE_FLEET": "desktop"}) == 1
     refused = capsys.readouterr()
     assert refused.out == ""
     assert "placeholder" in refused.err
     assert fleet.main(["--root", str(REPO), "env", "camera_01"], environ={"HIVE_FLEET": "laptop"}) == 0
-    assert capsys.readouterr().out.startswith("export ROS_DOMAIN_ID=91\n")
+    assert capsys.readouterr().out.startswith("export ROS_DOMAIN_ID=42\n")
+
+
+def test_main_in_process_env_real_desktop_filled_camera_names_its_static_peer(capsys):
+    assert fleet.main(["--root", str(REPO), "env", "camera_01"], environ={"HIVE_FLEET": "desktop"}) == 0
+    assert capsys.readouterr().out == (
+        "export ROS_DOMAIN_ID=42\n"
+        "export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST\n"
+        "export ROS_STATIC_PEERS=192.168.0.142\n"
+    )
 
 
 def test_main_in_process_profile_refuses_unset_then_accepts(tmp_path, capsys):
@@ -660,7 +678,7 @@ def test_wrapper_sourced_unknown_robot_changes_nothing():
 
 
 def test_wrapper_sourced_real_desktop_placeholder_refused_exports_nothing():
-    script = PRE + 'source "$1" camera_01; rc=$?\n' + REPORT
+    script = PRE + f'source "$1" {REAL_DESKTOP_PLACEHOLDER}; rc=$?\n' + REPORT
     result = run_bash(script, base_env(HIVE_FLEET="desktop"))
     lines = result.stdout.splitlines()
     assert "rc=1" in lines
@@ -711,7 +729,8 @@ def test_wrapper_sourced_failure_keeps_caller_set_eu_and_shell_alive():
 
 def test_wrapper_executed_real_desktop_placeholder_prints_nothing():
     result = subprocess.run(
-        [str(FLEET_ENV_SH), "camera_01"], env=base_env(HIVE_FLEET="desktop"), capture_output=True, text=True, timeout=60
+        [str(FLEET_ENV_SH), REAL_DESKTOP_PLACEHOLDER], env=base_env(HIVE_FLEET="desktop"), capture_output=True,
+        text=True, timeout=60
     )
     assert result.returncode == 1
     assert result.stdout == ""
@@ -722,13 +741,13 @@ def test_wrapper_sourced_laptop_camera_clears_stale_static_peers():
     result = run_bash(script, base_env(HIVE_FLEET="laptop"))
     lines = result.stdout.splitlines()
     assert "rc=0" in lines, result.stderr
-    assert "env ROS_DOMAIN_ID=91" in lines
+    assert "env ROS_DOMAIN_ID=42" in lines
     assert "env ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST" in lines
     assert "var ROS_STATIC_PEERS unset" in lines
     assert "env ROS_STATIC_PEERS unset" in lines
     assert "no function leaked" in lines
     assert (
-        "fleet_env: HIVE_FLEET=laptop robot=camera_01 ROS_DOMAIN_ID=91 "
+        "fleet_env: HIVE_FLEET=laptop robot=camera_01 ROS_DOMAIN_ID=42 "
         "ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_STATIC_PEERS=unset"
     ) in result.stderr
 
@@ -765,7 +784,7 @@ def test_wrapper_sourced_profile_from_env_file(tmp_path):
     assert "fleet_env: HIVE_FLEET=laptop robot=gripper_01" in result.stderr
 
 
-@pytest.mark.parametrize("robot_id, domain_id, port", CARS)
+@pytest.mark.parametrize("robot_id, domain_id, port", REAL_CARS)
 def test_wrapper_executed_prints_export_lines(robot_id, domain_id, port):
     result = subprocess.run(
         [str(FLEET_ENV_SH), robot_id], env=base_env(HIVE_FLEET="laptop"), capture_output=True, text=True, timeout=60

@@ -274,7 +274,9 @@ def test_cli_passes_when_every_robot_delivers(tmp_path, capsys):
 
 
 def test_cli_refuses_a_placeholder_robot_of_the_desktop_fleet(tmp_path, capsys):
-    status = rp.main(["--frame-dir", str(tmp_path)], environ={"HIVE_FLEET": "desktop"}, connect=None)
+    # lidar_01 is still a placeholder in the real fleet.desktop.yaml (camera_01 is filled since the CAM session)
+    status = rp.main(["--robot", "lidar_01", "--frame-dir", str(tmp_path)], environ={"HIVE_FLEET": "desktop"},
+                     connect=None)
     out = capsys.readouterr().out
     print(out)
     assert status == 1 and "is a placeholder" in out and "(observed)" in out and "(emulated)" not in out

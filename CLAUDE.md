@@ -170,7 +170,7 @@ replace), `executive.py`, `bridge/server.mjs`, `docs/delivery-b-agenticros.md`,
 |---|---|---|---|---|
 | 5173 | Vite: the Hive UI (`npm run hive` from `$HIVE`, inside Linux) | | 77 | Hive (LOCALHOST discovery) |
 | 8787 | car (manual) backend | | 99 | emulator control: test scripts only |
-| 8788 | Executive | | 91 | camera_01 (provisional) |
+| 8788 | Executive | | 42 | camera_01 (the real camera car's domain, CAM session) |
 | 8790 | AgenticROS bridge | | 92 | lidar_01 (provisional) |
 | 9090 | rosbridge, Hive domain | | 93 | gripper_01 (provisional) |
 | 9091-9093 | rosbridge per car on 127.0.0.1, same on both machines (laptop: emulators_up.sh, desktop: car_bridges_up.sh) | | 50 | sim_amr_01 (sim, laptop) |

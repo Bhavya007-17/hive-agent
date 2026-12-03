@@ -228,8 +228,16 @@ def test_fleet_camera_for_a_car_without_camera_facts_refused(tmp_path):
 
 @pytest.mark.parametrize("robot_id", ROBOT_IDS)
 def test_desktop_placeholder_refused(tmp_path, robot_id):
+    root = copy_root(tmp_path)  # the robot a placeholder, whatever the real desktop file has filled in
+    edit_yaml(root / "fleet.desktop.yaml", set_fleet_robot(robot_id, ip=None, placeholder=True))
     with pytest.raises(car_params.CarParamsError, match=f"refused: {robot_id} is a placeholder"):
-        car_params.resolve(copy_root(tmp_path), robot_id, "desktop")
+        car_params.resolve(root, robot_id, "desktop")
+
+
+def test_real_desktop_camera_01_is_filled_and_resolves():
+    params = car_params.resolve(REPO, "camera_01", "desktop")
+    assert params["profile"] == "desktop" and params["emulated"] is False
+    assert params["domain_id"] == 42 and params["rosbridge_url"] == "ws://127.0.0.1:9091"
 
 
 def test_missing_fleet_file_refused(tmp_path):
@@ -334,7 +342,7 @@ def test_cli_usage_error_exits_2(argv):
 EXPECTED = {
     "camera_01": {
         "schema": "hive.car-params.v1", "robot_id": "camera_01", "profile": "laptop", "emulated": True,
-        "kind": "rover", "domain_id": 91, "rosbridge_url": "ws://127.0.0.1:9091", "features": ["base", "camera"],
+        "kind": "rover", "domain_id": 42, "rosbridge_url": "ws://127.0.0.1:9091", "features": ["base", "camera"],
         "topics": {"cmd_vel": "/cmd_vel", "lidar": None, "camera": "/camera/camera/color/image_raw", "gripper": None},
         "types": {"cmd_vel": "geometry_msgs/msg/Twist", "lidar": None, "camera": "sensor_msgs/msg/Image",
                   "gripper": None},

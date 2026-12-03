@@ -105,7 +105,7 @@ Not emulated: the launch file also starts `rviz2` and `teleop_twist_keyboard` in
 publisher on the car itself. The emulator shows a second publisher only through the
 `manual_publisher` fault.
 
-## camera_01 (domain 91, rosbridge 9091)
+## camera_01 (domain 42, rosbridge 9091)
 
 | Direction | Topic | Type | Source |
 |---|---|---|---|
