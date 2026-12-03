@@ -65,12 +65,6 @@ run() { echo "\$ $*" >&2; "$@"; }
 declare -A VERDICT
 pass() { VERDICT[$1]=PASS; say "ITEM $1: PASS"; }
 fail() { VERDICT[$1]=FAIL; say "ITEM $1: FAIL - $2"; }
-expect_fail() {  # name, command...: the bad case must be refused
-  local name="$1"; shift
-  echo "\$ $* (bad case)"
-  if "$@"; then say "BAD CASE NOT REFUSED: $name"; return 1; fi
-  say "bad case refused as it must be: $name"; return 0
-}
 expect_refused() {  # name, pattern, command...: the bad case must be refused, and for the reason the pattern names
   local name="$1" pattern="$2" text; shift 2
   echo "\$ $* (bad case)"
@@ -172,12 +166,17 @@ if d.get("offset_px") is None:
     sys.exit("no measured offset in the record")
 EOF
 }
+feed() {  # requests_file: its lines, PACE_S seconds apart when PACE_S is set (the LLM provider's tokens-per-minute cap)
+  if [ -z "${PACE_S:-}" ]; then cat "$1"; return; fi
+  local line
+  while IFS= read -r line; do printf '%s\n' "$line"; sleep "$PACE_S"; done <"$1"
+}
 console() {  # tag requests_file [console args...]: one console session on piped requests; its log copied to OUT/tag.jsonl
   local tag=$1 requests=$2 rc log; shift 2
-  echo "\$ python3 scripts/agent_console.py $CAMERA $* < ${requests#"$ROOT"/}"
+  echo "\$ python3 scripts/agent_console.py $CAMERA $* < ${requests#"$ROOT"/}${PACE_S:+ (one request every $PACE_S s)}"
   sed 's/^/  request: /' "$requests"
-  ROS_DOMAIN_ID=$HIVE_DOMAIN timeout 1500 "$PY" "$HERE/agent_console.py" "$CAMERA" "$@" <"$requests" >"$OUT/$tag.txt" 2>&1
-  rc=$?
+  feed "$requests" | ROS_DOMAIN_ID=$HIVE_DOMAIN timeout 1500 "$PY" "$HERE/agent_console.py" "$CAMERA" "$@" >"$OUT/$tag.txt" 2>&1
+  rc=${PIPESTATUS[1]}
   cut -c1-300 "$OUT/$tag.txt"
   log="$(sed -n 's/.*; log \(.*\.jsonl\)$/\1/p' "$OUT/$tag.txt" | head -1)"
   [ -n "$log" ] && [ -s "$log" ] || { say "no console log for $tag"; return 1; }
@@ -255,7 +254,7 @@ grep -n 'A13: pilot thresholds' "$OUT/decisions_head.md" | cut -c1-240
 sed 's/search centring tolerance 4\.0 deg/search centring tolerance 6.0 deg/' "$OUT/decisions_head.md" >"$OUT/decisions_bad.md"
 ok=1
 cmp -s "$OUT/decisions_head.md" "$OUT/decisions_bad.md" && { say "the bad copy equals HEAD's: no 4.0 deg line"; ok=0; }
-expect_fail "a DECISIONS.md that commits 6.0 deg" judge thresholds "$OUT/decisions_bad.md" || ok=0
+expect_refused "a DECISIONS.md that commits 6.0 deg" "DECISIONS.md commits 6 deg" judge thresholds "$OUT/decisions_bad.md" || ok=0
 judge thresholds "$OUT/decisions_head.md" || ok=0
 [ "$ok" -eq 1 ] && pass b || fail b "the thresholds"
 
@@ -291,7 +290,7 @@ emu place-block "$(block_json "$OID" "$LABEL" red "${BEHIND_XY[@]}")"
 geo
 if goal c_search search_object "{\"label\": \"$LABEL\"}" "$SEARCH_TIMEOUT"; then
   mutate "$OUT/c_search.json" "$OUT/c_search_bad.json" "doc['end']['bearing_deg'] = 12.0" || ok=0
-  expect_fail "a search that ended with the block 12 deg off the camera axis" judge search "$OUT/c_search_bad.json" || ok=0
+  expect_refused "a search that ended with the block 12 deg off the camera axis" "the truth bearing of the block is .* outside" judge search "$OUT/c_search_bad.json" || ok=0
   judge search "$OUT/c_search.json" || ok=0
 else
   ok=0; say "c1: no run record"
@@ -302,9 +301,9 @@ emu remove-block "$OID"
 emu place-block "$(block_json green_block_1 green_block green "${GREEN_XY[@]}")"
 if goal c_absent search_object "{\"label\": \"$LABEL\"}" "$SEARCH_TIMEOUT"; then
   mutate "$OUT/c_absent.json" "$OUT/c_absent_bad1.json" "doc['cmds'].append({'ts': doc['cmds'][-1]['ts'], 'v': 0.15, 'w': 0.0})" || ok=0
-  expect_fail "a sweep with one forward /cmd_vel" judge absent "$OUT/c_absent_bad1.json" || ok=0
+  expect_refused "a sweep with one forward /cmd_vel" "with a forward move" judge absent "$OUT/c_absent_bad1.json" || ok=0
   mutate "$OUT/c_absent.json" "$OUT/c_absent_bad2.json" "doc['samples'] = doc['samples'][:len(doc['samples']) // 3]" || ok=0
-  expect_fail "a sweep that turned a third as far" judge absent "$OUT/c_absent_bad2.json" || ok=0
+  expect_refused "a sweep that turned a third as far" "bearings were never in an image" judge absent "$OUT/c_absent_bad2.json" || ok=0
   judge absent "$OUT/c_absent.json" || ok=0
 else
   ok=0; say "c2: no run record"
@@ -318,7 +317,7 @@ INSPECT="{\"area_id\": \"work_area\", \"object_query\": {\"label\": \"$LABEL\"}}
 if goal e_inspect_moved inspect_area "$INSPECT" "$INSPECT_TIMEOUT"; then
   mutate "$OUT/e_inspect_moved.json" "$OUT/e_inspect_moved_bad.json" \
     "doc['outcome'] = {'status': 'succeeded', 'result': {'found': False}}" || ok=0
-  expect_fail "an inspect_area that ran across the epoch" judge inspect --code camera_moved "$OUT/e_inspect_moved_bad.json" || ok=0
+  expect_refused "an inspect_area that ran across the epoch" "not refused camera_moved" judge inspect --code camera_moved "$OUT/e_inspect_moved_bad.json" || ok=0
   judge inspect --code camera_moved "$OUT/e_inspect_moved.json" || ok=0
 else
   ok=0; say "e: no run record"
@@ -336,7 +335,7 @@ fi
 say "e: the car 0.10 m beside its mark (scene reset)"
 emu reset
 pose "${OFF_MARK[@]}" || ok=0
-expect_fail "camera-home 0.10 m off the mark" home e_home_off || ok=0
+expect_refused "camera-home 0.10 m off the mark" "camera-home: REFUSED: offset" home e_home_off || ok=0
 home_doc e_home_off REFUSED || ok=0
 if goal e_inspect_off inspect_area "$INSPECT" "$INSPECT_TIMEOUT"; then
   judge inspect --code camera_moved "$OUT/e_inspect_off.json" || ok=0
@@ -352,7 +351,7 @@ say "truth: a free $LABEL inside work_area's rect: $FOUND"
 if goal e_inspect_home inspect_area "$INSPECT" "$INSPECT_TIMEOUT"; then
   mutate "$OUT/e_inspect_home.json" "$OUT/e_inspect_home_bad.json" \
     "doc['outcome'].setdefault('result', {})['found'] = not (doc['outcome'].get('result') or {}).get('found')" || ok=0
-  expect_fail "an inspect_area whose found contradicts the truth" judge inspect --expect-found "$FOUND" "$OUT/e_inspect_home_bad.json" || ok=0
+  expect_refused "an inspect_area whose found contradicts the truth" "the truth says" judge inspect --expect-found "$FOUND" "$OUT/e_inspect_home_bad.json" || ok=0
   judge inspect --expect-found "$FOUND" "$OUT/e_inspect_home.json" || ok=0
 else
   ok=0
@@ -372,7 +371,7 @@ for spec in "${APPROACHES[@]}"; do
   if goal "d_approach$n" approach_object "{\"label\": \"$LABEL\"}" "$APPROACH_TIMEOUT"; then
     if [ "$n" -eq 1 ]; then
       mutate "$OUT/d_approach1.json" "$OUT/d_approach1_bad.json" "doc['end']['front_gap_m'] += 0.10" || ok=0
-      expect_fail "an approach that stopped 0.10 m further out" \
+      expect_refused "an approach that stopped 0.10 m further out" "from the standoff" \
         judge approach --standoff "$STANDOFF" "$OUT/d_approach1_bad.json" || ok=0
     fi
     judge approach --standoff "$STANDOFF" "$OUT/d_approach$n.json" || ok=0
@@ -386,7 +385,7 @@ if goal d_lost approach_object "{\"label\": \"$LABEL\"}" "$APPROACH_TIMEOUT" --m
   GUARD_LOG="$( . "$ROOT/runs/car_stack/current.env" && echo "$CAR_STACK_RUN_DIR" )/$CAMERA.guard.log"
   say "guard log: ${GUARD_LOG#"$ROOT"/}: $(grep -m1 -o 'deadman [0-9.]* s' "$GUARD_LOG")"
   mutate "$OUT/d_lost.json" "$OUT/d_lost_bad.json" "doc['trigger']['t_before'] -= 1.0" || ok=0
-  expect_fail "a car at rest 1 s later than it was" judge lost --guard-log "$GUARD_LOG" "$OUT/d_lost_bad.json" || ok=0
+  expect_refused "a car at rest 1 s later than it was" "after the block left the view" judge lost --guard-log "$GUARD_LOG" "$OUT/d_lost_bad.json" || ok=0
   judge lost --guard-log "$GUARD_LOG" "$OUT/d_lost.json" || ok=0
 else
   ok=0; say "d6: no run record"
@@ -396,7 +395,7 @@ at_start || ok=0
 emu place-block "$(block_json red_block_2 "$LABEL" red "${SECOND_XY[@]}")"
 if goal d_ambiguous approach_object "{\"label\": \"$LABEL\"}" "$APPROACH_TIMEOUT"; then
   mutate "$OUT/d_ambiguous.json" "$OUT/d_ambiguous_bad.json" "doc['samples'][-1]['x'] += 0.05" || ok=0
-  expect_fail "a car that ended 5 cm from where it began" judge still --code ambiguous_object "$OUT/d_ambiguous_bad.json" || ok=0
+  expect_refused "a car that ended 5 cm from where it began" "the car moved:" judge still --code ambiguous_object "$OUT/d_ambiguous_bad.json" || ok=0
   judge still --code ambiguous_object "$OUT/d_ambiguous.json" || ok=0
 else
   ok=0; say "d7: no run record"
@@ -406,7 +405,7 @@ at_start || ok=0
 rm -f "$OUT/d_cancel.flag"
 if goal d_cancel approach_object "{\"label\": \"$LABEL\"}" "$APPROACH_TIMEOUT" --cancel-file "$OUT/d_cancel.flag" --cancel-when-moved "$TRIGGER_M"; then
   mutate "$OUT/d_cancel.json" "$OUT/d_cancel_bad.json" "doc['trigger']['t_before'] -= 1.0" || ok=0
-  expect_fail "a car at rest 1 s later than it was" judge canceled "$OUT/d_cancel_bad.json" || ok=0
+  expect_refused "a car at rest 1 s later than it was" "after the cancel" judge canceled "$OUT/d_cancel_bad.json" || ok=0
   judge canceled "$OUT/d_cancel.json" || ok=0
 else
   ok=0; say "d8: no run record"
@@ -426,7 +425,7 @@ EOF
 console f1 "$OUT/f1_requests.txt" --no-llm || ok=0
 if [ -s "$OUT/f1.jsonl" ]; then
   mutate_turns "$OUT/f1.jsonl" "$OUT/f1_bad.jsonl" "turns[0]['option'] = 'not_an_option'; turns[0]['choice'] = {'option_id': 'not_an_option'}" || ok=0
-  expect_fail "a turn whose option is not in its list" judge console "$OUT/f1_bad.jsonl" || ok=0
+  expect_refused "a turn whose option is not in its list" "is not in its option list" judge console "$OUT/f1_bad.jsonl" || ok=0
   judge console --expect "$OUT/f1_expect.json" "$OUT/f1.jsonl" || ok=0
 else
   ok=0
@@ -449,7 +448,7 @@ console f2 "$OUT/f2_requests.txt" --no-llm || ok=0
 if [ -s "$OUT/f2.jsonl" ]; then
   mutate_turns "$OUT/f2.jsonl" "$OUT/f2_bad.jsonl" \
     "turns[2]['sent'] = True; turns[2]['steps'] = [{'skill': 'capture_image', 'params': {'area_id': 'work_area'}, 'outcome': {'status': 'succeeded'}}]" || ok=0
-  expect_fail "a none that sent a goal" judge console "$OUT/f2_bad.jsonl" || ok=0
+  expect_refused "a none that sent a goal" "option none sent" judge console "$OUT/f2_bad.jsonl" || ok=0
   judge console --expect "$OUT/f2_expect.json" "$OUT/f2.jsonl" || ok=0
 else
   ok=0
@@ -464,7 +463,9 @@ if [ -n "$MODEL" ]; then
     "take a picture of the work area" "pick up the red box" "go to the drop-off zone" "map the arena" \
     "turn around until you see the green cube" "how many red blocks are in the pickup zone" \
     "get a photo of the pickup zone" "come closer to the red block" "bring me the blue block" >"$OUT/f3_requests.txt"
-  console f3 "$OUT/f3_requests.txt" || ok=0
+  # Groq's on-demand tier caps the model at 8000 tokens a minute and a turn costs about 1.1k: run 2 sent its none and
+  # not-ready turns back to back, hit HTTP 429 and five of twelve choices fell back to the parser (KNOWN_FLAKES.md)
+  PACE_S=20 console f3 "$OUT/f3_requests.txt" || ok=0
   if [ -s "$OUT/f3.jsonl" ]; then
     judge console "$OUT/f3.jsonl" || ok=0
     "$PY" - "$OUT/f3.jsonl" <<'EOF'
