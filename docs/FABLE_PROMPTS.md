@@ -1,7 +1,7 @@
 # FABLE_PROMPTS — the phase plan
 
 This file holds the plan as it was pasted into the build sessions, verbatim. It is INCOMPLETE: only
-the preamble (v1 and v1.2) and the phases below (A0, A0E, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11, A13) have been pasted so far. Later phases are appended here,
+the preamble (v1, v1.2 and v2.0) and the phases below (A0, A0E, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11, A13, B0) have been pasted so far. Later phases are appended here,
 unchanged, when they are pasted. Nothing in this file is written from memory, and no phase is invented.
 
 Phase ids: the pasted phase texts carry no id. The first is filed as "A0" because the preamble and
@@ -1109,4 +1109,108 @@ k. The console with the operator's own prompts: the transcript; every motion beh
 NEVER: move the car without a fresh sighting of its target; let an option the list did not hold reach the instance;
 report found or reached from a command instead of a fresh image; clear camera_moved without the home check; send these
 skills through the Executive; edit Hive or hive-system.
+```
+
+## Preamble v2.0 (from B0 on)
+
+```text
+PREAMBLE v2.0 (replaces v1.2 from B0 on)
+
+You are building the HIVE instance agent: one agent core that embodies whatever robot it is given and works out a goal
+on its own. Three instances — camera_01, lidar_01, gripper_01 — each control one RC car through that car's AgenticROS
+server. HIVE_FLEET=laptop: emulated cars. HIVE_FLEET=desktop: the real cars on the lab router (ROS domains 42, 43, 44).
+Work ONLY on the phase I paste and file it in docs/FABLE_PROMPTS.md under its id.
+
+THE POINT: I put a robot down anywhere and give it a goal in words. It measures what it needs with its own sensors or a
+peer's, decides every next step itself, and proves the result from fresh sensor data. A person types the goal, says
+"go" once, and keeps a hand near the power switch. Nothing else. If you are about to ask me for a measurement, a
+position, a pose or a threshold, stop and find the sensor that can measure it.
+
+PATHS + SOURCES: as in CLAUDE.md (AGENT ~/hive_ws/src/agent, HIVE ~/hive_ws/src/hive read-only, SYNAPSE
+~/hive_ws/ext/synapse). Read the files a phase names before coding; never work from memory.
+
+RULES (they replace the v1.2 rules; where anything older conflicts, this list wins):
+1. Gates are runs. At GATE paste raw output; record date, commit and profile in docs/PROGRESS.md. Pure logic gets unit
+   tests, the emulator gets a smoke run where it can show the behaviour, and the real car is the real gate.
+2. A safety check or validator is shown refusing one bad case before it approves a real one.
+3. Frozen: ExecuteSkill.action, FleetControl.srv, hive.task-envelope.v1 and the existing result/observation keys of
+   fake_world.py. New skills add keys; existing keys never change.
+4. Nothing is installed on, flashed to or edited on the cars. Allowed: reading anything they publish, and setting a
+   running driver's ROS parameter at runtime (non-persistent; the exact command goes in DECISIONS).
+5. One writer of ours per car /cmd_vel: the cmd guard. Behaviours stream to a guard input; its caps and deadman apply.
+6. The model decides. Each step it calls one typed tool generated from the robot's capabilities. Code validates the
+   call (schema, caps, safety envelope) before it runs and returns what the sensors measured. The model never publishes
+   a command, never invents a topic, limit, object or coordinate, and never declares success: success = a verifier
+   passed on fresh sensor data. With no model (no endpoint, or two invalid replies) a deterministic policy runs the
+   same tools, labelled fallback.
+7. No car ids in the core: `git grep -nE "camera_01|lidar_01|gripper_01" -- hive_agent/hive_agent` stays empty.
+   Behaviour follows capabilities (camera, depth, lidar, drive, gripper), never robot ids.
+8. NEVER ASK A PERSON FOR A NUMBER. Every value is one of: declared (car code or CAD, file:line), observed (live
+   graph), self_measured (measured by the robot's own or a peer's sensor: method, raw data under runs/calib/, date,
+   and which robot measured it), or policy (a margin or budget in arena/policy.yaml, labelled policy wherever it is
+   used). Unknown triggers a measurement, never a question and never a silent default. Taught areas, routes, places,
+   floor marks, stop rows and camera-home are test fixtures; no mission reads them.
+9. A real-car mission starts with one line
+   `MISSION REQUEST: <robots> <goal> v<=<v_max> w<=<w_max> <time budget> r<=<radius> — hand near the power switch
+   (the cars have no cmd_vel timeout)` and waits for my "go". Inside the mission, motion needs no further approval.
+   Self-calibration is a mission. Emulated robots need no request.
+10. Never run hive_fake_robots while agents run.
+11. One DECISIONS.md line per non-obvious choice; flaky results go in KNOWN_FLAKES.md; fix commits stay apart from
+    chore commits; never label emulated, fallback or Baseline output as hardware or as a model. Emulator truth is for
+    test judges only.
+12. A fix found at the real car may be made on the desktop, committed with a test and pushed before the session ends.
+    No machine is left with uncommitted changes.
+13. Secrets only in .env; never print keys.
+14. Hive changes only in a Hive phase (B7), on its own branch; from this repo Hive is read-only.
+15. No simulator inputs through /hive/fleet_control.
+16. The Executive and its UI run inside Linux.
+```
+
+## Phase B0 — Rules v2: the robot measures, the model decides (id pasted)
+
+```text
+PHASE B0 — Rules v2: the robot measures, the model decides
+
+TASK: Replace the v1.2 rules everywhere Claude Code reads them, before any new code. Add the evidence classes the new
+work needs, and one policy file that holds every mission number.
+
+LOAD FIRST: CLAUDE.md ("Rules for every phase", "Scripts"), docs/FABLE_PROMPTS.md (Preamble v1.2),
+hive_agent/hive_agent/body/{schema.py,loader.py}, scripts/{body.py,body_lint.py}, arena/arena.laptop.yaml (perception),
+hive_car_stack/hive_car_stack/guard_core.py (GuardParams, wheel_start_mps), DECISIONS.md (the A13 lines).
+
+DO:
+1. CLAUDE.md: replace "Rules for every phase" with Preamble v2.0's rules, word for word. Move the A13 console, the
+   camera pose epoch, camera-home and every `hive-agent teach` command under a new heading "Test fixtures (no mission
+   reads them)". File Preamble v2.0 in docs/FABLE_PROMPTS.md as "Preamble v2.0 (from B0 on)".
+2. Evidence classes in body/schema.py and loader.py:
+   - `self_measured` requires method, data (a path under runs/calib/), date, and by (the robot whose sensor measured
+     it);
+   - `policy` requires key (it must exist in arena/policy.yaml).
+   Add the overlay robots/<id>.self.yaml, written only by calibration code. self_measured beats declared for physical
+   response values (deadband, gains, signs, coast, footprint, mounts). Topics and types stay declared/observed only.
+   The desktop still refuses emulated.
+3. arena/policy.yaml, read on both profiles, one line of "why" per key:
+   - speed caps per morphology (today's 0.30 m/s and 2.0 rad/s);
+   - depth bumper margin;
+   - default stop distance to a found object (0.35 m);
+   - mission time budget (300 s), radius from start (4 m), path budget (20 m);
+   - scan step (45 deg), map_area radius (3 m);
+   - calibration max age (12 h);
+   - vantage band (0.8-1.2 m), pre-grasp distance (0.35 m);
+   - grab retries (2);
+   - colour-name share (0.5).
+4. The guard's deadband floor reads wheel_start_mps from the self_measured overlay when it exists, else it runs with no
+   floor, as today.
+5. DECISIONS: one line "B0: rules v2.0 — the robot measures, the model decides, one MISSION REQUEST per mission",
+   plus one line per non-obvious choice.
+
+GATE (laptop, paste):
+- body tests refuse: a value with no class; self_measured with no data path; policy naming a missing key; emulated on
+  desktop;
+- a self.yaml overlay changes body_digest;
+- the full suite still green;
+- the rule-7 grep is empty;
+- `git diff --stat` of CLAUDE.md.
+
+NEVER: delete A-phase code or tests; let a mission path read taught data.
 ```
