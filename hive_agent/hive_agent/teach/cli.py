@@ -33,6 +33,19 @@
         With --clicked the pixels are read off the grid and paired in the order given. The fit's RMS reprojection
         error above perception.floor.max_reprojection_px (a mistyped coordinate) is refused; else it writes
         teach.floors.<robot_id> (the marks, H and the RMS). Remove the marks before any trial.
+    hive-agent teach [--root DIR] approach <robot_id> --standoff-m D
+        The camera's approach stop (A13, approach_object): with one object of a profiled colour
+        (perception.inspect_area.labels) set with its near edge D m ahead of the car's front, centred, it takes a
+        snapshot and finds the blobs of every profiled label over the whole frame (each at least
+        perception.approach_object.min_blob_px pixels). Exactly one blob, off centre by at most center_tol_px, is
+        taught: teach.approaches.<robot_id> = its bottom row (stop_row), its label, D and the image. The contact row
+        does not depend on the colour, so one stop serves every label. It depends only on how the camera is mounted,
+        so it carries no camera pose epoch. Remove the object after it.
+
+An area and a floor hold only where the camera stood (A13): each records the camera pose epoch its snapshot was taken
+in (runs/camera_pose/<profile>/<robot>.json; a first camera teach starts one). A new snapshot is refused when the
+epoch changed while it was taken; a saved one (--snapshot) carries the epoch next to it (<stem>.camera_epoch.json) and
+is refused once the camera moved since, or without that record.
 
 Without --bearing / --polygon / --marks the values are asked on a terminal. Everything goes to runs/teach/<profile>/<robot>/
 and to arena/arena.<profile>.yaml of the active profile only (HIVE_FLEET): laptop teach data is `emulated`,
@@ -56,7 +69,7 @@ import numpy as np
 from hive_agent.body import BodyLoadError, load_body
 from hive_agent.body.strict_yaml import StrictYamlError, load_yaml_strict
 from hive_agent.core.health import localization_of, track_state_of
-from hive_agent.skills import floor, reading, scan_classify as sc
+from hive_agent.skills import camera_pose, floor, reading, scan_classify as sc
 from hive_agent.skills.mapping import grid as gd
 from hive_agent.skills.vision import find_blobs, polygon_area_px
 
@@ -105,6 +118,10 @@ def _parser():
     flr.add_argument("--snapshot", help="the saved snapshot PNG the marks were numbered on")
     flr.add_argument("--clicked", help='mark pixels "u,v u,v ..." read off the grid, in the order of --marks')
     flr.add_argument("--marks", help='arena coordinates "x,y x,y ..." (metres), left to right (or --clicked order)')
+    appr = sub.add_parser("approach", help="the camera's approach stop: one profiled object D m ahead, centred")
+    appr.add_argument("robot_id")
+    appr.add_argument("--standoff-m", type=float, required=True,
+                      help="metres from the car's front to the object's near edge")
     return parser
 
 
@@ -324,18 +341,47 @@ def _parse_polygon(text):
     return pts
 
 
+def _epoch_record(snap_path):
+    return snap_path.with_name(snap_path.stem + ".camera_epoch.json")
+
+
+def _saved_epoch(ctx, snap_path):
+    """The camera pose epoch a saved snapshot was taken in, refused unless the camera is still in it (A13)."""
+    record = _epoch_record(snap_path)
+    try:
+        taken = json.loads(record.read_text(encoding="utf-8")).get("camera_epoch")
+    except (OSError, ValueError, AttributeError):
+        taken = None
+    if not camera_pose.is_token(taken):
+        raise TeachError(f"{ctx.rel(snap_path)} has no camera pose epoch record ({ctx.rel(record)}): take a new "
+                         f"snapshot with --snapshot-only")
+    current = camera_pose.read(ctx.root / "runs", ctx.profile, ctx.args.robot_id)
+    if current != taken:
+        raise TeachError(f"{ctx.rel(snap_path)} was taken in camera pose epoch {taken}, {ctx.args.robot_id}'s camera "
+                         f"is now in {current or 'an unknown epoch'}: it moved since; take a new snapshot")
+    return taken
+
+
 async def _snapshot(ctx, name):
-    """(path, BGR image) of --snapshot, else of a new snapshot saved as <name>_<stamp>.png with its pixel grid."""
+    """(path, BGR image, camera pose epoch) of --snapshot, else of a new snapshot saved as <name>_<stamp>.png with
+    its pixel grid and its epoch record."""
     a = ctx.args
     if a.snapshot:
         snap_path = Path(a.snapshot)
         if not snap_path.is_file():
             raise TeachError(f"--snapshot {snap_path} is not a file")
+        epoch = _saved_epoch(ctx, snap_path)
     else:
+        runs = ctx.root / "runs"
+        epoch = camera_pose.current_or_new(runs, ctx.profile, a.robot_id)
         async with ctx.car() as client:
             snap = await client.snapshot()
+        if camera_pose.read(runs, ctx.profile, a.robot_id) != epoch:
+            raise TeachError(f"{a.robot_id}'s camera moved during the snapshot (its camera pose epoch changed): take "
+                             f"it again with the car standing still")
         snap_path = ctx.dir / f"{name}_{ctx.stamp}.png"
         snap_path.write_bytes(snap.data)
+        _epoch_record(snap_path).write_text(json.dumps({"camera_epoch": epoch}) + "\n", encoding="utf-8")
     bgr = cv2.imdecode(np.frombuffer(snap_path.read_bytes(), dtype=np.uint8), cv2.IMREAD_COLOR)
     if bgr is None:
         raise TeachError(f"{snap_path} is not an image")
@@ -344,7 +390,7 @@ async def _snapshot(ctx, name):
         grid = ctx.dir / f"{name}_{ctx.stamp}.grid.png"
         plot.grid_png(bgr, grid)
         ctx.say(f"snapshot: {ctx.rel(snap_path)} ({width}x{height}); with a pixel grid: {ctx.rel(grid)}")
-    return snap_path, bgr
+    return snap_path, bgr, epoch
 
 
 async def _area(ctx):
@@ -358,7 +404,7 @@ async def _area(ctx):
         view = store.load_view(ctx.root, ctx.profile)
     except model.ArenaDataError as exc:
         raise TeachError(str(exc)) from None
-    snap_path, bgr = await _snapshot(ctx, a.area_id)
+    snap_path, bgr, epoch = await _snapshot(ctx, a.area_id)
     height, width = bgr.shape[:2]
     if a.snapshot_only:
         ctx.say(f'next: hive-agent teach area {a.robot_id} {a.area_id} --snapshot {ctx.rel(snap_path)} '
@@ -370,7 +416,7 @@ async def _area(ctx):
     entry = {"profile": ctx.profile, "evidence": model.TEACH_EVIDENCE[ctx.profile], "taught_at": _now(),
              "sensor": sid, "topic": topic,
              "image": {"width": width, "height": height, "path": ctx.rel(snap_path), "sha256": _sha256(snap_path)},
-             "polygon_px": [list(p) for p in polygon]}
+             "polygon_px": [list(p) for p in polygon], "camera_epoch": epoch}
     try:
         path = store.write_entry(ctx.root, ctx.profile, "areas", a.area_id, a.robot_id, entry)
     except model.ArenaDataError as exc:
@@ -383,6 +429,63 @@ async def _area(ctx):
             f"(min_blob_fraction {view.perception.inspect_area.min_blob_fraction:g})")
     ctx.say(f"polygon plot: {ctx.rel(shown)}")
     ctx.say(f"wrote teach.areas.{a.area_id}.{a.robot_id} to {ctx.rel(path)}")
+
+
+# ------------------------------------------------------------------ approach (A13)
+
+
+async def _approach(ctx):
+    a = ctx.args
+    sid, topic, _ = _sensor(ctx.body, "camera")
+    if "snapshot" not in ctx.body.primitives:
+        raise TeachError(f"{a.robot_id}'s body has no snapshot primitive")
+    if not (math.isfinite(a.standoff_m) and a.standoff_m > 0):
+        raise TeachError(f"--standoff-m must be a positive number of metres, got {a.standoff_m:g}")
+    try:
+        view = store.load_view(ctx.root, ctx.profile)
+    except model.ArenaDataError as exc:
+        raise TeachError(str(exc)) from None
+    policy, section = view.perception.approach_object, view.perception.inspect_area
+    if policy is None or section is None:
+        raise TeachError(f"arena.{ctx.profile}.yaml has no perception.approach_object or perception.inspect_area: an "
+                         f"approach teach needs the approach thresholds and the colour profiles first")
+    async with ctx.car() as client:
+        snap = await client.snapshot()
+    snap_path = ctx.dir / f"approach_{ctx.stamp}.png"
+    snap_path.write_bytes(snap.data)
+    bgr = cv2.imdecode(np.frombuffer(snap.data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise TeachError(f"{ctx.rel(snap_path)} is not an image")
+    height, width = bgr.shape[:2]
+    frame = [(0, 0), (width - 1, 0), (width - 1, height - 1), (0, height - 1)]
+    found = [(label, blob) for label in section.labels
+             for blob in find_blobs(bgr, frame, section.profile_for(label), kernel_px=section.morph_kernel_px,
+                                    min_blob_px=policy.min_blob_px)]
+    ctx.say(f"snapshot: {ctx.rel(snap_path)} ({width}x{height}); blobs: "
+            + (", ".join(f"{label} at x {b.centroid_px[0]:.0f}, bottom row {b.contact_px[1]:.0f}" for label, b in found)
+               or "none"))
+    if not found:
+        raise TeachError(f"no blob of a profiled label ({', '.join(section.labels)}) of at least min_blob_px "
+                         f"{policy.min_blob_px} px in the frame: set one object {a.standoff_m:g} m ahead of the car's "
+                         f"front, centred")
+    if len(found) > 1:
+        raise TeachError(f"{len(found)} blobs in the frame: leave exactly one object of a profiled colour in view")
+    label, blob = found[0]
+    err = float(blob.centroid_px[0]) - (width - 1) / 2
+    if abs(err) > policy.center_tol_px:
+        raise TeachError(f"the {label} blob is {err:+.0f} px off centre (perception.approach_object.center_tol_px "
+                         f"{policy.center_tol_px:g}): centre it ahead of the car")
+    stop_row = int(round(float(blob.contact_px[1])))
+    entry = {"profile": ctx.profile, "evidence": model.TEACH_EVIDENCE[ctx.profile], "taught_at": _now(),
+             "sensor": sid, "topic": topic,
+             "image": {"width": width, "height": height, "path": ctx.rel(snap_path), "sha256": _sha256(snap_path)},
+             "label": label, "standoff_m": float(a.standoff_m), "stop_row": stop_row, "center_err_px": round(err, 1)}
+    try:
+        path = store.write_approach(ctx.root, ctx.profile, a.robot_id, entry)
+    except model.ArenaDataError as exc:
+        raise TeachError(str(exc)) from None
+    ctx.say(f"stop row {stop_row} for {label} at {a.standoff_m:g} m (centre error {err:+.1f} px); remove the object")
+    ctx.say(f"wrote teach.approaches.{a.robot_id} to {ctx.rel(path)}")
 
 
 # ------------------------------------------------------------------ floor (A11)
@@ -430,7 +533,7 @@ async def _floor(ctx):
     if policy is None:
         raise TeachError(f"no perception.floor in arena.{ctx.profile}.yaml: add the floor acceptance thresholds "
                          f"before a floor teach")
-    snap_path, bgr = await _snapshot(ctx, "floor")
+    snap_path, bgr, epoch = await _snapshot(ctx, "floor")
     height, width = bgr.shape[:2]
     if a.clicked is not None:
         mode, pixels = "clicked", _parse_pairs(a.clicked, "--clicked", "image pixels")
@@ -470,7 +573,7 @@ async def _floor(ctx):
              "sensor": sid, "topic": topic,
              "image": {"width": width, "height": height, "path": ctx.rel(snap_path), "sha256": _sha256(snap_path)},
              "mode": mode, "marks": [{"px": list(p), "xy_m": list(q)} for p, q in zip(pixels, xy)],
-             "h_px_to_m": [list(row) for row in fitted.h], "rms_px": fitted.rms_px}
+             "h_px_to_m": [list(row) for row in fitted.h], "rms_px": fitted.rms_px, "camera_epoch": epoch}
     try:
         path = store.write_floor(ctx.root, ctx.profile, a.robot_id, entry)
     except model.ArenaDataError as exc:
@@ -793,7 +896,8 @@ def main(argv=None, environ=None, car_factory=None, out=None, err=None, interact
         profile = resolve_profile(environ, root)
         ctx = _Ctx(args, root, profile, environ, car_factory or _default_car_factory, out, err, interactive)
         ctx.say(f"teach {args.what} {args.robot_id}: profile {profile}, evidence {model.TEACH_EVIDENCE[profile]}")
-        asyncio.run({"route": _route, "area": _area, "place": _place, "floor": _floor}[args.what](ctx))
+        asyncio.run({"route": _route, "area": _area, "place": _place, "floor": _floor,
+                     "approach": _approach}[args.what](ctx))
     except TeachError as exc:
         print(f"teach: {exc}", file=err)
         return 1

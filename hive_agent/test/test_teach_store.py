@@ -6,7 +6,8 @@ import pytest
 import yaml
 
 from hive_agent.teach import model, store
-from teach_builders import CAMERA_ROBOT, FLOOR_XY, PERCEPTION, ROBOT, area_entry, floor_entry, floor_project, \
+from teach_builders import CAMERA_ROBOT, FLOOR_XY, PERCEPTION, ROBOT, approach_entry, area_entry, floor_entry, \
+    floor_project, \
     place_entry, route_entry
 
 WORLD = """# header comment kept
@@ -162,3 +163,36 @@ def test_a_floor_is_written_and_kept_by_later_writes(tmp_path):
     # a re-teach replaces the floor
     store.write_floor(tmp_path, "laptop", CAMERA_ROBOT, floor_entry(noise_px=0.0))
     assert store.load_view(tmp_path, "laptop").teach.floor(CAMERA_ROBOT).rms_px < 1e-6
+
+
+# ------------------------------------------------------------------ approaches (A13)
+
+
+def _without(section):
+    data = {k: v for k, v in PERCEPTION.items() if k != section}
+    return WORLD + yaml.safe_dump({"perception": data}, sort_keys=False, default_flow_style=None)
+
+
+@pytest.mark.parametrize("text, entry, expect", [
+    (_without("approach_object"), approach_entry(), "perception.approach_object"),
+    (None, approach_entry(label="green_block"), "label green_block has no colour profile"),
+    (None, approach_entry(stop_row=471), r"8 rows above the frame's last row, under .*stop_tol_past_px 8 \+ 1"),
+    (None, approach_entry(stop_row=480), "outside"),
+])
+def test_write_approach_refuses_and_leaves_the_file(tmp_path, text, entry, expect):
+    path = make(tmp_path, text or with_perception())
+    before = path.read_text(encoding="utf-8")
+    with pytest.raises(model.ArenaDataError, match=expect):
+        store.write_approach(tmp_path, "laptop", CAMERA_ROBOT, entry)
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_an_approach_is_written_and_kept_by_later_writes(tmp_path):
+    make(tmp_path, with_perception())
+    store.write_approach(tmp_path, "laptop", CAMERA_ROBOT, approach_entry(stop_row=470))   # 9 rows to the edge: ok
+    store.write_floor(tmp_path, "laptop", CAMERA_ROBOT, floor_entry())
+    store.write_entry(tmp_path, "laptop", "areas", "pickup_zone", CAMERA_ROBOT, area_entry())
+    view = store.load_view(tmp_path, "laptop")
+    assert view.teach.approach(CAMERA_ROBOT).stop_row == 470 and view.teach.floor(CAMERA_ROBOT) is not None
+    store.write_approach(tmp_path, "laptop", CAMERA_ROBOT, approach_entry())   # a re-teach replaces it
+    assert store.load_view(tmp_path, "laptop").teach.approach(CAMERA_ROBOT).stop_row == 305

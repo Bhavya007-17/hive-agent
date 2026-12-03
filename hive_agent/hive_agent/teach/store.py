@@ -2,7 +2,8 @@
 
 load_view returns only `perception` and `teach` (model.py); the rest of the file (on the laptop: the emulator's
 world) is parsed by the YAML loader and dropped, never handed to a skill. write_entry (and write_floor, which also
-gates a floor teach on perception.floor) adds or replaces one teach entry: it rewrites only the file's `teach:` block, which must be the last top-level section (it is appended when
+gates a floor teach on perception.floor, and write_approach, gated on perception.approach_object) adds or replaces
+one teach entry: it rewrites only the file's `teach:` block, which must be the last top-level section (it is appended when
 absent), so comments and every other line stay byte for byte. The new file is validated before it replaces the
 old one; a refused entry leaves the file as it was."""
 import hashlib
@@ -18,6 +19,7 @@ from hive_agent.body.strict_yaml import StrictYamlError, load_yaml_strict
 from . import model
 
 SECTION_KINDS = ("routes", "areas", "places")   # teach.<kind>.<section_id>.<robot_id>; floors are teach.floors.<robot_id>
+ROBOT_KINDS = ("floors", "approaches")   # teach.<kind>.<robot_id>
 _TOP_KEY = re.compile(r"^[^\s#][^:]*:")
 _HEADER = "# ---- teach: written by `hive-agent teach` (hive_agent/hive_agent/teach/cli.py); do not edit by hand.\n"
 
@@ -111,6 +113,31 @@ def write_floor(root, profile, robot_id, entry):
     return _write(root, profile, change, gate)
 
 
+def write_approach(root, profile, robot_id, entry):
+    """Add or replace teach.approaches.<robot_id> = entry (A13). Besides validating, it is refused (file untouched)
+    when the profile has no perception.approach_object, when the label has no colour profile here, or when the stop
+    row leaves fewer than stop_tol_past_px + 1 rows below it (a stop past it could not be seen to be past)."""
+
+    def change(teach):
+        teach["approaches"][robot_id] = entry
+
+    def gate(parsed, perception):
+        policy, taught = perception.approach_object, parsed.approach(robot_id)
+        if policy is None:
+            raise model.ArenaDataError(f"no perception.approach_object on the {profile} profile: an approach teach is "
+                                       f"not ready (add the approach thresholds first)")
+        if perception.inspect_area.profile_for(taught.label) is None:
+            raise model.ArenaDataError(f"label {taught.label} has no colour profile in perception.inspect_area")
+        room = taught.image.height - 1 - taught.stop_row
+        if room < policy.stop_tol_past_px + 1:
+            raise model.ArenaDataError(
+                f"the stop row {taught.stop_row} is {room} rows above the frame's last row, under "
+                f"perception.approach_object.stop_tol_past_px {policy.stop_tol_past_px:g} + 1: a stop past it could "
+                f"not be verified (teach a longer standoff)")
+
+    return _write(root, profile, change, gate)
+
+
 def _residual(taught, i):
     from hive_agent.skills import floor
     _, residuals = floor.reprojection(taught.h_px_to_m, [m.px for m in taught.marks], [m.xy_m for m in taught.marks])
@@ -122,7 +149,8 @@ def _write(root, profile, change, gate=None):
     data = _load(path)
     raw = data.get("teach") or {}
     teach = {k: {sid: dict(robots) for sid, robots in (raw.get(k) or {}).items()} for k in SECTION_KINDS}
-    teach["floors"] = dict(raw.get("floors") or {})
+    for kind in ROBOT_KINDS:
+        teach[kind] = dict(raw.get(kind) or {})
     change(teach)
     parsed = model.parse_teach(teach, profile)  # refuses a bad entry before anything is written
     if "perception" not in data:

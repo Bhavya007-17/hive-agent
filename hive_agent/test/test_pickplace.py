@@ -22,7 +22,8 @@ from hive_agent.core.health import GUARD_STATE_TOPIC, HealthView, LocalizationSt
 from hive_agent.core.skills import SkillContext
 from hive_agent.skills import base, navigate, pickplace as pp, registry
 from hive_agent.teach import model, store
-from teach_builders import area_entry, floor_entry, floor_project, place_entry
+from hive_agent.skills import camera_pose
+from teach_builders import area_entry, floor_entry, floor_project, place_entry, set_camera_epoch
 
 REPO = Path(__file__).resolve().parents[2]
 ROBOT, SOURCE = "gripper_01", "camera_01"
@@ -219,6 +220,7 @@ def make_root(tmp_path, drop=(), area=True, floor=True, places=("pickup_zone",))
         store.write_floor(r, "laptop", SOURCE, floor_entry(topic=CAMERA_TOPIC))
     for loc in places:
         store.write_entry(r, "laptop", "places", loc, ROBOT, place_entry(pose=PLACE_POSE, epoch=EPOCH))
+    set_camera_epoch(r, SOURCE)  # camera_01 stands where its area and floor were taught (A13)
     return r
 
 
@@ -339,6 +341,58 @@ def test_place_locations_lists_only_verifiable_places(root):
 def test_place_locations_need_the_floor_too(tmp_path):
     env = env_of(make_root(tmp_path, floor=False))
     assert registry.table(env)["place_object"][3](view())[1] == {"place_locations": []}
+
+
+# ------------------------------------------------------------------ A13: the source camera's pose epoch
+
+
+def move_source(root):
+    """camera_01 moved (a timed_move of its own): a new camera pose epoch; its area and floor no longer hold."""
+    return camera_pose.bump(root / "runs", "laptop", SOURCE, "test: the camera car moved")
+
+
+def test_a_pick_through_a_moved_camera_is_camera_moved(root):
+    move_source(root)
+    code, message = pick_check(root, view())
+    assert code == "camera_moved" and "camera-home camera_01" in message
+
+
+def test_a_place_through_a_moved_camera_is_unverifiable(root):
+    move_source(root)
+    code, message = place_check(root, view(carried=OID))
+    assert code == pp.PLACE_UNVERIFIABLE and "camera-home camera_01" in message
+
+
+def test_place_locations_drop_what_a_moved_camera_verifies(root):
+    move_source(root)
+    assert registry.table(env_of(root))["place_object"][3](view(carried=OID))[1] == {"place_locations": []}
+
+
+def test_an_unknown_source_epoch_is_camera_moved(root):
+    camera_pose.path_of(root / "runs", "laptop", SOURCE).unlink()
+    code, message = pick_check(root, view())
+    assert code == "camera_moved" and "unknown" in message
+
+
+@pytest.mark.parametrize("which", ["area", "floor"])
+def test_a_source_teach_from_before_epochs_is_camera_moved(tmp_path, which):
+    r = make_root(tmp_path, area=which != "area", floor=which != "floor")
+    if which == "area":
+        image = {"width": 640, "height": 480, "path": "runs/teach/laptop/camera_01/pickup_zone.png", "sha256": "e" * 64}
+        store.write_entry(r, "laptop", "areas", "pickup_zone", SOURCE,
+                          area_entry(polygon=PICKUP_PX, topic=CAMERA_TOPIC, image=image, camera_epoch=None))
+    else:
+        store.write_floor(r, "laptop", SOURCE, floor_entry(topic=CAMERA_TOPIC, camera_epoch=None))
+    code, message = pick_check(r, view())
+    assert code == "camera_moved" and "teach it again" in message
+
+
+def test_a_pick_whose_camera_moved_after_acceptance_fails_before_anything_moves(root, fast):
+    move_source(root)
+    world = World()
+    a = pick(root, world)
+    assert a.out.status == "failed" and error_code(a.out) == "camera_moved"
+    assert not world.publishes and not world.missions
 
 
 # ------------------------------------------------------------------ the fake world
@@ -800,6 +854,28 @@ def test_an_object_that_moved_before_the_final_approach_is_not_grasped(root, fas
 # ------------------------------------------------------------------ place_object
 
 
+class MovingPeer(Peer):
+    """camera_01 is moved (a new epoch) once the world's jaws moved: every frame after the effect is of a pose its
+    area and floor were not taught in."""
+
+    def __init__(self, world, root):
+        super().__init__(world)
+        self.root, self.moved = root, False
+
+    async def snapshot(self, *, timeout_ms=10000):
+        if (self.world.closed or self.world.opened) and not self.moved:
+            self.moved = bool(move_source(self.root))
+        return await super().snapshot(timeout_ms=timeout_ms)
+
+
+def test_a_camera_moved_after_the_close_leaves_the_grasp_uncertain(root, fast):
+    world = World()
+    a = pick(root, world, MovingPeer(world, root))
+    assert a.out.status == "uncertain" and error_code(a.out) == pp.GRASP_UNCONFIRMED, a.out
+    assert "camera_moved" in a.out.error["message"]
+    assert a.carried == [] and world.holding is not None  # truth: held; never claimed through a moved camera
+
+
 def holding_world(**kw):
     """The car facing north at the release pose with the block between its jaws."""
     car = (BLOCK[0], BLOCK[1] - JAW_C, math.pi / 2)
@@ -842,6 +918,15 @@ def test_a_camera_that_cannot_witness_the_release_is_uncertain(tmp_path, fast, a
     world = holding_world()
     a = place(place_root(tmp_path), world, Peer(world, after=after))
     assert a.out.status == "uncertain" and error_code(a.out) == pp.RELEASE_UNCONFIRMED, a.out
+    assert a.carried == []
+
+
+def test_a_camera_moved_after_the_open_leaves_the_release_uncertain(tmp_path, fast):
+    r = place_root(tmp_path)
+    world = holding_world()
+    a = place(r, world, MovingPeer(world, r))
+    assert a.out.status == "uncertain" and error_code(a.out) == pp.RELEASE_UNCONFIRMED, a.out
+    assert pp.PLACE_UNVERIFIABLE in a.out.error["message"]
     assert a.carried == []
 
 

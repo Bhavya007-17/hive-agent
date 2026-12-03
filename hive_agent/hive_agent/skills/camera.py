@@ -13,7 +13,12 @@ inspect_area   check_fresh -> snapshot -> store_image -> detect -> report
                xy_sigma_m (H's local metres per pixel x sqrt(rms^2 + 1 px^2)); none for a point at or above the
                horizon. Without one they are left out, never guessed.
 Both refuse a frame without contrast (IMAGE_UNUSABLE, e.g. a blackout): an unusable frame is never reported as an
-image, nor as "nothing there". Keys as hive fake_world.py execute."""
+image, nor as "nothing there". Keys as hive fake_world.py execute.
+
+A13: an area holds only in the camera pose epoch it was taught in (skills/camera_pose.py). From another epoch, or
+when the epoch is unknown, both refuse camera_moved at precheck, at plan time and on the stored frame; the fleet
+report shows them camera_moved while no taught area of the robot holds (the areas list still lists what is
+taught). A floor teach of another epoch gives no xy_m."""
 import hashlib
 import re
 
@@ -22,8 +27,9 @@ import numpy as np
 
 from hive_agent.core.outcome import Outcome
 
-from . import vision
+from . import camera_pose, vision
 from .base import AREA_NOT_TAUGHT, IMAGE_UNUSABLE, SENSOR_STALE, Skill, StepFailure, Verdict
+from .camera_pose import CAMERA_MOVED
 from .floor import sigma_m, to_floor
 
 _ID = re.compile(r"[a-z][a-z0-9_]*")
@@ -44,7 +50,42 @@ class _CameraSkill(Skill):
         return self._taught_ids(env, view.teach.areas, lambda area_id: self._area_problem(env, view, area_id))
 
     def taught_problem(self, env, view, params):
-        return self._area_problem(env, view, params["area_id"])
+        area_id = params["area_id"]
+        return self._area_problem(env, view, area_id) or self._epoch_problem(env, view, area_id)
+
+    def ready_problem(self, env, view, error, health):
+        problem = self._sensor_setup_problem(env)
+        if problem is not None:
+            return problem
+        if error is not None:
+            return "not_ready", f"arena: {error}"
+        return self._moved_problem(env, view) or self._stale_problem(env, health)
+
+    def _moved_problem(self, env, view):
+        """camera_moved when this robot has taught areas on its camera and none of them holds in the current camera
+        pose epoch (a goal could name none of them); None when one holds or none is taught (nothing to refuse)."""
+        listed = sorted(self.listed(env, view, None))
+        problems = [self._epoch_problem(env, view, area_id) for area_id in listed]
+        if not problems or any(problem is None for problem in problems):
+            return None
+        return CAMERA_MOVED, f"none of {len(listed)} taught area(s) holds: {problems[0][1]}"
+
+    @staticmethod
+    def _epoch_problem(env, view, area_id):
+        """(camera_moved, why) when the taught area does not hold in the robot's current camera pose epoch."""
+        taught = view.teach.area(area_id, env.robot_id).camera_epoch
+        current = camera_pose.read(env.runs_dir, env.profile, env.robot_id)
+        if camera_pose.holds(taught, current):
+            return None
+        return CAMERA_MOVED, camera_pose.moved_message(f"area {area_id}", taught, current, env.robot_id)
+
+    def _area_holds(self, run, step_id):
+        """The area of the goal is still taught on the body's camera and holds in the current epoch, else
+        StepFailure (the car moved since acceptance: never a frame read through a polygon of another pose)."""
+        area_id = run.params["area_id"]
+        problem = self._area_problem(run.env, run.view, area_id) or self._epoch_problem(run.env, run.view, area_id)
+        if problem is not None:
+            raise StepFailure(problem[0], problem[1], step_id)
 
     @staticmethod
     def _area_problem(env, view, area_id):
@@ -59,12 +100,14 @@ class _CameraSkill(Skill):
         return None
 
     def _image_steps(self, run):
+        self._area_holds(run, None)
         return self.sensor_steps(run, "camera", [("snapshot", "snapshot")]) + [
             {"id": "store_image", "primitive": "store_image", "args": {}}]
 
     async def local_step(self, run, step):
         if step.primitive != "store_image":
             return await super().local_step(run, step)
+        self._area_holds(run, step.id)
         snap = run.outputs["snapshot"]
         bgr = cv2.imdecode(np.frombuffer(snap.data, dtype=np.uint8), cv2.IMREAD_COLOR)
         if bgr is None:
@@ -183,6 +226,10 @@ class InspectArea(_CameraSkill):
         if (taught.sensor, taught.topic) != (sid, topic):
             return None, None, (f"the floor was taught on {taught.sensor} {taught.topic}, the body's camera is "
                                 f"{sid} {topic}: no xy_m")
+        current = camera_pose.read(run.env.runs_dir, run.env.profile, rid)
+        if not camera_pose.holds(taught.camera_epoch, current):
+            return None, None, camera_pose.moved_message(f"the floor of {rid}", taught.camera_epoch, current,
+                                                         rid) + ": no xy_m"
         height, width = bgr.shape[:2]
         if (taught.image.width, taught.image.height) != (width, height):
             return None, None, (f"the snapshot is {width}x{height}, the floor was taught on "

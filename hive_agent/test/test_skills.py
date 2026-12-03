@@ -21,7 +21,7 @@ from hive_agent.llm import client as llm
 from hive_agent.skills import base, registry
 from hive_agent.skills import step_plan as sp
 from hive_agent.teach import store
-from teach_builders import FLOOR_XY, area_entry, floor_entry, floor_project, route_entry
+from teach_builders import FLOOR_XY, area_entry, floor_entry, floor_project, route_entry, set_camera_epoch
 
 REPO = Path(__file__).resolve().parents[2]
 LIDAR, CAMERA = "lidar_01", "camera_01"
@@ -87,6 +87,7 @@ def root(tmp_path):
     topic = env_of(r, CAMERA).sensor("camera")[1]
     for aid, poly in (("work_area", WORK), ("pickup_zone", PICKUP)):
         store.write_entry(r, "laptop", "areas", aid, CAMERA, area_entry(polygon=poly, topic=topic))
+    set_camera_epoch(r, CAMERA)   # the camera stands where its areas were taught (A13)
     return r
 
 
@@ -159,7 +160,8 @@ def test_params_are_exact(skill, params):
 
 def test_the_table_serves_only_the_bodys_skills(root):
     assert set(registry.table(env_of(root, LIDAR))) == {"scan_route", "navigate_to", "map_area"}
-    assert set(registry.table(env_of(root, CAMERA))) == {"capture_image", "inspect_area"}
+    assert set(registry.table(env_of(root, CAMERA))) == {"capture_image", "inspect_area", "search_object",
+                                                         "approach_object"}
 
 
 # ------------------------------------------------------------------ scan_route

@@ -56,7 +56,7 @@ from hive_agent.core.health import UNCONFIRMED, localization_of, track_state_of
 from hive_agent.core.outcome import Outcome
 from hive_agent.teach import model as teach_model
 
-from . import reading, step_plan as sp, vision
+from . import camera_pose, reading, step_plan as sp, vision
 from .base import (GRIPPER_FACTS, IMAGE_UNUSABLE, LOCALIZATION_INVALID, NAV_CANCELED, NAV_FAILED, NO_PATH,
                    NOT_ARRIVED, OBSERVER_LEASE, PLACE_NOT_TAUGHT, ROUTE_BLOCKED, SENSOR_STALE, UNREACHABLE, AttemptLog,
                    RecordingClient, Run, Skill, StepFailure, _failed, fresh_timeout_ms, lease_problem, plan_seconds,
@@ -272,11 +272,13 @@ class Setup:
 
 @dataclass(frozen=True)
 class Sight:
-    """The source camera's view of a location: the area polygon (pixels) and the floor H of that camera."""
+    """The source camera's view of a location: the area polygon (pixels) and the floor H of that camera, and the
+    camera pose epoch both hold in (A13)."""
     polygon: list
     h: tuple
     width: int
     height: int
+    epoch: str
 
 
 def _body_setup(env, skill, primitives, turns):
@@ -334,8 +336,10 @@ def _policy(env, view, section):
     return policy
 
 
-def sight_of(view, setup, location_id, code="not_ready"):
-    """The source camera's Sight of a location, or StepFailure(code) when it has no area or floor teach there."""
+def sight_of(env, view, setup, location_id, code="not_ready"):
+    """The source camera's Sight of a location, or StepFailure(code) when it has no area or floor teach there, or
+    when either does not hold in the source's current camera pose epoch (A13: camera_moved, or code when it is not
+    not_ready: a place is unverifiable). The source's epoch is read from this machine's runs/camera_pose."""
     sid, topic = setup.camera[:2]
     area = view.teach.area(location_id, setup.source)
     if area is None:
@@ -350,7 +354,13 @@ def sight_of(view, setup, location_id, code="not_ready"):
     if (floor.sensor, floor.topic) != (sid, topic):
         raise StepFailure(code, f"the floor of {setup.source} was taught on {floor.sensor} {floor.topic}, its "
                                 f"{CAMERA} is {sid} {topic}")
-    return Sight([list(p) for p in area.polygon_px], floor.h_px_to_m, floor.image.width, floor.image.height)
+    current = camera_pose.read(env.runs_dir, env.profile, setup.source)
+    for what, entry in ((f"area {location_id} of {setup.source}", area), (f"the floor of {setup.source}", floor)):
+        if not camera_pose.holds(entry.camera_epoch, current):
+            raise StepFailure(camera_pose.CAMERA_MOVED if code == "not_ready" else code,
+                              camera_pose.moved_message(what, entry.camera_epoch, current, setup.source))
+    return Sight([list(p) for p in area.polygon_px], floor.h_px_to_m, floor.image.width, floor.image.height,
+                 current)
 
 
 def _label(view, object_id):
@@ -406,7 +416,7 @@ class PickObject(Skill):
                 return "not_ready", ("pick_object picks at the robot's location: it is unknown (navigate_to a taught "
                                      "place first)")
             _label(view, params["object_id"])
-            sight_of(view, setup, location)
+            sight_of(env, view, setup, location)
         except teach_model.ArenaDataError as exc:
             return "not_ready", f"arena: {exc}"
         except StepFailure as failure:
@@ -448,7 +458,7 @@ class PlaceObject(Skill):
             if location != location_id:
                 return WRONG_LOCATION, f"at {location or 'an unknown location'}, not {location_id}"
             _label(view, oid)
-            sight_of(view, setup, location_id, PLACE_UNVERIFIABLE)
+            sight_of(env, view, setup, location_id, PLACE_UNVERIFIABLE)
         except teach_model.ArenaDataError as exc:
             return "not_ready", f"arena: {exc}"
         except StepFailure as failure:
@@ -475,7 +485,7 @@ class PlaceObject(Skill):
 
         def problem(location_id):
             try:
-                sight_of(view, setup, location_id)
+                sight_of(env, view, setup, location_id)
             except StepFailure as failure:
                 return failure.message
             return None if view.teach.place(location_id, env.robot_id).epoch == state.epoch else "epoch"
@@ -625,6 +635,7 @@ async def run_place_object(skill, env, ctx, params):
 class _Attempt:
     section = ""
     unconfirmed = ""  # the code of an attempt that fails after its effect
+    moved = ""  # the code of a frame taken after the source camera's pose epoch changed (A13)
 
     def __init__(self, skill, env, ctx, params):
         self.skill, self.env, self.ctx, self.params = skill, env, ctx, dict(params)
@@ -821,7 +832,14 @@ class _Attempt:
 
     def _frame(self, snap, step_id):
         """The decoded frame of a peer snapshot. A frame byte-identical to an earlier one of this attempt (a frozen
-        camera), an undecodable one, a flat one (blackout) or one of another size than the floor teach's is refused."""
+        camera), an undecodable one, a flat one (blackout) or one of another size than the floor teach's is refused,
+        and so is every frame once the source's camera pose epoch is no longer the one the Sight holds in (A13: the
+        camera moved; after the effect the attempt ends uncertain)."""
+        current = camera_pose.read(self.env.runs_dir, self.env.profile, self.setup.source)
+        if current != self.sight.epoch:
+            raise StepFailure(self.moved, f"{self.setup.source}'s camera pose epoch changed during the attempt "
+                                          f"({self.sight.epoch} -> {current}): its area and floor no longer hold",
+                              step_id)
         digest = hashlib.sha256(snap.data).hexdigest()
         if digest in self.frames:
             raise StepFailure(SENSOR_STALE, f"the {self.setup.source} frame is byte-identical to an earlier one of "
@@ -860,6 +878,7 @@ class _Attempt:
 class _Pick(_Attempt):
     section = "pick"
     unconfirmed = GRASP_UNCONFIRMED
+    moved = camera_pose.CAMERA_MOVED
 
     def prepare(self):
         beliefs = self.ctx.beliefs()
@@ -867,7 +886,7 @@ class _Pick(_Attempt):
         if location is None:
             raise StepFailure("not_ready", "pick_object picks at the robot's location: it is unknown")
         self.location = location
-        self.sight = sight_of(self.view, self.setup, location)
+        self.sight = sight_of(self.env, self.view, self.setup, location)
         self.place = self.view.teach.place(location, self.env.robot_id)
         if self.place is None:
             raise StepFailure(PLACE_NOT_TAUGHT, f"no place {location} is taught for {self.env.robot_id}")
@@ -1004,10 +1023,11 @@ class _Pick(_Attempt):
 class _Place(_Attempt):
     section = "place"
     unconfirmed = RELEASE_UNCONFIRMED
+    moved = PLACE_UNVERIFIABLE
 
     def prepare(self):
         self.location = self.params["location_id"]
-        self.sight = sight_of(self.view, self.setup, self.location, PLACE_UNVERIFIABLE)
+        self.sight = sight_of(self.env, self.view, self.setup, self.location, PLACE_UNVERIFIABLE)
         self.place = self.view.teach.place(self.location, self.env.robot_id)
         if self.place is None:
             raise StepFailure(PLACE_NOT_TAUGHT, f"no place {self.location} is taught for {self.env.robot_id}")

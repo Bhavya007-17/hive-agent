@@ -78,6 +78,24 @@ start_poses:
 #                             at the jaw after backing off backoff_m (the car too >= 0.7 x backoff_m).
 #                             Every loop at its most fits the catalog timeout_s (scripts/timeouts_check.py):
 #                             max_turns 3 bounds pick at 280 s of 300
+#   search_object             A13 (docs/CAMERA_CAR.md section 2): the camera car alone, by its own camera. A blob is
+#                             the label's colour profile (inspect_area) of >= min_blob_px pixels in the whole frame;
+#                             centred = |blob centre - image centre| <= center_tol_px. It turns step_deg sweeps
+#                             (max_steps; 45 x 16 is two commanded turns, about one achieved on the emulator, where a
+#                             45 deg sweep at the floor rate turns about half its command: pilot 2026-12-02; step_deg
+#                             below hfov so sweeps overlap) and
+#                             centres in at most max_center_steps turns, each turn <= turn_max_s, each look settle_s
+#                             after the move's settle; it never moves forward
+#   approach_object           A13 (section 3): turns as search does, then forward steps of at most step_s (scaled
+#                             down to min_step_s within slow_px of the taught stop row, teach.approaches) until the
+#                             blob's bottom row is within stop_tol_before_px short of / stop_tol_past_px past the stop
+#                             row (more past it: overshoot); max_steps and max_elapsed_s abort it (100 / 150 reach
+#                             about 2 m at step_s 0.4: pilot 2026-12-02)
+#   camera_home               A13 (scripts/camera_home.py): the camera is back on its mark when ORB features of a fresh
+#                             frame give >= min_matches RANSAC homography inliers against the newest taught area or
+#                             floor snapshot and their p90 displacement is <= max_offset_px (pilot on the emulator's
+#                             renderer: 0.9-1.7 px with 49-59 inliers back on the mark, 5.3-8.6 px for 1 cm aside,
+#                             5.9-6.3 px for 0.5 deg of yaw, 32-54 px with 9-18 inliers for 10 cm aside)
 perception:
   freshness: {periods: 5}
   scan_route: {scans: 5, baseline_scans: 15, blocked_votes: 3, min_points: 3, margin_m: 0.10}
@@ -119,6 +137,11 @@ perception:
          path_timeout_ms: 10000, nav_timeout_ms: 60000}
   place: {arrival_xy_m: 0.15, backoff_m: 0.25, jaw_radius_m: 0.075, final_tol_m: 0.02, max_moves: 5, move_max_s: 2.5,
           pose_reads: 3}
+  search_object: {min_blob_px: 30, center_tol_px: 20, step_deg: 45, max_steps: 16, max_center_steps: 6, turn_max_s: 1.0,
+                  settle_s: 0.3}
+  approach_object: {min_blob_px: 30, center_tol_px: 20, turn_max_s: 1.0, settle_s: 0.3, stop_tol_before_px: 8,
+                    stop_tol_past_px: 8, step_s: 0.4, slow_px: 40, min_step_s: 0.05, max_steps: 100, max_elapsed_s: 150}
+  camera_home: {max_offset_px: 4.0, min_matches: 25}
 # ---- teach: written by `hive-agent teach` (hive_agent/hive_agent/teach/cli.py); do not edit by hand.
 teach:
   areas:

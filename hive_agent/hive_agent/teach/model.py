@@ -8,11 +8,12 @@ perception  the thresholds of the skills on this profile, a policy of ours (scan
             profiles of inspect_area, the freshness bound of check_fresh, the flat-frame floor of an image, the
             arrival tolerance and nav timeouts of navigate_to, map_area's areas, coverage target and candidate
             policy, the floor teach's acceptance, pick_object's and place_object's approach and verification
-            bounds).
+            bounds, search_object's and approach_object's loops and camera-home's match bounds, A13).
 teach       regions taught by `hive-agent teach` on this profile's sensors: routes.<route_id>.<robot_id> (a scan
             region and its empty-corridor baseline), areas.<area_id>.<robot_id> (an image polygon),
             places.<location_id>.<robot_id> (a map pose, the SLAM epoch it holds in, the map it was taught on) and
-            floors.<robot_id> (a fixed camera's floor homography and the marks it is the fit of, A11). An
+            floors.<robot_id> (a fixed camera's floor homography and the marks it is the fit of, A11),
+            approaches.<robot_id> (the image row a seen object's bottom reaches at the taught standoff, A13). An
             entry names the profile it was taught on; another profile's entry is refused (teach data is never copied
             between profiles). Laptop entries are `emulated` (taught on the emulator), desktop entries `observed`.
 """
@@ -23,10 +24,12 @@ from typing import Annotated, Literal, Optional, Union
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr, \
     ValidationError, field_validator, model_validator
 
+from hive_agent.skills.camera_pose import TOKEN_PATTERN as CAMERA_EPOCH_PATTERN
 from hive_agent.skills.step_plan import GUARD_TIMED_MAX_S, MAX_NAV_TIMEOUT_MS
 from hive_agent.skills.vision import HsvProfile
 
 ID_RE = re.compile(r"[a-z][a-z0-9_]*")
+CameraEpoch = Annotated[StrictStr, Field(pattern=CAMERA_EPOCH_PATTERN)]
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 TEACH_EVIDENCE = {"laptop": "emulated", "desktop": "observed"}
 
@@ -291,6 +294,54 @@ class PlaceParams(_Strict):
         return self
 
 
+class SearchObjectParams(_Strict):
+    """search_object's loop (A13, docs/CAMERA_CAR.md section 2): a blob of the label is at least min_blob_px pixels of
+    the whole frame; it is centred within center_tol_px of the image's centre column, after at most max_center_steps
+    turns toward it (each at most turn_max_s); with no blob the car turns step_deg (commanded) up to max_steps
+    times. Every look waits settle_s after the move's own settle."""
+
+    min_blob_px: StrictInt = Field(ge=1)
+    center_tol_px: PositiveNumber
+    step_deg: Annotated[Number, Field(gt=0, le=180)]
+    max_steps: StrictInt = Field(ge=1, le=16)
+    max_center_steps: StrictInt = Field(ge=1, le=12)
+    turn_max_s: Annotated[Number, Field(gt=0, le=GUARD_TIMED_MAX_S)]
+    settle_s: Annotated[Number, Field(ge=0, le=2)]
+
+
+class ApproachObjectParams(_Strict):
+    """approach_object's loop (A13, docs/CAMERA_CAR.md section 3): blobs and centring as search_object's; the stop is
+    reached when the blob's bottom row is at most stop_tol_before_px short of the taught stop row, and a verified
+    stop lies in [stop_row - stop_tol_before_px, stop_row + stop_tol_past_px]. A forward step lasts
+    clamp(step_s x rows to go / slow_px, min_step_s, step_s); at most max_steps looks and max_elapsed_s."""
+
+    min_blob_px: StrictInt = Field(ge=1)
+    center_tol_px: PositiveNumber
+    turn_max_s: Annotated[Number, Field(gt=0, le=GUARD_TIMED_MAX_S)]
+    settle_s: Annotated[Number, Field(ge=0, le=2)]
+    stop_tol_before_px: PositiveNumber
+    stop_tol_past_px: PositiveNumber
+    step_s: Annotated[Number, Field(gt=0, le=GUARD_TIMED_MAX_S)]
+    slow_px: PositiveNumber
+    min_step_s: PositiveNumber
+    max_steps: StrictInt = Field(ge=1, le=100)
+    max_elapsed_s: Annotated[Number, Field(gt=0, le=300)]
+
+    @model_validator(mode="after")
+    def _steps_ordered(self):
+        if self.min_step_s > self.step_s:
+            raise ValueError(f"min_step_s {self.min_step_s:g} is above step_s {self.step_s:g}")
+        return self
+
+
+class CameraHomeParams(_Strict):
+    """camera-home's match (A13): a fresh snapshot matches the reference image when at least min_matches feature
+    matches are homography inliers and the 90th percentile of their displacement is at most max_offset_px."""
+
+    max_offset_px: PositiveNumber
+    min_matches: StrictInt = Field(ge=4)
+
+
 class Perception(_Strict):
     freshness: Freshness
     scan_route: ScanRouteParams
@@ -302,6 +353,9 @@ class Perception(_Strict):
     floor: Optional[FloorParams] = None  # absent: no floor teach on this profile (inspect_area adds no xy_m)
     pick: Optional[PickParams] = None  # absent: pick_object is not ready on this profile
     place: Optional[PlaceParams] = None  # absent: place_object is not ready on this profile
+    search_object: Optional[SearchObjectParams] = None  # absent: search_object is not ready on this profile
+    approach_object: Optional[ApproachObjectParams] = None  # absent: approach_object is not ready on this profile
+    camera_home: Optional[CameraHomeParams] = None  # absent: camera-home refuses on this profile
 
 
 # ------------------------------------------------------------------ teach
@@ -368,10 +422,13 @@ class ImageRef(_Strict):
 
 
 class AreaTeach(_Entry):
-    """A polygon in image space (pixels, x right, y down) on the snapshot it was drawn on."""
+    """A polygon in image space (pixels, x right, y down) on the snapshot it was drawn on. camera_epoch (A13): the
+    camera pose epoch it was taught in (skills/camera_pose.py); None for an entry taught before A13, which holds in
+    no epoch."""
 
     image: ImageRef
     polygon_px: tuple[tuple[Number, Number], ...] = Field(min_length=3)
+    camera_epoch: Optional[CameraEpoch] = None
 
     @model_validator(mode="after")
     def _inside(self):
@@ -433,6 +490,7 @@ class FloorTeach(_Entry):
     marks: tuple[FloorMark, ...]
     h_px_to_m: tuple[tuple[Number, Number, Number], tuple[Number, Number, Number], tuple[Number, Number, Number]]
     rms_px: Annotated[Number, Field(ge=0)]
+    camera_epoch: Optional[CameraEpoch] = None  # as AreaTeach's (A13)
 
     @model_validator(mode="after")
     def _the_fit_of_its_marks(self):
@@ -453,11 +511,30 @@ class FloorTeach(_Entry):
         return self
 
 
+class ApproachTeach(_Entry):
+    """The approach stop of a robot's camera (A13): with an object of a profiled colour (label) set with its near edge
+    standoff_m ahead of the car's front, centred, its blob's bottom row was stop_row in this image (centre error
+    center_err_px). It depends only on how the camera is mounted, so it carries no camera pose epoch."""
+
+    image: ImageRef
+    label: StrictStr = Field(min_length=1)
+    standoff_m: PositiveNumber
+    stop_row: StrictInt = Field(ge=0)
+    center_err_px: Number
+
+    @model_validator(mode="after")
+    def _inside(self):
+        if self.stop_row > self.image.height - 1:
+            raise ValueError(f"stop_row {self.stop_row} is outside the {self.image.width}x{self.image.height} image")
+        return self
+
+
 class Teach(_Strict):
     routes: dict[StrictStr, dict[StrictStr, RouteTeach]] = Field(default_factory=dict)
     areas: dict[StrictStr, dict[StrictStr, AreaTeach]] = Field(default_factory=dict)
     places: dict[StrictStr, dict[StrictStr, PlaceTeach]] = Field(default_factory=dict)
     floors: dict[StrictStr, FloorTeach] = Field(default_factory=dict)   # robot id -> its camera's floor (A11)
+    approaches: dict[StrictStr, ApproachTeach] = Field(default_factory=dict)  # robot id -> its approach stop (A13)
 
     @model_validator(mode="after")
     def _ids(self):
@@ -466,12 +543,15 @@ class Teach(_Strict):
                 _id(sid)
                 for rid in robots:
                     _id(rid, "robot id")
-        for rid in self.floors:
+        for rid in list(self.floors) + list(self.approaches):
             _id(rid, "robot id")
         return self
 
     def floor(self, robot_id):
         return self.floors.get(robot_id)
+
+    def approach(self, robot_id):
+        return self.approaches.get(robot_id)
 
     def route(self, route_id, robot_id):
         return self.routes.get(route_id, {}).get(robot_id)
@@ -515,6 +595,7 @@ def parse_teach(data, profile):
                for kind, section in (("routes", teach.routes), ("areas", teach.areas), ("places", teach.places))
                for sid, robots in section.items() for rid, entry in robots.items()]
     entries += [(f"teach.floors.{rid}", entry) for rid, entry in teach.floors.items()]
+    entries += [(f"teach.approaches.{rid}", entry) for rid, entry in teach.approaches.items()]
     problems = []
     for where, entry in entries:
         if entry.profile != profile:

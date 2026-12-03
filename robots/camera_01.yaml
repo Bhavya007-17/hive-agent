@@ -82,6 +82,8 @@ primitives: [read, check_fresh, snapshot, timed_move, stop, wait]
 skills:
   capture_image: {requires: [check_fresh, snapshot, camera.topic, camera.type]}
   inspect_area: {requires: [check_fresh, snapshot, camera.topic, camera.type]}
+  search_object: {requires: [read, check_fresh, snapshot, timed_move, stop, wait, camera.topic, camera.type]}
+  approach_object: {requires: [read, check_fresh, snapshot, timed_move, stop, wait, camera.topic, camera.type]}
 localization: {method: none}
 frames:
   base: {value: null, evidence: {class: unknown}}

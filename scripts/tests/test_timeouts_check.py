@@ -5,12 +5,13 @@ and the laptop arena (with the time budget set per test); the catalogs are tiny 
 pinned catalog has (a class default, a timeout_s keyword per skill)."""
 import re
 import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
 
 import timeouts_check as tc
-from hive_agent.skills import base, pickplace, registry
+from hive_agent.skills import base, pickplace, registry, seek
 
 REPO = Path(__file__).resolve().parents[2]
 PINNED = {"navigate_to": 240.0, "inspect_area": 60.0, "capture_image": 60.0, "scan_route": 60.0,
@@ -77,15 +78,43 @@ def test_pick_and_place_fit_the_pinned_catalog(tmp_path):
         assert row.verdict == "PASS" and row.bound_s <= PINNED[skill], row
 
 
+def test_bad_a_served_skill_missing_from_the_catalog_fails(tmp_path):
+    pinned = {k: v for k, v in PINNED.items() if k != "inspect_area"}
+    row = by_key(tc.check(tree(tmp_path), ["laptop"], pinned))[("laptop", "camera_01", "inspect_area")]
+    assert (row.verdict, row.note) == ("FAIL", "served, but not in the catalog")
+
+
+def test_bad_an_agent_only_skill_that_cannot_run_is_not_checked(tmp_path):
+    root = tree(tmp_path)
+    path = root / "arena" / "arena.laptop.yaml"
+    text = path.read_text(encoding="utf-8")
+    start = text.index("  search_object:")
+    path.write_text(text[:start] + text[text.index("  approach_object:", start):], encoding="utf-8")
+    row = by_key(tc.check(root, ["laptop"], PINNED))[("laptop", "camera_01", "search_object")]
+    assert row.verdict == "NOT CHECKED" and "perception.search_object" in row.note, row
+
+
+def test_the_seek_skills_are_agent_only_rows_with_their_bound(tmp_path):
+    root = tree(tmp_path)
+    rows = by_key(tc.check(root, ["laptop"], PINNED))
+    env = tc.env_of(root, "laptop", "camera_01")
+    for skill in ("search_object", "approach_object"):
+        row = rows[("laptop", "camera_01", skill)]
+        assert (row.verdict, row.timeout_s) == ("NOT IN CATALOG", None) and "agent only" in row.note, row
+        assert row.bound_s == pytest.approx(seek.elapsed_bound(env, env.view(), skill)) and row.bound_s > 0
+
+
 def test_every_served_skill_passes_the_pinned_catalog_at_a_150_s_budget(tmp_path, capsys):
     root = tree(tmp_path)
     rows = tc.check(root, ["laptop"], PINNED)
-    assert rows and all(r.verdict == "PASS" for r in rows), [r for r in rows if r.verdict != "PASS"]
+    bad = [r for r in rows if r.verdict != "PASS" and not (r.verdict == "NOT IN CATALOG" and r.skill in tc.AGENT_ONLY)]
+    assert rows and not bad, bad
     assert by_key(rows)[("laptop", "lidar_01", "map_area")].bound_s == pytest.approx(456.0)
     catalog = tmp_path / "catalog.py"
     catalog.write_text(catalog_text(PINNED), encoding="utf-8")
     assert tc.main(["--root", str(root), "--profile", "laptop", "--catalog", str(catalog)]) == 0
-    assert "timeouts_check: PASS" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "timeouts_check: PASS" in out and "2 of them agent only" in out
 
 
 def test_the_rows_are_the_bodies_served_skills_only(tmp_path):
@@ -97,14 +126,26 @@ def test_the_rows_are_the_bodies_served_skills_only(tmp_path):
     assert all(s in registry.SKILLS for _, s in served)
 
 
+def test_a_camera_skill_is_bounded_on_a_stand_in_area_that_is_never_written(tmp_path):
+    root = tree(tmp_path)
+    arena = (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8")
+    rows = by_key(tc.check(root, ["laptop"], PINNED))
+    for skill in ("capture_image", "inspect_area"):
+        row = rows[("laptop", "camera_01", skill)]
+        assert row.verdict == "PASS" and "stand-in area" in row.note, row
+    assert (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8") == arena
+    assert not (root / "runs").exists()   # the stand-in epoch lived in a temporary runs dir
+
+
 def test_a_run_skill_row_is_the_a4_formula(tmp_path):
     root = tree(tmp_path)
     rows = by_key(tc.check(root, ["laptop"], PINNED))
     env = tc.env_of(root, "laptop", "camera_01")
-    view = env.view()
-    skill = registry.SKILLS["capture_image"]
-    plan = skill.plan(base.Run(env, tc.PROBE_PARAMS["capture_image"], "bound", "bound", view, None, None),
-                      "template", "bound")
+    with tempfile.TemporaryDirectory() as runs_dir:
+        env, view = tc._stand_in_area(env, env.view(), Path(runs_dir))
+        skill = registry.SKILLS["capture_image"]
+        plan = skill.plan(base.Run(env, tc.PROBE_PARAMS["capture_image"], "bound", "bound", view, None, None),
+                          "template", "bound")
     p = sum(s.args.get("timeout_ms", 0) for s in plan.steps) / 1000 + base.LOCAL_STEP_S
     expect = (skill.attempt_budget + 1) * p + skill.attempt_budget * (base.REREAD_WAIT_S + 30.0)
     assert rows[("laptop", "camera_01", "capture_image")].bound_s == pytest.approx(expect)

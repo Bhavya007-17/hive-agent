@@ -5,6 +5,7 @@ import math
 
 ROBOT = "rover_a"
 CAMERA_ROBOT = "rover_c"
+CAMERA_EPOCH = "20261202T120000Z-abc123"  # the camera pose epoch area and floor entries are taught in (A13)
 
 PERCEPTION = {
     "freshness": {"periods": 3},
@@ -32,6 +33,12 @@ PERCEPTION = {
     },
     "floor": {"max_reprojection_px": 2.5, "min_marks": 5,
               "mark_profile": {"hue": [[20, 35]], "s_min": 150, "v_min": 60}, "min_mark_px": 8, "min_mark_gap_px": 4},
+    "search_object": {"min_blob_px": 30, "center_tol_px": 20, "step_deg": 45, "max_steps": 8, "max_center_steps": 6,
+                      "turn_max_s": 1.0, "settle_s": 0.3},
+    "approach_object": {"min_blob_px": 30, "center_tol_px": 20, "turn_max_s": 1.0, "settle_s": 0.3,
+                        "stop_tol_before_px": 8, "stop_tol_past_px": 8, "step_s": 0.4, "slow_px": 40,
+                        "min_step_s": 0.05, "max_steps": 40, "max_elapsed_s": 90},
+    "camera_home": {"max_offset_px": 4.0, "min_matches": 25},
 }
 
 
@@ -75,9 +82,23 @@ def area_entry(profile="laptop", evidence=None, polygon=((10, 10), (300, 10), (3
         "topic": "/camera/raw",
         "image": {"width": 320, "height": 240, "path": "runs/teach/laptop/rover_c/area_x.png", "sha256": "b" * 64},
         "polygon_px": [list(p) for p in polygon],
+        "camera_epoch": CAMERA_EPOCH,
     }
     entry.update(extra)
+    return _without_none_epoch(entry)
+
+
+def _without_none_epoch(entry):
+    """camera_epoch=None builds an entry taught before A13 (no camera_epoch key)."""
+    if entry.get("camera_epoch", "") is None:
+        entry.pop("camera_epoch")
     return entry
+
+
+def set_camera_epoch(root, robot_id, epoch=CAMERA_EPOCH, profile="laptop"):
+    """The camera pose epoch file of robot_id under root/runs, as camera-home leaves it."""
+    from hive_agent.skills import camera_pose
+    return camera_pose.restore(root / "runs", profile, robot_id, epoch, "test")
 
 
 def place_entry(profile="laptop", evidence=None, pose=(1.25, -0.5, 1.5707963267948966), epoch=3, **extra):
@@ -127,15 +148,36 @@ def floor_entry(profile="laptop", evidence=None, xy=FLOOR_XY, px=None, noise_px=
         "marks": [{"px": [float(u), float(v)], "xy_m": [float(x), float(y)]} for (u, v), (x, y) in zip(px, xy)],
         "h_px_to_m": floor.as_rows(fit.h),
         "rms_px": fit.rms_px,
+        "camera_epoch": CAMERA_EPOCH,
+    }
+    entry.update(extra)
+    return _without_none_epoch(entry)
+
+
+def approach_entry(profile="laptop", evidence=None, stop_row=305, label="red_block", standoff_m=0.30, **extra):
+    """An approach stop (A13): no camera_epoch (a mount property)."""
+    entry = {
+        "profile": profile,
+        "evidence": evidence or ("emulated" if profile == "laptop" else "observed"),
+        "taught_at": "2026-12-02T12:00:00+00:00",
+        "sensor": "camera",
+        "topic": "/camera/raw",
+        "image": {"width": 640, "height": 480, "path": "runs/teach/laptop/rover_c/approach_x.png", "sha256": "f" * 64},
+        "label": label,
+        "standoff_m": standoff_m,
+        "stop_row": stop_row,
+        "center_err_px": 1.5,
     }
     entry.update(extra)
     return entry
 
 
-def teach(routes=None, areas=None, places=None, floors=None):
+def teach(routes=None, areas=None, places=None, floors=None, approaches=None):
     out = {"routes": routes or {}, "areas": areas or {}}
     if places is not None:
         out["places"] = places
     if floors is not None:
         out["floors"] = floors
+    if approaches is not None:
+        out["approaches"] = approaches
     return out

@@ -17,7 +17,7 @@ from hive_agent.core.instance import Instance
 from hive_agent.hive_side.fleet_supervisor import Aggregator, unreachable_status
 from hive_agent.skills import base, registry
 from hive_agent.teach import store
-from teach_builders import area_entry, floor_entry, place_entry, route_entry
+from teach_builders import approach_entry, area_entry, floor_entry, place_entry, route_entry, set_camera_epoch
 
 REPO = Path(__file__).resolve().parents[2]
 LIDAR, CAMERA, GRIPPER = "lidar_01", "camera_01", "gripper_01"
@@ -38,6 +38,7 @@ def root(tmp_path):
     topic = env_of(r, CAMERA).sensor("camera")[1]
     store.write_entry(r, "laptop", "areas", "work_area", CAMERA, area_entry(topic=topic))
     store.write_entry(r, "laptop", "areas", "pickup_zone", CAMERA, area_entry())  # taught on another camera topic
+    set_camera_epoch(r, CAMERA)   # the camera stands where its areas were taught (A13)
     return r
 
 
@@ -91,7 +92,8 @@ def test_the_supervisor_status_carries_the_fleet_block():
 def test_a_robot_reports_only_the_skills_its_body_serves(root):
     view = health("lidar", "camera")
     assert set(caps(root, LIDAR, view)["skills"]) == {"map_area", "navigate_to", "scan_route"}
-    assert set(caps(root, CAMERA, view)["skills"]) == {"capture_image", "inspect_area"}
+    assert set(caps(root, CAMERA, view)["skills"]) == {"capture_image", "inspect_area", "search_object",
+                                                       "approach_object"}
     # navigate_to is served on its tracked localization (A10), pick_object / place_object on its verification
     # source's camera (A11), with no place taught for it here
     gripper = caps(root, GRIPPER, view)
@@ -117,7 +119,21 @@ def test_the_block_has_the_contract_shape(root):
 def test_ready_skills_carry_no_code_or_reason(root):
     assert caps(root, LIDAR, health("lidar"))["skills"] == {"map_area": READY, "navigate_to": READY,
                                                              "scan_route": READY}
-    assert caps(root, CAMERA, health("camera"))["skills"] == {"capture_image": READY, "inspect_area": READY}
+    assert caps(root, CAMERA, health("camera"))["skills"] == {
+        "capture_image": READY, "inspect_area": READY, "search_object": READY,
+        "approach_object": {"ready": False, "code": "approach_untaught",
+                            "reason": caps(root, CAMERA, health("camera"))["skills"]["approach_object"]["reason"]}}
+    topic = env_of(root, CAMERA).sensor("camera")[1]
+    store.write_approach(root, "laptop", CAMERA, approach_entry(topic=topic))   # A13: its stop taught
+    assert caps(root, CAMERA, health("camera"))["skills"]["approach_object"] == READY
+
+
+def test_a13_skills_are_not_ready_while_the_car_moves_and_carry_no_list(root):
+    store.write_approach(root, "laptop", CAMERA, approach_entry(topic=env_of(root, CAMERA).sensor("camera")[1]))
+    out = caps(root, CAMERA, health("camera", mode="timed"))
+    for name in ("search_object", "approach_object"):
+        assert out["skills"][name]["code"] == "not_ready" and "not stationary" in out["skills"][name]["reason"]
+    assert set(out) == {"schema", "skills", *LISTS}   # no list of their own: the labels are the arena's
 
 
 # ------------------------------------------------------------------ ready false: the code a goal would get now
@@ -125,7 +141,7 @@ def test_ready_skills_carry_no_code_or_reason(root):
 
 def test_a_stale_sensor_robot_shows_its_skills_not_ready_SENSOR_STALE(root):
     skills = caps(root, CAMERA, health())["skills"]  # the camera has no fresh message in the cached snapshot
-    for name in ("capture_image", "inspect_area"):
+    for name in ("capture_image", "inspect_area", "search_object"):
         assert skills[name]["ready"] is False and skills[name]["code"] == "SENSOR_STALE"
         assert "camera" in skills[name]["reason"]
     lidar = caps(root, LIDAR, health())["skills"]

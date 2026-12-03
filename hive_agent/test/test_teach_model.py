@@ -6,7 +6,7 @@ import math
 import pytest
 
 from hive_agent.teach import model
-from teach_builders import CAMERA_ROBOT, FLOOR_XY, ROBOT, area_entry, floor_entry, floor_project, perception, \
+from teach_builders import CAMERA_ROBOT, approach_entry, FLOOR_XY, ROBOT, area_entry, floor_entry, floor_project, perception, \
     place_entry, route_entry, teach
 
 
@@ -237,6 +237,59 @@ def test_a_tracked_place_carries_its_note():
 def test_bad_floor_policy_is_refused(changes):
     with pytest.raises(model.ArenaDataError):
         model.parse_perception(perception(**changes))
+
+
+# ------------------------------------------------------------------ A13: search, approach, camera-home
+
+
+@pytest.mark.parametrize("changes", [
+    {"search_object__min_blob_px": 0},
+    {"search_object__center_tol_px": 0},
+    {"search_object__step_deg": 0},
+    {"search_object__max_steps": 0},
+    {"search_object__turn_max_s": 10},             # above the guard's longest timed move
+    {"search_object__settle_s": -0.1},
+    {"approach_object__min_step_s": 0.5},          # above step_s
+    {"approach_object__stop_tol_past_px": 0},
+    {"approach_object__max_elapsed_s": 0},
+    {"approach_object__extra": 1},
+    {"camera_home__min_matches": 3},               # a homography needs 4
+    {"camera_home__max_offset_px": 0},
+])
+def test_bad_a13_policy_is_refused(changes):
+    with pytest.raises(model.ArenaDataError):
+        model.parse_perception(perception(**changes))
+
+
+def test_a13_policies_parse_and_are_optional():
+    p = model.parse_perception(perception())
+    assert (p.search_object.center_tol_px, p.search_object.step_deg, p.search_object.max_steps) == (20, 45, 8)
+    assert (p.approach_object.stop_tol_before_px, p.approach_object.step_s) == (8, 0.4)
+    assert (p.camera_home.max_offset_px, p.camera_home.min_matches) == (4.0, 25)
+    data = perception()
+    for key in ("search_object", "approach_object", "camera_home"):
+        del data[key]
+    bare = model.parse_perception(data)
+    assert bare.search_object is None and bare.approach_object is None and bare.camera_home is None
+
+
+@pytest.mark.parametrize("bad, expect", [
+    (approach_entry(stop_row=480), "outside"),
+    (approach_entry(stop_row=-1), "stop_row"),
+    (approach_entry(standoff_m=0), "standoff_m"),
+    (approach_entry(camera_epoch="20261202T120000Z-abc123"), "camera_epoch"),   # a mount property: no epoch
+])
+def test_bad_approach_is_refused(bad, expect):
+    with pytest.raises(model.ArenaDataError, match=expect):
+        model.parse_teach(teach(approaches={CAMERA_ROBOT: bad}), "laptop")
+
+
+def test_an_approach_parses_and_looks_up():
+    t = model.parse_teach(teach(approaches={CAMERA_ROBOT: approach_entry()}), "laptop")
+    a = t.approach(CAMERA_ROBOT)
+    assert (a.stop_row, a.standoff_m, a.label) == (305, 0.30, "red_block") and t.approach(ROBOT) is None
+    with pytest.raises(model.ArenaDataError, match="taught on profile laptop"):
+        model.parse_teach(teach(approaches={CAMERA_ROBOT: approach_entry()}), "desktop")
 
 
 def test_floor_policy_parses_and_is_optional():

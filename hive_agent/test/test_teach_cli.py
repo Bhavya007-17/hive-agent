@@ -19,7 +19,7 @@ import yaml
 
 from hive_agent.act.agenticros import MissionResult
 from hive_agent.knowledge import cli as kcli
-from hive_agent.skills import floor, scan_classify as sc
+from hive_agent.skills import camera_pose, floor, scan_classify as sc
 from hive_agent.teach import cli, store
 from teach_builders import FLOOR_XY, floor_project
 
@@ -283,6 +283,90 @@ def test_area_snapshot_then_polygon_from_the_saved_snapshot(root):
     assert entry.polygon_px[2] == (300.0, 200.0) and entry.image.width == 320
     assert entry.image.path.startswith("runs/teach/laptop/")
     assert "min blob" in out
+
+
+# ------------------------------------------------------------------ the camera pose epoch of a camera teach (A13)
+
+POLYGON = "10,10 300,10 300,200 10,200"
+
+
+def epoch_now(root):
+    return camera_pose.read(root / "runs", "laptop", CAMERA)
+
+
+def snapshot_only(root, what="work_area"):
+    argv = ["area", CAMERA, what, "--snapshot-only"] if what != "floor" else ["floor", CAMERA, "--snapshot-only"]
+    code, out, err = run(root, argv, FakeCar(image=png(red_at=(100, 100))) if what != "floor" else floor_car())
+    assert code == 0, err
+    teach_dir = root / "runs" / "teach" / "laptop" / CAMERA
+    return [p for p in teach_dir.glob(f"{what}_*.png") if p.name.count(".") == 1][0]
+
+
+class MovedCar(FakeCar):
+    """The car moves while its snapshot is taken (an agent timed_move: a new camera pose epoch)."""
+
+    def __init__(self, root, **kw):
+        super().__init__(**kw)
+        self.root = root
+
+    async def snapshot(self, *, timeout_ms=10000):
+        camera_pose.bump(self.root / "runs", "laptop", CAMERA, "test: moved during the snapshot")
+        return await super().snapshot(timeout_ms=timeout_ms)
+
+
+def test_a_snapshot_taken_while_the_camera_moved_is_refused(root):
+    code, out, err = run(root, ["area", CAMERA, "work_area", "--polygon", POLYGON], MovedCar(root, image=png()))
+    assert code == 1 and "camera moved during the snapshot" in err, err
+    assert store.load_view(root, "laptop").teach.area("work_area", CAMERA) is None
+
+
+def test_a_saved_snapshot_from_before_a_move_is_refused(root):
+    before = (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8")
+    snap = snapshot_only(root)
+    taken = epoch_now(root)
+    moved = camera_pose.bump(root / "runs", "laptop", CAMERA, "test: the car moved")
+    code, out, err = run(root, ["area", CAMERA, "work_area", "--snapshot", str(snap), "--polygon", POLYGON],
+                         FakeCar(image=b"not used"))
+    assert code == 1 and f"taken in camera pose epoch {taken}" in err and moved in err, err
+    assert (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8") == before
+
+
+def test_a_saved_snapshot_with_no_epoch_record_is_refused(root):
+    snap = root / "elsewhere.png"
+    snap.write_bytes(png())
+    code, out, err = run(root, ["area", CAMERA, "work_area", "--snapshot", str(snap), "--polygon", POLYGON],
+                         FakeCar(image=b"not used"))
+    assert code == 1 and "no camera pose epoch record" in err, err
+
+
+def test_an_area_records_the_epoch_its_snapshot_was_taken_in(root):
+    assert epoch_now(root) is None  # a first camera teach starts the epoch
+    snap = snapshot_only(root)
+    taken = epoch_now(root)
+    assert camera_pose.is_token(taken)
+    code, out, err = run(root, ["area", CAMERA, "work_area", "--snapshot", str(snap), "--polygon", POLYGON],
+                         FakeCar(image=b"not used"))
+    assert code == 0, err
+    assert store.load_view(root, "laptop").teach.area("work_area", CAMERA).camera_epoch == taken == epoch_now(root)
+
+
+def test_a_teach_in_a_known_epoch_keeps_it(root):
+    held = camera_pose.restore(root / "runs", "laptop", CAMERA, "20261202T080000Z-0a0b0c", "test: camera-home")
+    code, out, err = run(root, ["floor", CAMERA, "--marks", typed(LEFT_TO_RIGHT)], floor_car())
+    assert code == 0, err
+    assert store.load_view(root, "laptop").teach.floor(CAMERA).camera_epoch == held == epoch_now(root)
+    code, out, err = run(root, ["area", CAMERA, "work_area", "--polygon", POLYGON], FakeCar(image=png()))
+    assert code == 0, err
+    assert store.load_view(root, "laptop").teach.area("work_area", CAMERA).camera_epoch == held
+
+
+def test_a_floor_from_a_saved_snapshot_records_its_epoch(root):
+    snap = snapshot_only(root, "floor")
+    taken = epoch_now(root)
+    code, out, err = run(root, ["floor", CAMERA, "--snapshot", str(snap), "--marks", typed(LEFT_TO_RIGHT)],
+                         FakeCar(image=b"not used"))
+    assert code == 0, err
+    assert store.load_view(root, "laptop").teach.floor(CAMERA).camera_epoch == taken
 
 
 # ------------------------------------------------------------------ place (A6)
@@ -627,3 +711,68 @@ def test_a_clicked_floor_pairs_the_pixels_in_the_order_given(root):
     entry = store.load_view(root, "laptop").teach.floor(CAMERA)
     assert entry.mode == "clicked" and entry.rms_px < 0.05
     assert entry.marks[0].xy_m == pytest.approx(LEFT_TO_RIGHT[-1])
+
+
+# ------------------------------------------------------------------ approach stop (A13)
+
+RED_BGR, BLUE_BGR = (35, 30, 215), (200, 40, 30)
+
+
+def blocks_png(*blocks, w=320, h=240):
+    """Grey 320x240 with 12x12 blocks: (x, y, bgr) is the block's top-left corner."""
+    img = np.full((h, w, 3), 120, dtype=np.uint8)
+    for x, y, bgr in blocks:
+        img[y:y + 12, x:x + 12] = bgr
+    ok, buf = cv2.imencode(".png", img)
+    return buf.tobytes()
+
+
+CENTRED = (154, 100, RED_BGR)   # columns 154-165: centroid 159.5, the centre of 320; bottom row 111
+
+
+@pytest.mark.parametrize("argv, image, expect", [
+    (["approach", GRIPPER, "--standoff-m", "0.3"], blocks_png(CENTRED), "no camera sensor"),
+    (["approach", CAMERA, "--standoff-m", "0"], blocks_png(CENTRED), "positive number"),
+    (["approach", CAMERA, "--standoff-m", "nan"], blocks_png(CENTRED), "positive number"),
+    (["approach", CAMERA, "--standoff-m", "0.3"], blocks_png(), "no blob of a profiled label"),
+    (["approach", CAMERA, "--standoff-m", "0.3"], blocks_png(CENTRED, (40, 100, BLUE_BGR)), "2 blobs"),
+    (["approach", CAMERA, "--standoff-m", "0.3"], blocks_png(CENTRED, (260, 100, RED_BGR)), "2 blobs"),
+    (["approach", CAMERA, "--standoff-m", "0.3"], blocks_png((200, 100, RED_BGR)), "off centre"),
+    # bottom row 235: 4 rows above the last, under stop_tol_past_px 8 + 1
+    (["approach", CAMERA, "--standoff-m", "0.3"], blocks_png((154, 224, RED_BGR)), "could not be verified"),
+])
+def test_bad_an_approach_stop_is_refused(root, argv, image, expect):
+    before = (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8")
+    code, out, err = run(root, argv, FakeCar(image=image))
+    assert code == 1, out
+    assert expect in err, err
+    assert (root / "arena" / "arena.laptop.yaml").read_text(encoding="utf-8") == before
+
+
+def test_bad_an_approach_stop_needs_its_standoff(root):
+    code, _, _ = run(root, ["approach", CAMERA], FakeCar(image=blocks_png(CENTRED)))
+    assert code == 2
+
+
+def test_bad_an_approach_stop_without_the_approach_policy_is_refused(root):
+    path = root / "arena" / "arena.laptop.yaml"
+    text = path.read_text(encoding="utf-8")
+    start = text.index("  approach_object:")
+    end = text.index("  camera_home:", start)
+    path.write_text(text[:start] + text[end:], encoding="utf-8")
+    code, _, err = run(root, ["approach", CAMERA, "--standoff-m", "0.3"], FakeCar(image=blocks_png(CENTRED)))
+    assert code == 1 and "no perception.approach_object" in err, err
+
+
+def test_an_approach_stop_is_its_blobs_bottom_row_with_no_camera_epoch(root):
+    car = FakeCar(image=blocks_png((154, 100, BLUE_BGR)))
+    code, out, err = run(root, ["approach", CAMERA, "--standoff-m", "0.3"], car)
+    assert code == 0, err
+    entry = store.load_view(root, "laptop").teach.approach(CAMERA)
+    assert (entry.label, entry.stop_row, entry.standoff_m, entry.center_err_px) == ("blue_block", 111, 0.3, 0.0)
+    assert entry.evidence == "emulated" and entry.sensor == "camera" and entry.topic
+    assert entry.image.width == 320 and entry.image.height == 240
+    assert entry.image.sha256 == hashlib.sha256((root / entry.image.path).read_bytes()).hexdigest()
+    assert "camera_epoch" not in entry.model_dump()
+    assert epoch_now(root) is None   # a mount property: it neither needs nor starts a camera pose epoch
+    assert "stop row 111" in out and "remove the object" in out

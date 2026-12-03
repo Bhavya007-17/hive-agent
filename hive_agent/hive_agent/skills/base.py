@@ -32,7 +32,7 @@ from hive_agent.core.outcome import Outcome
 from hive_agent.llm import client as llm
 from hive_agent.teach import model as teach_model, store
 
-from . import reading, step_plan as sp
+from . import camera_pose, reading, step_plan as sp
 
 # Failure codes of the skills (CLAUDE.md lists them). fake_world's lowercase codes are kept where the meaning
 # matches (not_observable, bad_params, not_ready); these are added:
@@ -233,6 +233,11 @@ class RecordingClient:
             raise AgenticRosError(SERVICE_UNAVAILABLE, "ros2_publish", "no AgenticROS server")
         return await self._call("ros2_publish", {"topic": topic, "type": mtype, "message": msg},
                                 self._client.publish(topic, mtype, msg))
+
+    async def estop(self):
+        if self._client is None:
+            raise AgenticRosError(SERVICE_UNAVAILABLE, "ros2_estop", "no AgenticROS server")
+        return await self._call("ros2_estop", {}, self._client.estop())
 
 
 @dataclass
@@ -492,9 +497,23 @@ async def _save_map(run, step):
     return {"name": name}
 
 
+def _camera_moves(run, why):
+    """A13: a motion the agent is about to send to a body with a camera starts a new camera pose epoch, before it
+    is sent (a send that fails may still have moved the car). Logged as kind camera_epoch."""
+    env = run.env
+    if not camera_pose.has_camera(env.body):
+        return
+    previous = camera_pose.read(env.runs_dir, env.profile, env.robot_id)
+    epoch = camera_pose.bump(env.runs_dir, env.profile, env.robot_id, why)
+    run.log.write("camera_epoch", epoch=epoch, previous=previous, why=why)
+
+
 async def _timed_move(run, step):
     """The cmd guard's timed input (the guard applies the car's caps and floor), then its duration and a settle."""
     args = step.args
+    if float(args["v"]) != 0.0 or float(args["w"]) != 0.0:
+        _camera_moves(run, f"{run.run_id}/{run.attempt_id} {step.id} timed_move v {args['v']} w {args['w']} "
+                           f"{args['duration_s']} s")
     msg = ar.timed_move_message(args["v"], args["w"], args["duration_s"], run.ctx.next_seq())
     await run.client.publish(ar.GUARD_TIMED_TOPIC, ar.GUARD_TIMED_TYPE, msg)
     await asyncio.sleep(float(args["duration_s"]) + TIMED_MOVE_SETTLE_S)
@@ -581,13 +600,18 @@ async def run_primitive(run, step):
             await asyncio.sleep(float(args["seconds"]))
             return True
         if p in sp.NAV_STEPS:
-            if p == "nav_goal" and run.ctx is not None:
-                run.ctx.set_location(None)  # the goal may move the car: its location is unknown until verified
+            if p == "nav_goal":
+                if run.ctx is not None:
+                    run.ctx.set_location(None)  # the goal may move the car: its location is unknown until verified
+                _camera_moves(run, f"{run.run_id}/{run.attempt_id} {step.id} nav_goal")
             return await _run_nav(run, step)
         if p == "save_map":
             return await _save_map(run, step)
         if p == "timed_move":
             return await _timed_move(run, step)
+        if p == "stop":
+            await run.client.estop()  # zero velocity on the guard's input; not a motion, so no new camera epoch
+            return True
         if p == "gripper_set":
             return await _gripper_set(run, step)
         if p in sp.PEER_STEPS:
