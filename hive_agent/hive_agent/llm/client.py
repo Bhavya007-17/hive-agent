@@ -48,7 +48,18 @@ EXPLORE_PROMPT = (
     "not declare the map complete: the agent's coverage check decides that. Reply with one JSON object and nothing "
     "else."
 )
-PROMPTS = {"choose": (PROMPT_VERSION, SYSTEM_PROMPT), "explore": ("hive-agent-explore-v1", EXPLORE_PROMPT)}
+COMMAND_PROMPT = (
+    "You are the command chooser of a robot's operator console. An operator typed a request in plain words. The "
+    "agent's code built a closed list of options from the robot's fleet report and its taught data; each option is "
+    "one or two skill goals, and its description says whether it is ready. Pick exactly one option_id from that list: "
+    "the option that does what the request asks, or none when no option does it (the robot lacks the body for it, or "
+    "the console has no such option). 'it' in the request means context.last_label_found when that is set. An option "
+    "that is not ready may still be the right pick: the console reports why it cannot run. You do not invent options, "
+    "skills, labels, areas, commands or limits, and you do not declare success: the robot's own check of a fresh "
+    "image decides that. Reply with one JSON object and nothing else."
+)
+PROMPTS = {"choose": (PROMPT_VERSION, SYSTEM_PROMPT), "explore": ("hive-agent-explore-v1", EXPLORE_PROMPT),
+           "command": ("hive-agent-command-v1", COMMAND_PROMPT)}
 
 
 class LlmError(Exception):
@@ -219,7 +230,8 @@ class LlmClient:
 
     def choose(self, options, context, *, fallback_id, prompt="choose"):
         """The Choice among options (Option list, distinct ids). fallback_id: the option taken when the model gives
-        no valid answer. prompt: a PROMPTS key (choose: failure recovery; explore: map_area's next frontier)."""
+        no valid answer. prompt: a PROMPTS key (choose: failure recovery; explore: map_area's next frontier;
+        command: the operator console's request, A13)."""
         if prompt not in PROMPTS:
             raise ValueError(f"prompt {prompt!r} is not one of {sorted(PROMPTS)}")
         version, system = PROMPTS[prompt]

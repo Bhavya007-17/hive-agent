@@ -19,6 +19,13 @@ read from an emulator. Run in the car's domain: `source scripts/ros_env.sh <car>
         between the route's `from` and `to` zones is covered: samples within --zone-buffer (default 0.3 m) of
         either zone are left out, since the carrier waits there (a car in its own start zone would make the
         baseline unstable or read as an obstacle on its route)
+    operator_tools.py camera-home ROBOT [--out FILE]
+        A13 (scripts/camera_home.py): the only way back to a taught camera pose epoch after the car was moved (its
+        own skills, teleop, a hand, an emulator set_pose). With the car put back on its mark, one fresh snapshot is
+        matched against the newest taught area or floor snapshot of the robot that records a camera_epoch; PASS
+        (>= perception.camera_home.min_matches inliers, offset <= max_offset_px) restores that epoch, otherwise
+        REFUSED with the measured offset and inliers. The live frame is kept in runs/camera_home/<profile>/<robot>/.
+        It moves nothing and asks for no "go"
 
 goto and confirm move a car. Both are refused unless ROS_DOMAIN_ID is that car's own domain (fleet.<profile>.yaml),
 so a goal never reaches another car (nor the emulator's control domain). On the desktop profile each prints
@@ -29,9 +36,11 @@ nothing sent (rule 9). On the laptop profile (emulated and simulated cars only) 
 Nothing here reads emulator truth or the emulator's control domain: a test harness that wants truth reads it itself.
 --root (default: the repo) holds fleet.*.yaml, robots/ and arena/.
 
-Exit status: 0 done (goto: Nav2 SUCCEEDED; confirm: confirmed and ok; wait-loc: seen), 1 failed or refused, 2 usage.
+Exit status: 0 done (goto: Nav2 SUCCEEDED; confirm: confirmed and ok; wait-loc: seen; camera-home: PASS), 1 failed
+or refused, 2 usage.
 """
 import argparse
+import asyncio
 import json
 import math
 import os
@@ -44,10 +53,13 @@ sys.path.insert(0, str(HERE))
 ROOT = HERE.parent
 if str(ROOT / "hive_agent") not in sys.path:  # the agent package is used from the checkout, not installed
     sys.path.insert(0, str(ROOT / "hive_agent"))
+import camera_home  # noqa: E402
 import car_params  # noqa: E402
 import fleet  # noqa: E402
 import observer_place  # noqa: E402
-from hive_agent.act.agenticros import GUARD_TIMED_TOPIC, SeqSource  # noqa: E402
+from hive_agent.act.agenticros import GUARD_TIMED_TOPIC, AgenticRosError, SeqSource  # noqa: E402
+from hive_agent.body import BodyLoadError, load_body  # noqa: E402
+from hive_agent.teach import model as teach_model, store as teach_store  # noqa: E402
 
 MAP, BASE, LASER = "map", "base_footprint", "laser"
 NAV_ACTION = "/navigate_to_pose"
@@ -368,6 +380,44 @@ def cmd_route_window(args, environ, stdin, write):
     return 0
 
 
+def take_snapshot(root, robot, profile, body, log_dir, environ):
+    """PNG bytes of one snapshot of robot's camera through its generated AgenticROS config (read only: no motion)."""
+    from hive_agent.core.instance import default_car_factory
+    factory = default_car_factory(root, robot, profile, body, log_dir, environ)
+
+    async def once():
+        async with factory() as client:
+            return (await client.snapshot()).data
+    return asyncio.run(once())
+
+
+def cmd_camera_home(args, environ, stdin, write):
+    root = Path(args.root)
+    try:
+        profile = fleet.resolve_profile(environ, root / ".env")
+        body = load_body(root / "robots", args.robot, profile)
+        view = teach_store.load_view(root, profile)
+    except (fleet.FleetError, BodyLoadError, teach_model.ArenaDataError) as exc:
+        raise Refused(str(exc)) from exc
+    log_dir = root / "runs" / "camera_home" / profile / args.robot
+
+    def snapshot():
+        try:
+            return take_snapshot(root, args.robot, profile, body, log_dir, environ)
+        except (AgenticRosError, OSError) as exc:
+            raise camera_home.HomeError(f"no snapshot of {args.robot}'s camera: {exc}") from exc
+    try:
+        doc = camera_home.home(root, profile, args.robot, body, view, snapshot, root / "runs", log_dir)
+    except camera_home.HomeError as exc:
+        raise Refused(str(exc)) from exc
+    _write_doc(args.out, doc)
+    write(json.dumps(doc))
+    if doc["verdict"] != "PASS":
+        raise Refused(doc["why"])
+    write(f"camera-home {args.robot}: PASS against {doc['reference']['what']} (epoch {doc['epoch']}): {doc['why']}")
+    return 0
+
+
 def parser():
     p = argparse.ArgumentParser(prog="operator_tools.py", description=__doc__.splitlines()[0])
     p.add_argument("--root", default=str(fleet.DEFAULT_ROOT),
@@ -392,6 +442,9 @@ def parser():
     s.add_argument("--margin-deg", type=float, default=10.0)
     s.add_argument("--range-margin", type=float, default=0.3)
     s.add_argument("--zone-buffer", type=float, default=0.3)
+    s = sub.add_parser("camera-home")
+    s.add_argument("robot")
+    s.add_argument("--out")
     return p
 
 
@@ -410,7 +463,7 @@ def main(argv=None, environ=None, stdin=None, write=None):
         print(f"{args.cmd}: --timeout must be > 0 s", file=sys.stderr)
         return 2
     command = {"goto": cmd_goto, "confirm": cmd_confirm, "wait-loc": cmd_wait_loc,
-               "route-window": cmd_route_window}[args.cmd]
+               "route-window": cmd_route_window, "camera-home": cmd_camera_home}[args.cmd]
     try:
         return command(args, os.environ if environ is None else environ, stdin or sys.stdin, write or _print_line)
     except Refused as exc:
