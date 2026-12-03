@@ -442,7 +442,7 @@ def test_bodies_written_by_hand_as_yaml_text_load(tmp_path):
 
 # ---------------------------------------------------------------- the real robots/ files
 
-REAL = {"camera_01": ("camera_post", ("capture_image", "inspect_area")),
+REAL = {"camera_01": ("camera_post", ("capture_image", "inspect_area", "search_object", "approach_object")),  # A13
         "lidar_01": ("lidar_post", ("scan_route", "navigate_to", "map_area")),  # A6: navigate_to, A7: map_area
         "gripper_01": ("dropoff_zone", ("pick_object", "place_object", "navigate_to"))}  # A10: navigate_to (tracked)
 

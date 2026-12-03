@@ -1213,7 +1213,12 @@ SPEC_BODY = {
 SPEC_GROUPS = {
     "camera_01": (["camera"], ["drive"], ["read", "check_fresh", "snapshot", "timed_move", "stop", "wait"],
                   {"capture_image": ["check_fresh", "snapshot", "camera.topic", "camera.type"],
-                   "inspect_area": ["check_fresh", "snapshot", "camera.topic", "camera.type"]}),
+                   "inspect_area": ["check_fresh", "snapshot", "camera.topic", "camera.type"],
+                   # A13: the camera car turns and drives on a fresh sighting of its target
+                   "search_object": ["read", "check_fresh", "snapshot", "timed_move", "stop", "wait",
+                                     "camera.topic", "camera.type"],
+                   "approach_object": ["read", "check_fresh", "snapshot", "timed_move", "stop", "wait",
+                                       "camera.topic", "camera.type"]}),
     # A6: the nav primitives; navigate_to does not list the footprint or the mount (only the emulated overlay knows
     # them on the laptop): scripts/nav_params.py refuses to start the nav stack while one is unknown
     "lidar_01": (["lidar"], ["drive"],
