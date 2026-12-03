@@ -1,7 +1,7 @@
 # FABLE_PROMPTS — the phase plan
 
 This file holds the plan as it was pasted into the build sessions, verbatim. It is INCOMPLETE: only
-the preamble (v1 and v1.2) and the phases below (A0, A0E, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11) have been pasted so far. Later phases are appended here,
+the preamble (v1 and v1.2) and the phases below (A0, A0E, A1, A2, A3, A4, A5, A6, A7, A9, A10, A11, A13) have been pasted so far. Later phases are appended here,
 unchanged, when they are pasted. Nothing in this file is written from memory, and no phase is invented.
 
 Phase ids: the pasted phase texts carry no id. The first is filed as "A0" because the preamble and
@@ -1002,4 +1002,111 @@ h. 5 picks + 3 places on the real cars (MOTION REQUEST each), the operator watch
 
 NEVER: report held because a close command was sent; publish anything through the peer session; retry a pick after
 uncertain without new evidence; leave calibration marks in the arena during a trial.
+```
+
+## Phase A13 — The camera car on its own: prompts in, verified moves out (id pasted)
+
+```text
+PHASE A13 — The camera car on its own: prompts in, verified moves out
+
+TASK: Let an operator test camera_01's agent alone with free-form requests. A console turns a typed request into one
+option from a closed list of what the car can do right now, runs it through the car's instance like any goal, and prints
+the verified outcome. Two new camera-steered skills give the car something to do beyond looking: search_object (turn in
+place until the camera sees the object) and approach_object (drive up to a seen object and stop at a taught standoff,
+steering by the camera alone). Moving the camera car invalidates its post-relative teach until the operator puts it back
+and a home check passes. The Executive is not involved (its catalog drops unknown skills); Hive and hive-system do not
+change in this phase.
+
+CONTEXT YOU MUST LOAD FIRST: robots/camera_01.yaml (primitives read, check_fresh, snapshot, timed_move, stop, wait;
+localization none) and its overlays; hive_agent/hive_agent/skills/{camera.py,vision.py,step_plan.py,base.py,
+registry.py,pickplace.py (the peer verification through camera_01)}; core/{instance.py,report.py,health.py};
+llm/client.py (choose: the model only picks one of our option ids; a fallback is labelled fallback); teach/{cli.py,
+store.py,model.py}; scripts/{skill_goal.py,operator_tools.py,fleet_up.sh,emu_ctl.py}; hive_car_emulator/camera.py
+(it renders from the car's current pose); arena/arena.laptop.yaml perception.inspect_area (labels, HSV profiles);
+$HIVE/backend/hive_exec/fleet_report.py (unknown skills are dropped on parsing). Before coding, write down: the option
+list a request can map to, both skills' loops and stop rules, and everything the camera pose epoch invalidates.
+
+METHOD — in order:
+1. CAMERA POSE EPOCH. Any motion of a robot whose camera teach depends on where it stands (a timed_move of camera_01)
+   starts a new camera pose epoch, persisted under runs/ and readable by every instance on this machine, as the SLAM
+   epoch is for places. Teach that depends on where the camera stands (areas, the floor homography) records its epoch;
+   from another epoch it does not hold: inspect_area and capture_image reject `camera_moved` and the fleet report shows
+   them ready false with that code; a peer verification through that camera (A11 pick / place) is unverifiable, never
+   guessed. `operator_tools.py camera-home <robot>`: I put the car back on its mark; it takes a fresh snapshot and
+   matches it against the reference image of the current teach (features + homography); within perception.camera_home
+   (max_offset_px, min_matches) it restores the teach's epoch, else it refuses with the measured offset. Nothing else
+   clears it.
+2. search_object(label). Precheck: the label has a colour profile on this profile; camera fresh; car stationary (guard
+   idle). Loop: a snapshot newer than the last move; whole-frame blobs of the label (perception.search_object
+   min_blob_px). One blob: turn steps toward it, re-looking after each, until it is within center_tol_px → succeeded
+   {label, found: true, bearing_rad, center_err_px, bottom_row, image_ref} + an object_seen observation with
+   camera-relative attrs and no location_id or arena xy (the car has moved). Several blobs → failed ambiguous_object.
+   None → one turn of step_deg in place (timed_move at the turn floor), settle, look again, up to max_steps (nominally
+   one full turn; the angle is commanded, not measured, and the result says so) → failed object_not_present. Camera
+   stale mid-loop → uncertain SENSOR_STALE. Never a forward move.
+3. approach_object(label). Precheck: exactly one blob of the label in a fresh snapshot (several → ambiguous_object, none
+   → object_not_present) and a taught stop for this camera (else not_ready approach_untaught). Loop: a snapshot newer
+   than the last move → the blob → its bottom row at the taught stop row (within tolerance): stop; off centre by more
+   than center_tol_px: a turn step toward it; else a forward step (timed_move at the floor speed, step_s, shorter as the
+   bottom row nears the stop row). No step without a fresh sighting: lost blob → stop, failed target_lost.
+   max_steps / max_elapsed_s → aborted. Verify after the stop: car stationary, a fresh snapshot, bottom row in
+   [stop_row - tol_before, stop_row + tol_past] and centred → succeeded {label, reached: true, bottom_row,
+   center_err_px, image_ref}; past the stop by more than tol_past → failed overshoot. A cancel stops the car through
+   the guard and ends canceled.
+4. TEACH THE STOP: `hive-agent teach approach <robot> --standoff-m <d>`: I put an object of a profiled colour with its
+   near edge d m ahead of the car's front, centred; it detects the blob and stores {stop_row, d, image_ref} with evidence
+   emulated or observed. It depends only on how the camera is mounted, not on the epoch. On the laptop the self-check
+   places the block through the emulator control channel (test harness) and passes d.
+5. BODY, REPORT, POLICY: camera_01's body serves search_object and approach_object (requires snapshot, timed_move,
+   camera.topic); the fleet report lists them with ready / code / reason; perception.search_object, .approach_object
+   and .camera_home in both arena files (policy: the desktop's starting values copied from the laptop, reviewed in the
+   CAM session). Each new skill gets a worst-case elapsed bound from those values (A4's rule).
+6. CONSOLE: scripts/agent_console.py <robot_id>, an operator test tool, not a mission path (only the Executive assigns
+   fleet work). For each line I type it:
+   - builds the options from this robot's fleet report and teach right now: search_object per profiled label;
+     approach_object per label (when the stop is taught); "find X and drive up to it" (search then approach, one
+     option); inspect_area per taught area x label; capture_image per taught area; and `none` ("this car can't do
+     that"). Unready options stay listed with their code, so a reply can say why;
+   - lets the model pick one (LlmClient.choose with a new prompt "command": an operator's request, not a failure); the
+     fallback is a deterministic parser (find / look for / where is → search; drive up to / approach / go to it →
+     approach, "it" = the last label found in this console; is there / check → inspect; picture / photo → capture;
+     anything else → none);
+   - prints the request, the option, its source (llm | fallback) and rationale; `none` prints the body fact that rules
+     it out (no gripper, localization none, no lidar) and sends nothing;
+   - on the desktop profile prints `MOTION REQUEST: <robot> <option> <max speed> <max duration>` before an option
+     that moves, and waits for "go";
+   - runs each step as a goal to /<robot>/execute_skill (skill_goal.py's path: a fleet_control reset opens the run),
+     stops at the first step that does not succeed, prints feedback and the outcome; Ctrl+C or the line "stop"
+     cancels the running goal;
+   - logs every turn (request, options, choice, steps, outcomes, image refs) to runs/console/<stamp>.jsonl.
+
+SELF-CHECK — LAPTOP (paste output; emulated cars, `scripts/fleet_up.sh --conformance --robot camera_01`):
+a. Unit tests, bad cases first: a step without a fresh sighting refused; a lost blob stops; two blobs ambiguous; no
+   taught stop not_ready; inspect_area across a camera epoch refused camera_moved; a peer verification across it
+   unverifiable; the console never sends a goal its option list did not hold; `none` sends nothing.
+b. Thresholds from a pilot, committed to DECISIONS before the gated runs: search centring tolerance, approach stop error.
+c. Search: red_block placed behind the car (emulator control): found and centred, truth bearing within the tolerance.
+   Only a green block in the field: object_not_present after the sweep, and the guard log holds no forward move.
+d. Approach, 5 runs from different start bearings and distances: stop distance vs truth within the committed error. The
+   block moved out of view mid-approach: target_lost, truth shows the car stopped within the guard's deadman + 0.5 s.
+   Two red blocks in view: ambiguous_object, no motion. A cancel mid-approach: canceled, the car stopped.
+e. Home: after a search, inspect_area refused camera_moved; set_pose back to the start mark: camera-home PASS and
+   inspect_area works; set_pose 0.10 m off: camera-home refused with its offset.
+f. Console transcript, fallback (no LLM key): "find the red box", "drive up to it", "is there a red block in the work
+   area" (camera_moved; after camera-home found or absent per truth), "take a picture of the work area", "pick up the
+   red box", "go to the drop-off zone", "map the arena" (the last three none, each with its body fact). With an LLM
+   key set: the same requests plus five free ones; every choice is in the option list.
+g. Hive still reads the report: camera_01's status reply through $HIVE/backend/hive_exec/fleet_report.py drops the two
+   new skills and keeps inspect_area / capture_image with their camera_moved code.
+h. Regressions: a2_selfcheck.sh; A11's pick/place tests; the full suite; check_isolation.sh; the rule-7 grep.
+SELF-CHECK — DESKTOP (the CAM session; replayed by Phase D only if the camera hardware changed):
+i. On the real camera car: the stop taught; search with the box behind the car found and centred, the operator
+   confirming; approach 5 runs, the stop distance measured with a tape against the taught standoff; lost target, two
+   red boxes, a green decoy and a cancel as in c-d, the operator confirming each stop.
+j. camera-home on the real mark: PASS after a re-placement, refused with the car 10 cm off.
+k. The console with the operator's own prompts: the transcript; every motion behind a MOTION REQUEST and "go".
+
+NEVER: move the car without a fresh sighting of its target; let an option the list did not hold reach the instance;
+report found or reached from a command instead of a fresh image; clear camera_moved without the home check; send these
+skills through the Executive; edit Hive or hive-system.
 ```
