@@ -30,7 +30,8 @@ No usable VO at the start: open loop, a timed move at the self-measured rate (cr
 the coast), status unverified (nothing measured the result), labelled open_loop.
 Depth bumper (any forward drive, both modes): the newest perception state's clearance ahead (corridor or view basis),
 less the body's front offset and what the robot moved since that frame, must stay above behavior.margin_m
-(policy) + |rate| x the self-measured coast; else stop, status stopped, reason bumper. A missing, failed or stale
+(policy) + |rate| x the self-measured coast; else stop, status stopped, reason bumper. A state without a usable clearance counts like a late one (the newest usable state stands in within the stale
+bound). A missing, failed or stale
 state (bumper_stale_periods state periods) is a blind bumper: a forward drive is refused or stopped (bumper_blind).
 """
 from __future__ import annotations
@@ -192,6 +193,7 @@ class Behavior:
             + pol["behavior.max_corrections"] * pol["calibration.settle_max_s"]
         self.hist = deque(maxlen=400)       # (stamp, progress, heading) of every VO reading of the behaviour
         self.seen = deque(maxlen=400)       # (frame stamp, progress at it, gap ahead) of every depth frame of a drive
+        self.last_ok = None                 # the newest usable perception state (a clearance on a floor fit)
         self.progress, self.heading = 0.0, 0.0
         if self.mode == CLOSED:
             self.r_prev = np.array(vo.rot, dtype=float).reshape(3, 3)
@@ -276,7 +278,15 @@ class Behavior:
         return self.kind == TURN or self.leg_dir > 0
 
     def _bumper_check(self, now, percept, rate_abs, open_travel=None):
-        """None when the bumper allows going on, else (status reason)."""
+        """None when the bumper allows going on, else (status reason). A state without a usable clearance (no floor
+        fit in that frame) counts like a late one: the newest usable state stands in while it is within
+        behavior.bumper_stale_periods (what the robot moved since its frame is taken off as for any state); after that
+        the bumper is blind. At the real camera car single frames lost the floor fit in motion (white sheet) and
+        stopped every move with 0.37-0.65 m clear."""
+        if percept is not None and percept.ok:
+            self.last_ok = percept
+        elif self.last_ok is not None and _percept_problem(self.last_ok, now, self.bumper_stale_s) is None:
+            percept = self.last_ok
         problem = _percept_problem(percept, now, self.bumper_stale_s)
         self.bumper["blind"] = problem
         if problem:

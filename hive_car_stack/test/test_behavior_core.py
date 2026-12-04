@@ -252,6 +252,26 @@ def test_a_pulsed_behaviour_moves_in_short_pulses_and_ends_within_tolerance(kind
     assert st["pulses"] == beh.pulses
 
 
+def test_single_frames_without_a_floor_fit_do_not_blind_the_bumper():
+    """B3, the real camera car on a white sheet: every third state lost its floor fit in motion. The newest usable
+    state stands in within behavior.bumper_stale_periods, so the drive goes on; a lasting loss still stops it."""
+    def flicker(t, robot):
+        frame = max(0.0, t - 0.1)
+        if int(round(t * 5)) % 3 == 0:
+            return core.Percept(t, frame, 0.1, None, "corridor", False, "no floor fit: one frame")
+        return core.Percept(t, frame, 0.1, 3.0, "corridor", True)
+    beh, _ = run("drive", 0.5, Robot(), percept_fn=flicker)
+    assert beh.status == core.SUCCEEDED, (beh.status, beh.reason, beh.bumper)
+
+    def lost_for_good(t, robot):
+        frame = max(0.0, t - 0.1)
+        if t > 1.5:
+            return core.Percept(t, frame, 0.1, None, "corridor", False, "no floor fit")
+        return core.Percept(t, frame, 0.1, 3.0, "corridor", True)
+    beh, _ = run("drive", 2.0, Robot(), percept_fn=lost_for_good)
+    assert beh.status == core.FAILED and beh.reason == "bumper_blind"
+
+
 def test_bumper_going_blind_stops_a_drive():
     def blind_after(t, robot):
         if t > 2.0:
