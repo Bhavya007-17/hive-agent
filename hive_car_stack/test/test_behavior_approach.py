@@ -12,7 +12,7 @@ from test_behavior_core import FWD, UP, cfg as b3_cfg, rot_about
 
 LEFT = np.cross(UP, FWD)
 APPROACH_POLICY = {"approach.range_tol_m": 0.10, "approach.bearing_tol_deg": 10.0, "approach.turn_first_deg": 15.0,
-                   "approach.slow_m": 0.4}
+                   "approach.slow_m": 0.4, "approach.stall_pulses": 3}
 
 
 def cfg(**over):
@@ -27,8 +27,9 @@ class Robot2D:
     the robot drives (each wheel above its own floor then)."""
 
     def __init__(self, obj, gain_v=0.65, gain_w=0.48, tau=0.15, v_floor=0.13, w_floor=1.2, latency=0.06,
-                 min_range=0.0):
+                 min_range=0.0, held_after=None):
         self.obj, self.min_range = obj, min_range   # min_range: the depth returns nothing closer (real D4xx ~0.18 m)
+        self.held_after = held_after                # from then on something the depth does not see holds the robot
         self.x = self.y = self.yaw = self.v = self.w = 0.0
         self.cmd = (0.0, 0.0)
         self.gv, self.gw, self.tau, self.vf, self.wf, self.latency = gain_v, gain_w, tau, v_floor, w_floor, latency
@@ -37,6 +38,10 @@ class Robot2D:
         self.closest = math.inf
 
     def step(self, t, dt):
+        if self.held_after is not None and t >= self.held_after:
+            self.v = self.w = 0.0
+            self.hist.append((t, self.x, self.y, self.yaw))
+            return
         cv, cw = self.cmd
         driving = abs(cv) >= self.vf
         tv = self.gv * cv if driving else 0.0
@@ -251,4 +256,22 @@ def test_the_agents_wait_covers_the_approachs_own_timeout(pulse_s, rng):
     node = core.start_approach(0.35, "red box", c, 0.1, robot.vo(0.0), robot.percept(0.0, 0.1),
                                robot.track(0.0, 0.1), "idle", "b1")
     assert CarRuntime(None, c, None)._approach_timeout(rng, 0.35) >= node.timeout_s
+
+
+def test_a_pulsed_approach_held_by_what_the_depth_does_not_see_stops_stalled():
+    """B4's laptop gate: a crate corner beside the car's front held it; the depth saw 2.3 m clear and the approach
+    pulsed against it until its 210 s timeout. approach.stall_pulses pulses in a row that neither moved the robot
+    behavior.rest_m nor turned it behavior.rest_deg stop it: stopped, stalled."""
+    c = cfg()
+    c["policy"] = {**c["policy"], "behavior.pulse_s": 0.3}
+    beh, robot, _ = run(Robot2D((2.0, 0.1), held_after=4.0), c, until=200.0)
+    assert (beh.status, beh.reason) == (core.STOPPED, "stalled")
+    assert robot.hist[-1][0] < 4.0 + 20.0                      # seconds after the hold, not the node's timeout
+
+
+def test_a_pulsed_approach_that_moves_is_never_stalled():
+    c = cfg()
+    c["policy"] = {**c["policy"], "behavior.pulse_s": 0.3}
+    beh, _, _ = run(Robot2D((1.6, 0.3)), c, until=120.0)
+    assert beh.status == core.SUCCEEDED and beh.stalled == 0, (beh.status, beh.reason)
 

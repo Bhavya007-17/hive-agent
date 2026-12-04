@@ -28,7 +28,7 @@ BEHAVIOR_POLICY = ("state_hz", "control_hz", "turn_tol_deg", "drive_tol_m", "hea
                    "vo_stale_periods", "bumper_stale_periods", "max_corrections", "timeout_factor", "rest_m",
                    "rest_deg", "margin_m", "pulse_s")
 CALIBRATION_POLICY = ("rest_s", "settle_max_s", "max_age_h")
-APPROACH_POLICY = ("range_tol_m", "bearing_tol_deg", "turn_first_deg", "slow_m")   # B4: the approach behaviour
+APPROACH_POLICY = ("range_tol_m", "bearing_tol_deg", "turn_first_deg", "slow_m", "stall_pulses")   # B4: the approach behaviour
 
 
 class BehaviorConfigError(ValueError):

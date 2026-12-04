@@ -16,6 +16,7 @@ policy:
     bearing_tol_deg: {value: 10, why: "facing it: the object's centre within 10 deg of the optical axis, a seventh of a 69 deg field of view (Phase B4)"}
     turn_first_deg: {value: 15, why: "an object more than 15 deg off centre is turned toward in place before the approach drives, so it stays in view (Phase B4)"}
     slow_m: {value: 0.4, why: "the approach slows from its cruise level to the floor speed over its last 0.4 m before stop_m (Phase B4)"}
+    stall_pulses: {value: 3, why: "an approach in pulses stops (stopped, stalled) after 3 pulses in a row that neither moved the robot behavior.rest_m nor turned it behavior.rest_deg: something the depth does not see holds it (B4 laptop gate: a crate corner beside the front, 210 s to the timeout); 3 so that one pulse lost to a VO hiccup or a slipping wheel is not a stall (Phase B4)"}
   mission:
     time_budget_s: {value: 300, why: "a mission ends within 5 min: one supervised run with a hand near the power switch (Phase B0)"}
     radius_m: {value: 4.0, why: "no point of a mission's path farther than 4 m from where the robot started, within the operator's reach (Phase B0)"}

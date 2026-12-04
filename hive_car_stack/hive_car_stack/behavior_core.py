@@ -579,7 +579,9 @@ class Approach:
     the approach, at most behavior.max_corrections), else failed tolerance. A lost track (lost, gone or older than
     behavior.bumper_stale_periods state periods): stop, rest, then one detection of the query (redetect_needed: the
     node detects and re-seeds the track, then calls redetected); none: failed target_lost. VO lost: stop, failed
-    vo_lost. The depth bumper guards every forward command as in drive (stopped, bumper)."""
+    vo_lost. The depth bumper guards every forward command as in drive (stopped, bumper). In pulses,
+    approach.stall_pulses pulses in a row that neither moved the robot behavior.rest_m nor turned it behavior.rest_deg
+    (VO, at rest after each) end it: stopped, stalled (something the depth does not see holds it)."""
 
     def __init__(self, stop_m, query, cfg, now, vo, ident):
         self.kind, self.target, self.query, self.cfg, self.ident = APPROACH, float(stop_m), query, cfg, ident
@@ -614,6 +616,9 @@ class Approach:
         self.final = None
         self.last_track = None
         self.stop_vo_stamp = None
+        self.stall_pulses = pol.get("approach.stall_pulses")
+        self.stalled = 0            # pulses in a row that moved and turned the robot under the rest thresholds
+        self.pulse_from = None      # (progress, heading) where the current pulse began
         self.bumper = {"basis": cfg["bumper"]["basis"], "reference": cfg["bumper"]["reference"], "gap_m": None,
                        "stop_m": None, "blind": None}
         self.hist = deque(maxlen=600)   # (stamp, forward progress, heading)
@@ -649,6 +654,17 @@ class Approach:
     _rate = Behavior._rate
     _progress_at = Behavior._progress_at
     _remembered_gap = Behavior._remembered_gap
+
+    def _pulse_stalled(self):
+        """True once approach.stall_pulses pulses in a row moved the robot under behavior.rest_m and turned it under
+        behavior.rest_deg (this one judged now, at rest)."""
+        if not self.stall_pulses or self.pulse_from is None:
+            return False
+        moved = abs(self.progress - self.pulse_from[0])
+        turned = abs(self.heading - self.pulse_from[1])
+        still = moved < self.pol["behavior.rest_m"] and turned < math.radians(self.pol["behavior.rest_deg"])
+        self.stalled = self.stalled + 1 if still else 0
+        return self.stalled >= self.stall_pulses
 
     def _at_rest(self, now):
         rest_s = self.pol["calibration.rest_s"]
@@ -787,7 +803,7 @@ class Approach:
                 return STOP
         if self.pulse_s:
             if self.pulse_t0 is None:
-                self.pulse_t0 = now
+                self.pulse_t0, self.pulse_from = now, (self.progress, self.heading)
             elif now - self.pulse_t0 >= self.pulse_s:
                 self._stop(now, "pulse")   # rest, then the next pulse (_step_stopped)
                 return STOP
@@ -830,6 +846,9 @@ class Approach:
             self._finish(STOPPED, "bumper")
             return None
         if self.end_reason == "pulse":   # the pulse is over and the robot rests: the next one (not a correction)
+            if self._pulse_stalled():
+                self._finish(STOPPED, "stalled")
+                return None
             self.pulses += 1
             self.phase, self.settle_since, self.end_reason, self.pulse_t0 = CRUISE, None, None, None
             return None
