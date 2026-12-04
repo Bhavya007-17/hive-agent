@@ -1388,3 +1388,63 @@ GATE:
 
 NEVER: ask me to measure; write the overlay from commanded values; a forward move with the bumper blind.
 ```
+
+## Phase B4 — The model drives: agent loop + find_object (id pasted)
+
+```text
+PHASE B4 — The model drives: agent loop + find_object
+
+TASK: A goal in words ("find the red box") → the robot explores until it has the object in view, drives up to it and
+stops facing it, choosing each next step itself.
+
+LOAD FIRST: hive_agent/hive_agent/llm/client.py (keep choose() for map_area's explore choice);
+core/{instance.py,skills.py,report.py}; skills/{base.py,registry.py,seek.py}; scripts/agent_console.py; the B2 and B3
+services and state; arena/policy.yaml; $HIVE/backend/hive_exec/fleet_report.py (it drops unknown skills until B7).
+
+BUILD:
+1. llm/client.py: call_tools(messages, tools). OpenAI-compatible tool calling, temperature 0, schema-validated
+   arguments, one repair, a timeout. Log the model id, latency, tokens and prompt sha, with keys redacted as today.
+2. hive_agent/hive_agent/agent/:
+   - tools.py builds the tool list from the body's capabilities. Camera + depth + drive gives: look(),
+     scan(step_deg), turn(deg), drive(m), explore(heading_deg, max_m), approach(detection_id, stop_m), stop(),
+     finish(detection_id), give_up(reason). LiDAR and gripper tools come from the same builder in B5 and B6.
+   - safety.py checks every call before it runs: caps; a clear corridor for any forward move; distance from start
+     ≤ radius; path ≤ budget; elapsed ≤ budget; fresh perception; VO ok for closed-loop moves.
+   - loop.py:
+     - the system prompt holds the body summary (capabilities, self_measured values, limits), the goal and the rules
+       (one tool per reply; success only through finish);
+     - each turn the model gets: the goal, elapsed time vs. budget, the VO pose, the last result, detections for the
+       query (bearing, range, colour check), free space by sector, and a visited summary (0.25 m cells and headings
+       already scanned, in the VO frame);
+     - at most the policy's number of steps.
+   - fallback.py: the same tools without a model. It scans; approaches the best detection; otherwise it explores
+     toward the most open, least-visited sector. It is used when there is no model or after two invalid replies, and
+     is labelled fallback.
+3. approach (in the behaviour node): the tracker on the detection; steering on bearing; speed from range; a stop at
+   stop_m by depth. A lost target: stop, detect once more, else target_lost.
+4. skills/find_object.py, the ExecuteSkill skill `find_object` with params {query, stop_m?}:
+   - runs the loop;
+   - verifier: the car is stationary; a fresh detection passes the query (colour check included);
+     range ≤ stop_m + tol; |bearing| ≤ tol;
+   - result: {found, object {query, label, range_m, bearing_deg, xy_odom, image_ref, detector}, steps,
+     source model|fallback}, plus an object_seen observation with new keys only;
+   - registered for any body with camera + depth + drive (registry.py).
+5. scripts/agent_console.py:
+   - free text → the robot's goal: find_object for "find / look for / where is …"; anything else runs the loop with
+     the text as its goal and the tools as its only actions;
+   - one MISSION REQUEST, then "go";
+   - prints every step live (tool, args, result);
+   - "stop" or Ctrl+C cancels and stops the car.
+
+GATE:
+- laptop: loop unit tests with a scripted fake model refuse: a call outside the tool list; a forward move into a
+  blocked corridor; finish without a passing verifier (the loop then continues). Emulator smoke: a box behind a wall,
+  out of the first view → found, once with the model and once with fallback.
+- desktop, the real cam car, hand near power:
+  - 5 runs, car and box placed anywhere by me, the box out of first view in ≥ 3 of them: found, and stopped facing
+    it (the verifier image plus my yes/no), with steps and time per run;
+  - one run with only a green box: it ends not found within budget without touching anything.
+  Paste the console transcripts.
+
+NEVER: a fixed search script presented as the model; "found" from a stale frame; asking me where the box is.
+```
