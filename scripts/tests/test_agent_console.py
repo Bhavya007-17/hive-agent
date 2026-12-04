@@ -1,0 +1,117 @@
+"""scripts/agent_console.py (Phase B4): a goal in words becomes find_object or pursue_goal; a real car gets one
+MISSION REQUEST and nothing is sent without "go"; the loop's steps are printed live from the attempt log."""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import agent_console as ac  # noqa: E402
+import timeouts_check as tc  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize("text,skill,params", [
+    ("find the red box", "find_object", {"query": "red box"}),
+    ("Find a red box!", "find_object", {"query": "red box"}),
+    ("look for the green block", "find_object", {"query": "green block"}),
+    ("where is the red box?", "find_object", {"query": "red box"}),
+    ("where's my red box", "find_object", {"query": "red box"}),
+    ("please find the red box", "find_object", {"query": "red box"}),
+    ("turn around and tell me what you see", "pursue_goal", {"goal": "turn around and tell me what you see"}),
+    ("is there a red box here?", "pursue_goal", {"goal": "is there a red box here?"}),
+    ("find 42", "pursue_goal", {"goal": "find 42"}),          # no words to look for: a free-text goal
+])
+def test_goal_of(text, skill, params):
+    assert ac.goal_of(text) == (skill, params)
+
+
+def test_stop_m_goes_into_find_object_only():
+    assert ac.goal_of("find the red box", 0.5) == ("find_object", {"query": "red box", "stop_m": 0.5})
+    assert ac.goal_of("drive a square", 0.5) == ("pursue_goal", {"goal": "drive a square"})
+
+
+class Lines:
+    def __init__(self, *lines):
+        self.lines = list(lines)
+
+    def next(self):
+        return self.lines.pop(0) if self.lines else None
+
+    def poll_stop(self):
+        return False
+
+
+def console(tmp_path, *lines, hardware=False, due=None, calibrate_ok=True):
+    env = tc.env_of(REPO, "laptop", "camera_01")
+    said, sent, calibrated = [], [], []
+
+    def runner(skill, params, timeout_s, step_dir, should_cancel):
+        sent.append((skill, params, timeout_s))
+        return {"status": "succeeded", "result": {"found": True, "steps": 7, "source": "fallback",
+                                                  "object": {"label": "box", "query": "red box", "range_m": 0.38,
+                                                             "bearing_deg": 1.5, "xy_odom": [1, 2],
+                                                             "image_ref": "x.jpg"}}}
+    c = ac.Console("camera_01", "laptop", env, runner=runner, lines=Lines(*lines), say=said.append,
+                   log_path=tmp_path / "console.jsonl", tty=False, hardware=hardware, due=lambda: due,
+                   calibrate=lambda d: calibrated.append(d) or calibrate_ok)
+    c.run()
+    return said, sent, calibrated, [json.loads(x) for x in (tmp_path / "console.jsonl").read_text().splitlines()]
+
+
+def test_bad_a_real_car_without_go_sends_nothing(tmp_path):
+    said, sent, _, log = console(tmp_path, "find the red box", "yes", hardware=True)
+    assert sent == [] and "no go: nothing sent" in said
+    request = [s for s in said if s.startswith("MISSION REQUEST:")]
+    assert len(request) == 1 and log[0]["go"] is False
+    assert request[0].startswith("MISSION REQUEST: camera_01 find_object {query: red box} v<=")
+    assert " w<=" in request[0] and " r<=" in request[0] and request[0].endswith(
+        "— hand near the power switch (the cars have no cmd_vel timeout)")
+
+
+def test_a_real_car_runs_after_go_and_a_due_calibration_runs_inside_the_mission(tmp_path):
+    said, sent, calibrated, log = console(tmp_path, "find the red box", "go", hardware=True, due="no calibration")
+    request = [s for s in said if s.startswith("MISSION REQUEST:")][0]
+    assert "self-calibration, then find_object" in request
+    assert len(calibrated) == 1 and sent[0][:2] == ("find_object", {"query": "red box"})
+    assert any(s.startswith("FOUND box (red box): 0.38 m") and "fallback" in s for s in said)
+    assert log[0]["go"] is True and log[0]["outcome"]["status"] == "succeeded"
+
+
+def test_bad_a_failed_calibration_sends_no_goal(tmp_path):
+    said, sent, _, _ = console(tmp_path, "find the red box", "go", hardware=True, due="stale", calibrate_ok=False)
+    assert sent == [] and "self-calibration failed: the goal is not sent" in said
+
+
+def test_an_emulated_robot_needs_no_request_and_the_timeout_is_the_skills_bound(tmp_path):
+    said, sent, _, _ = console(tmp_path, "look for the red box")
+    assert not any(s.startswith("MISSION REQUEST") for s in said)
+    env = tc.env_of(REPO, "laptop", "camera_01")
+    assert sent[0][2] == ac.fo.elapsed_bound(env) + ac.MARGIN_S
+
+
+def test_steps_are_printed_from_the_attempt_log(tmp_path):
+    runs = tmp_path / "runs"
+    goal_log = tmp_path / "skill_goal.log"
+    goal_log.write_text("reset: run skill-goal-1\n")
+    attempt = runs / "skill-goal-1" / "skill-goal-1-a1.jsonl"
+    attempt.parent.mkdir(parents=True)
+    lines = [{"kind": "agent_setup", "model": None, "tools": ["look", "scan"], "goal": "find the red box"},
+             {"kind": "mcp", "tool": "ros2_subscribe_once"},
+             {"kind": "agent_step", "k": 1, "source": "fallback", "tool": "drive", "args": {"m": 1.0},
+              "result": {"refused": "blocked", "message": "room for 0.40 m"}},
+             {"kind": "agent_step", "k": 2, "source": "model", "tool": "look", "args": {},
+              "result": {"detections": []}}]
+    attempt.write_text("\n".join(json.dumps(x) for x in lines) + "\n" + '{"kind": "agent_end"')   # a partial line
+    tail = ac.Tail(goal_log, runs)
+    shown = [ac.step_line(r) for r in tail.new_lines()]
+    shown = [s for s in shown if s]
+    assert "no model configured: the deterministic policy (fallback)" in shown[0]
+    assert shown[1] == "   1 [fallback] drive {\"m\": 1.0} -> REFUSED blocked: room for 0.40 m"
+    assert shown[2].startswith("   2 [model] look {} ->")
+    assert tail.new_lines() == []                                       # the partial line waits for its end
+    with attempt.open("a") as fh:
+        fh.write(', "status": "found", "steps": 2}\n')
+    assert tail.new_lines()[0]["kind"] == "agent_end"
