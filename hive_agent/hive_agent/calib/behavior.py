@@ -28,6 +28,7 @@ BEHAVIOR_POLICY = ("state_hz", "control_hz", "turn_tol_deg", "drive_tol_m", "hea
                    "vo_stale_periods", "bumper_stale_periods", "max_corrections", "timeout_factor", "rest_m",
                    "rest_deg", "margin_m", "pulse_s")
 CALIBRATION_POLICY = ("rest_s", "settle_max_s", "max_age_h")
+APPROACH_POLICY = ("range_tol_m", "bearing_tol_deg", "turn_first_deg", "slow_m")   # B4: the approach behaviour
 
 
 class BehaviorConfigError(ValueError):
@@ -86,6 +87,7 @@ def behavior_config(root, robot_id: str, profile: str, now=None) -> dict:
                    "reference": "body_front" if front is not None else "from_camera"},
         "policy": {**{f"behavior.{k}": policy.value(f"behavior.{k}") for k in BEHAVIOR_POLICY},
                    **{f"calibration.{k}": policy.value(f"calibration.{k}") for k in CALIBRATION_POLICY},
+                   **{f"approach.{k}": policy.value(f"approach.{k}") for k in APPROACH_POLICY},
                    "depth_bumper.margin_m": policy.value("depth_bumper.margin_m"),
                    "perception.state_hz": policy.value("perception.state_hz"),
                    "mission.radius_m": policy.value("mission.radius_m")},

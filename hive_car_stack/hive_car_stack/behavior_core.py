@@ -33,6 +33,9 @@ less the body's front offset and what the robot moved since that frame, must sta
 (policy) + |rate| x the self-measured coast; else stop, status stopped, reason bumper. A state without a usable clearance counts like a late one (the newest usable state stands in within the stale
 bound). A missing, failed or stale
 state (bumper_stale_periods state periods) is a blind bumper: a forward drive is refused or stopped (bumper_blind).
+
+B4: approach(stop_m, query) drives up to the object the perception node tracks and stops stop_m from it, facing it
+(class Approach, start_approach; its step also takes the track of the perception state, track_of).
 """
 from __future__ import annotations
 
@@ -509,6 +512,347 @@ class Behavior:
                 "tolerance": show(self.tol), "tolerance_basis": self.tol_basis,
                 "elapsed_s": round(now - self.t0, 3), "bumper": dict(self.bumper),
                 "command": {"cruise": self.cruise, "floor": self.floor, "sign": self.axis_sign}}
+
+
+# ---------------------------------------------------------------------------------------------- B4: approach
+APPROACH = "approach"
+REDETECT = "redetect"
+
+
+@dataclass(frozen=True)
+class Track:
+    """The perception state's track block (hive_agent.perception.core.track_state) as the approach reads it."""
+
+    recv: float                  # local monotonic receive time of the state carrying it
+    state: str | None            # tracking | lost | ... (None: no track in the state)
+    bearing_deg: float | None    # + left
+    range_m: float | None        # |xyz_cam| of the box centre at its inner depth median
+    frame_stamp: float | None    # camera clock, as the VO stamps
+    track_id: str | None = None
+
+
+def track_of(state: dict, recv: float) -> Track | None:
+    """The Track of one hive.perception-state.v1 document, None when it carries no track."""
+    track = (state or {}).get("track") if isinstance(state, dict) else None
+    if not isinstance(track, dict):
+        return None
+    return Track(recv, track.get("state"), track.get("bearing_deg"), track.get("range_m"), track.get("frame_stamp"),
+                 track.get("id"))
+
+
+def _track_problem(track, now, stale_s):
+    if track is None:
+        return "no track in the perception state"
+    if now - track.recv > stale_s:
+        return f"the track is {now - track.recv:.2f} s old (> {stale_s:g} s)"
+    if track.state != "tracking":
+        return f"the track is {track.state}"
+    if track.bearing_deg is None:
+        return "the track has no bearing"
+    return None
+
+
+class Approach:
+    """B4: drive up to a tracked object and stop stop_m from it, facing it (start_approach builds one).
+
+    Steering on the track's bearing (behavior.heading_gain_per_s per rad, within the w cap); a bearing beyond
+    approach.turn_first_deg turns in place first (at least the self-measured turn floor). Speed from range: the
+    self-measured floor at the stop, rising to the cruise level approach.slow_m before it. The stop goes out when the
+    range now (the track's range less what VO moved since its frame) less the speed x (the self-measured coast + the
+    newest reading's age) reaches stop_m; then rest (VO), then a verdict on a track frame newer than the stop: within
+    approach.range_tol_m past stop_m and approach.bearing_tol_deg of centre is succeeded, else a correction (back to
+    the approach, at most behavior.max_corrections), else failed tolerance. A lost track (lost, gone or older than
+    behavior.bumper_stale_periods state periods): stop, rest, then one detection of the query (redetect_needed: the
+    node detects and re-seeds the track, then calls redetected); none: failed target_lost. VO lost: stop, failed
+    vo_lost. The depth bumper guards every forward command as in drive (stopped, bumper)."""
+
+    def __init__(self, stop_m, query, cfg, now, vo, ident):
+        self.kind, self.target, self.query, self.cfg, self.ident = APPROACH, float(stop_m), query, cfg, ident
+        pol, slf = cfg["policy"], cfg["self"]
+        self.pol, self.slf = pol, slf
+        self.up = _up(cfg)
+        z = np.array([0.0, 0.0, 1.0])
+        fwd = z - (z @ self.up) * self.up
+        self.fwd = fwd / np.linalg.norm(fwd)
+        resp = slf["response"]
+        self.v_sign, self.w_sign, self.coast_s = resp["v_sign"], resp["w_sign"], resp["v_coast_s"]
+        self.w_coast_s = resp["w_coast_s"]
+        self.v_cruise, self.v_floor = slf["cruise"]["v_mps"], slf["floor"]["v_mps"]
+        self.v_rate_cruise = slf["cruise"]["v_achieved_mps"]
+        self.w_cruise, self.w_floor = slf["cruise"]["w_radps"], slf["floor"]["w_radps"]
+        self.range_tol, self.bearing_tol = pol["approach.range_tol_m"], math.radians(pol["approach.bearing_tol_deg"])
+        self.turn_first = math.radians(pol["approach.turn_first_deg"])
+        self.slow_m, self.gain = pol["approach.slow_m"], pol["behavior.heading_gain_per_s"]
+        rate_hz = cfg["camera"]["rate_hz"]
+        self.vo_stale_s = pol["behavior.vo_stale_periods"] / rate_hz
+        self.stale_s = pol["behavior.bumper_stale_periods"] / pol["perception.state_hz"]
+        self.bumper_stale_s = self.stale_s   # Behavior._bumper_check reads it
+        self.t0 = now
+        self.mode = CLOSED
+        self.status, self.phase, self.reason = RUNNING, CRUISE, None
+        self.corrections = self.redetects = 0
+        self.redetect_needed = False
+        self.redetect_pending = False
+        self.settle_since = None
+        self.stop_sent = 0
+        self.end_reason = None
+        self.final = None
+        self.last_track = None
+        self.stop_vo_stamp = None
+        self.bumper = {"basis": cfg["bumper"]["basis"], "reference": cfg["bumper"]["reference"], "gap_m": None,
+                       "stop_m": None, "blind": None}
+        self.hist = deque(maxlen=600)   # (stamp, forward progress, heading)
+        self.r_prev = np.array(vo.rot, dtype=float).reshape(3, 3)
+        self.p_prev = np.array(vo.pos, dtype=float)
+        self.last_vo_stamp, self.last_vo_recv = vo.stamp, vo.recv
+        self.progress, self.heading = 0.0, 0.0
+        self.hist.append((vo.stamp, 0.0, 0.0))
+        self.max_redetects = pol["behavior.max_corrections"]
+        self.reseed_at = None   # when the node re-seeded the track (redetected ok)
+        self.timeout_s = None   # set by start_approach from the first range
+
+    # --- readings (forward progress accumulates along the robot's own forward axis, so turning does not count)
+    def _take(self, vo):
+        if vo.stamp <= self.last_vo_stamp:
+            return False
+        rot = np.array(vo.rot, dtype=float).reshape(3, 3)
+        pos = np.array(vo.pos, dtype=float)
+        self.heading += float(_rotvec(self.r_prev.T @ rot) @ self.up)
+        self.progress += float((self.r_prev.T @ (pos - self.p_prev)) @ self.fwd)
+        self.r_prev, self.p_prev = rot, pos
+        self.last_vo_stamp, self.last_vo_recv = vo.stamp, vo.recv
+        self.hist.append((vo.stamp, self.progress, self.heading))
+        return True
+
+    _rate = Behavior._rate
+    _progress_at = Behavior._progress_at
+
+    def _at_rest(self, now):
+        rest_s = self.pol["calibration.rest_s"]
+        if self.settle_since is None or now - self.settle_since < rest_s or len(self.hist) < 2:
+            return False
+        last = self.hist[-1][0]
+        window = [h for h in self.hist if h[0] >= last - rest_s]
+        if len(window) < 2 or window[-1][0] - window[0][0] < rest_s * 0.75:
+            return False
+        prog, head = [h[1] for h in window], [h[2] for h in window]
+        return max(prog) - min(prog) <= self.pol["behavior.rest_m"] and \
+            max(head) - min(head) <= math.radians(self.pol["behavior.rest_deg"])
+
+    def _range_now(self, track):
+        then = self._progress_at(track.frame_stamp)
+        travelled = (self.progress - then) if then is not None else 0.0
+        return track.range_m - max(0.0, travelled)
+
+    # --- outcomes
+    def _finish(self, status, reason=None):
+        self.status, self.reason, self.phase = status, reason, DONE
+
+    def _stop(self, now, end_reason=None, phase=SETTLE):
+        if self.phase not in (SETTLE, REDETECT, DONE):
+            self.phase, self.settle_since, self.end_reason = phase, now, end_reason
+            self.stop_sent = 0
+            self.stop_vo_stamp = self.last_vo_stamp
+
+    def cancel(self, now):
+        if self.status == RUNNING:
+            self._stop(now, "cancelled")
+            self._finish(CANCELLED, "cancelled")
+
+    def redetected(self, ok, why, now):
+        """The node's redetect answer: ok, the track re-seeded on a detection of the query; else target_lost."""
+        self.redetect_pending = False
+        if self.status != RUNNING:
+            return
+        if not ok:
+            self._finish(FAILED, f"target_lost: {why}"[:200])
+            return
+        self.redetects += 1
+        self.reseed_at = now
+        self.phase, self.settle_since, self.end_reason = CRUISE, None, None
+
+    # --- the step
+    def _forward_cmd(self, track):
+        """(v, w) toward the track: turn in place beyond turn_first (at least the turn floor, at most the cruise
+        level), else forward at the range's speed while steering on the bearing (+ bearing = left = + yaw)."""
+        b = math.radians(track.bearing_deg)
+        caps = self.cfg["caps"]
+        w = max(-caps["w_max_radps"], min(caps["w_max_radps"], self.gain * b))
+        if abs(b) > self.turn_first:
+            mag = min(max(abs(w), self.w_floor), max(self.w_cruise, self.w_floor))
+            return 0.0, self.w_sign * math.copysign(mag, b)
+        gap = (track.range_m if track.range_m is not None else self.target + self.slow_m) - self.target
+        frac = max(0.0, min(1.0, gap / self.slow_m)) if self.slow_m > 0 else 1.0
+        speed = self.v_floor + (self.v_cruise - self.v_floor) * frac
+        return self.v_sign * speed, self.w_sign * w
+
+    def step(self, now, vo, percept, track, guard_mode):
+        if self.phase == DONE:
+            if self.stop_sent < 2:
+                self.stop_sent += 1
+                return STOP
+            return None
+        if guard_mode in GUARD_BLOCKING and self.phase != SETTLE:
+            self._stop(now, f"guard_{guard_mode}")
+            self._finish(FAILED, f"guard_{guard_mode}")
+            return STOP
+        if guard_mode is None:
+            self._stop(now, "guard_absent")
+            self._finish(FAILED, "guard_absent")
+            return STOP
+        if self.timeout_s is not None and now - self.t0 > self.timeout_s:
+            self._stop(now, "timeout")
+            self._finish(FAILED, "timeout")
+            return STOP
+        if not _vo_ok(vo, now, self.vo_stale_s):
+            self._stop(now, "vo_lost")
+            self._finish(FAILED, "vo_lost")
+            return STOP
+        self._take(vo)
+        if self.phase == CRUISE:
+            return self._step_cruise(now, percept, track)
+        return self._step_stopped(now, track)
+
+    def _heading_rate(self):
+        if len(self.hist) < 2:
+            return 0.0
+        (t1, _, h1), (t2, _, h2) = self.hist[-2], self.hist[-1]
+        return (h2 - h1) / (t2 - t1) if t2 > t1 else 0.0
+
+    def _face(self, now, track):
+        """Within stop distance: STOP once the bearing predicted after the turn's coast is within half the bearing
+        tolerance (the verdict then has room), else turn in place toward it (at least the floor, at most cruise)."""
+        b = math.radians(track.bearing_deg)
+        lag = self.w_coast_s + max(0.0, now - track.recv)
+        b_pred = b - self._heading_rate() * lag   # turning left (+ heading) moves the object right (- bearing)
+        if abs(b_pred) <= self.bearing_tol / 2 or b_pred * b < 0:
+            self._stop(now, None)
+            return STOP
+        mag = min(max(self.gain * abs(b), self.w_floor), max(self.w_cruise, self.w_floor))
+        return 0.0, self.w_sign * math.copysign(mag, b)
+
+    def _step_cruise(self, now, percept, track):
+        problem = _track_problem(track, now, self.stale_s)
+        if problem is not None and self.reseed_at is not None and now - self.reseed_at <= self.stale_s and                 (track is None or track.recv <= self.reseed_at):
+            return None   # the re-seeded track is not in a perception state yet: hold (nothing sent)
+        if problem is not None:
+            if self.redetects >= self.max_redetects:
+                self._stop(now, "target_lost")
+                self._finish(FAILED, f"target_lost: {problem} after {self.redetects} redetects")
+                return STOP
+            self._stop(now, f"lost: {problem}", phase=REDETECT)
+            return STOP
+        self.last_track = track
+        rate = abs(self._rate())
+        if track.range_m is not None:
+            rest = self._range_now(track) - rate * (self.coast_s + (now - self.last_vo_recv))
+            if rest <= self.target:
+                return self._face(now, track)
+        v, w = self._forward_cmd(track)
+        if v * self.v_sign > 0:
+            hit = Behavior._bumper_check(self, now, percept, rate)
+            if hit:
+                self._stop(now, hit)
+                if hit == "bumper_blind":
+                    self._finish(FAILED, "bumper_blind")
+                return STOP
+        return v, w
+
+    def _step_stopped(self, now, track):
+        if self.stop_sent < 2:
+            self.stop_sent += 1
+            return STOP
+        if not self._at_rest(now):
+            if now - self.settle_since > self.pol["calibration.settle_max_s"]:
+                self._finish(FAILED, "not_at_rest")
+                return STOP
+            return None
+        if self.phase == REDETECT:
+            if not self.redetect_pending:
+                self.redetect_needed, self.redetect_pending = True, True
+            return None
+        if self.end_reason == "bumper":
+            self._finish(STOPPED, "bumper")
+            return None
+        # the verdict reads a track frame newer than the stop
+        if _track_problem(track, now, self.stale_s) is not None or track.frame_stamp is None or \
+                self.stop_vo_stamp is None or track.frame_stamp <= self.stop_vo_stamp:
+            if now - self.settle_since > self.pol["calibration.settle_max_s"]:
+                if self.redetects >= self.max_redetects:
+                    self._finish(FAILED, "target_lost: no fresh track after the stop")
+                    return None
+                self.phase, self.settle_since = REDETECT, now
+                self.redetect_needed, self.redetect_pending = True, True
+            return None
+        self.last_track = track
+        self.final = {"range_m": track.range_m, "bearing_deg": track.bearing_deg}
+        in_range = track.range_m is not None and track.range_m <= self.target + self.range_tol
+        centred = abs(math.radians(track.bearing_deg)) <= self.bearing_tol
+        if in_range and centred:
+            self._finish(SUCCEEDED)
+            return None
+        if self.corrections >= self.pol["behavior.max_corrections"]:
+            self._finish(FAILED, f"tolerance: range {track.range_m} m, bearing {track.bearing_deg} deg")
+            return None
+        self.corrections += 1
+        self.phase, self.settle_since, self.end_reason = CRUISE, None, None
+        return None
+
+    def take_redetect(self):
+        """True once per redetect the node must run now (it then calls redetected)."""
+        if self.redetect_needed:
+            self.redetect_needed = False
+            return True
+        return False
+
+    def state(self, now):
+        t = self.last_track
+        return {"id": self.ident, "kind": APPROACH, "target": self.target, "unit": "m", "query": self.query,
+                "mode": self.mode, "status": self.status, "phase": self.phase, "reason": self.reason,
+                "achieved": None if self.final is None else self.final.get("range_m"),
+                "range_m": None if t is None else t.range_m, "bearing_deg": None if t is None else t.bearing_deg,
+                "progress": round(self.progress, 4), "corrections": self.corrections, "redetects": self.redetects,
+                "elapsed_s": round(now - self.t0, 3), "bumper": dict(self.bumper),
+                "command": {"cruise": self.v_cruise, "floor": self.v_floor, "sign": self.v_sign}}
+
+
+def start_approach(stop_m, query, cfg, now, vo, percept, track, guard_mode, ident) -> Approach:
+    """A new Approach, or Refused: bad_target (stop_m not a number above the bumper's stop, no query),
+    calibration_due, guard_<mode>, vo_lost (no fresh odometry: an approach is closed loop only), no_track (no
+    tracking track in a fresh perception state), bumper_blind."""
+    if not isinstance(stop_m, (int, float)) or isinstance(stop_m, bool) or not math.isfinite(stop_m) or stop_m <= 0:
+        raise Refused("bad_target", f"stop_m must be a positive finite number, got {stop_m!r}")
+    if not isinstance(query, str) or not query.strip():
+        raise Refused("bad_target", f"approach needs the track's query (text), got {query!r}")
+    if not cfg.get("calibrated"):
+        raise Refused("calibration_due", cfg.get("due") or "no calibration")
+    pol, slf = cfg["policy"], cfg["self"]
+    bumper_stop = cfg["bumper"]["margin_m"] + slf["cruise"]["v_achieved_mps"] * slf["response"]["v_coast_s"]
+    if stop_m < bumper_stop:
+        raise Refused("bad_target", f"stop_m {stop_m:g} is inside the depth bumper's stop {bumper_stop:.3f} m "
+                                    "(depth_bumper.margin_m, policy, + the self-measured coast)")
+    if guard_mode is None:
+        raise Refused("guard_absent", "no /hive/guard_state: the cmd guard is not running")
+    if guard_mode in GUARD_BLOCKING:
+        raise Refused(f"guard_{guard_mode}", f"the cmd guard is in {guard_mode}")
+    vo_stale = pol["behavior.vo_stale_periods"] / cfg["camera"]["rate_hz"]
+    if not _vo_ok(vo, now, vo_stale):
+        raise Refused("vo_lost", "no fresh visual odometry: an approach runs closed loop only")
+    stale = pol["behavior.bumper_stale_periods"] / pol["perception.state_hz"]
+    problem = _track_problem(track, now, stale)
+    if problem:
+        raise Refused("no_track", f"start a track on the detection first: {problem}")
+    problem = _percept_problem(percept, now, stale)
+    if problem:
+        raise Refused("bumper_blind", f"an approach needs the depth bumper: {problem}")
+    a = Approach(stop_m, query.strip(), cfg, now, vo, ident)
+    rng = track.range_m if track.range_m is not None else stop_m + 1.0
+    expected = max(rng - stop_m, 0.0) / max(a.v_rate_cruise, 1e-6) + math.pi / max(
+        slf["cruise"]["w_achieved_radps"], 1e-6)
+    a.timeout_s = pol["behavior.timeout_factor"] * (expected + pol["calibration.settle_max_s"]) \
+        + (pol["behavior.max_corrections"] * 2 + 2) * pol["calibration.settle_max_s"]
+    a.last_track = track
+    return a
 
 
 def start(kind, target, cfg, now, vo, percept, guard_mode, ident) -> Behavior:

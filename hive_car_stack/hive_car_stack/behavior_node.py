@@ -4,13 +4,19 @@ starts it with the perception node and the visual odometry).
     python -m hive_car_stack.behavior_node --root <repo> --robot <id> --profile laptop|desktop
 
     serves       /hive/behavior/start   hive_interfaces/srv/FleetControl: command "turn" args_json {"deg": 90}
-                                        | command "drive" args_json {"m": 0.5} -> ok, result_json {"id", "mode", ...}
+                                        | command "drive" args_json {"m": 0.5}
+                                        | B4: command "approach" args_json {"stop_m": 0.35, "query": "red box"}
+                                        (a track must be running: /hive/perception/track start)
+                                        -> ok, result_json {"id", "mode", ...}
                  /hive/behavior/cancel  hive_interfaces/srv/FleetControl: command "cancel" -> ok, result_json
     publishes    /hive/behavior/state   std_msgs/String JSON (hive.behavior-state.v1) at behavior.state_hz (10 Hz)
                  /hive/cmd_vel_nav      geometry_msgs/Twist, the cmd guard's nav input, at behavior.control_hz while a
                                         behaviour moves (the guard's caps and deadman apply; rule 5)
     subscribes   /hive/vo/odom (nav_msgs/Odometry: rtabmap rgbd_odometry; covariance >= 9999 = lost),
-                 /hive/perception/state (the depth bumper), /hive/guard_state (the guard's mode and floor)
+                 /hive/perception/state (the depth bumper; B4: the track an approach follows),
+                 /hive/guard_state (the guard's mode and floor)
+    calls        B4: /hive/perception/detect and /hive/perception/track start, once per lost track of an approach
+                 (a redetect of its query; the detection nearest the last bearing re-seeds the track)
 
 At every start the behaviour configuration is built again (hive_agent.calib.behavior.behavior_config): a new
 calibration is used at once, a due one refuses the start (calibration_due). The logic is behavior_core (pure).
@@ -32,7 +38,9 @@ NODE_NAME = "hive_behavior"
 START_SERVICE, CANCEL_SERVICE = "/hive/behavior/start", "/hive/behavior/cancel"
 STATE_TOPIC, NAV_TOPIC = "/hive/behavior/state", "/hive/cmd_vel_nav"
 VO_TOPIC, PERCEPTION_TOPIC, GUARD_TOPIC = "/hive/vo/odom", "/hive/perception/state", "/hive/guard_state"
+DETECT_SERVICE, TRACK_SERVICE = "/hive/perception/detect", "/hive/perception/track"
 LOST_COVARIANCE = 9999.0  # rtabmap's null odometry when lost (publish_null_when_lost)
+REDETECT_TIMEOUT_S = 10.0  # one detect + one track start answer (transport bound, not a physical value)
 GUARD_QOS = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE,
                        history=HistoryPolicy.KEEP_LAST, depth=10)  # as the guard's own inputs (cmd_guard.QOS)
 SENSOR_QOS = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=5, reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -69,6 +77,10 @@ class BehaviorNode:
         self.last = None
         self.cfg = None
         self.ids = itertools.count(1)
+        self._FleetControl = FleetControl
+        self.redetect_started = None
+        self.detect_client = node.create_client(FleetControl, DETECT_SERVICE)
+        self.track_client = node.create_client(FleetControl, TRACK_SERVICE)
         node.create_subscription(Odometry, VO_TOPIC, self._on_vo, SENSOR_QOS)
         node.create_subscription(String, PERCEPTION_TOPIC, self._on_perception, 10)
         node.create_subscription(String, GUARD_TOPIC, self._on_guard, GUARD_QOS)
@@ -109,6 +121,11 @@ class BehaviorNode:
             return None
         return core.percept_of(self.state_raw, self.state_recv, basis)
 
+    def _track(self):
+        if self.state_raw is None:
+            return None
+        return core.track_of(self.state_raw, self.state_recv)
+
     def _guard_mode(self, now):
         if self.guard is None or now - self.guard[2] > 2.0:   # the guard publishes its state at 10 Hz
             return None
@@ -126,10 +143,13 @@ class BehaviorNode:
             if not isinstance(args, dict):
                 raise ValueError("args_json must be a JSON object")
             kind = request.command
-            key = {"turn": "deg", "drive": "m"}.get(kind)
-            if key is None:
-                raise core.Refused("bad_target", f"command must be 'turn' or 'drive', got {kind!r}")
-            if set(args) != {key}:
+            key = {"turn": "deg", "drive": "m", core.APPROACH: None}.get(kind, "")
+            if key == "":
+                raise core.Refused("bad_target", f"command must be 'turn', 'drive' or 'approach', got {kind!r}")
+            if key is None and set(args) != {"stop_m", "query"}:
+                raise core.Refused("bad_target", f"approach takes exactly {{'stop_m': number, 'query': text}}, got "
+                                                 f"{sorted(args)}")
+            if key is not None and set(args) != {key}:
                 raise core.Refused("bad_target", f"{kind} takes exactly {{{key!r}: number}}, got {sorted(args)}")
             cfg = self.config_fn()
             now = time.monotonic()
@@ -142,15 +162,21 @@ class BehaviorNode:
                                        f"the guard's floor is {guard_floor} m/s, the calibration's "
                                        f"{cfg['self']['floor']['wheel_mps']} m/s: restart the car stack")
                 ident = f"b{next(self.ids)}"
-                self.behavior = core.start(kind, args[key], cfg, now, self.vo, self._percept(cfg["bumper"]["basis"]),
-                                           self._guard_mode(now), ident)
+                percept = self._percept(cfg["bumper"]["basis"])
+                if key is None:
+                    self.behavior = core.start_approach(args["stop_m"], args["query"], cfg, now, self.vo, percept,
+                                                        self._track(), self._guard_mode(now), ident)
+                    self.redetect_started = None
+                else:
+                    self.behavior = core.start(kind, args[key], cfg, now, self.vo, percept, self._guard_mode(now),
+                                               ident)
                 self.cfg = cfg
                 body = self.behavior.state(now)
         except core.Refused as exc:
             return self._answer(response, False, {"error": str(exc), "code": exc.code})
         except Exception as exc:  # a bad request never kills the node
             return self._answer(response, False, {"error": f"{type(exc).__name__}: {exc}", "code": "bad_request"})
-        self.node.get_logger().info(f"start {ident}: {kind} {args[key]} ({body['mode']})")
+        self.node.get_logger().info(f"start {ident}: {kind} {args if key is None else args[key]} ({body['mode']})")
         return self._answer(response, True, body)
 
     def _on_cancel(self, request, response):
@@ -179,12 +205,70 @@ class BehaviorNode:
             if b is None:
                 return
             before = b.status
-            out = b.step(now, self.vo, self._percept(b.cfg["bumper"]["basis"]), self._guard_mode(now))
+            percept = self._percept(b.cfg["bumper"]["basis"])
+            redetect = False
+            if isinstance(b, core.Approach):
+                if b.redetect_pending and self.redetect_started is not None and \
+                        now - self.redetect_started > REDETECT_TIMEOUT_S:
+                    b.redetected(False, f"no detect / track answer within {REDETECT_TIMEOUT_S:g} s", now)
+                out = b.step(now, self.vo, percept, self._track(), self._guard_mode(now))
+                redetect = b.take_redetect()
+                if redetect:
+                    self.redetect_started = now
+            else:
+                out = b.step(now, self.vo, percept, self._guard_mode(now))
             if before == core.RUNNING and b.status != core.RUNNING:
                 self.last = b.state(now)
                 self.node.get_logger().info(f"{b.ident} {b.status} {b.reason or ''}: achieved {self.last['achieved']}")
         if out is not None:
             self._send(out)
+        if redetect:
+            self._redetect(b)
+
+    # --- B4: an approach's redetect (asynchronous: the executor runs the answers' callbacks)
+    def _call(self, client, command, args, done):
+        request = self._FleetControl.Request()
+        request.command, request.args_json = command, json.dumps(args) if args is not None else ""
+        if not client.service_is_ready():
+            done(False, {"error": f"{client.srv_name} is not available"})
+            return
+        future = client.call_async(request)
+
+        def finished(fut):
+            try:
+                res = fut.result()
+                body = json.loads(res.result_json or "{}")
+                done(bool(res.ok), body)
+            except Exception as exc:  # noqa: BLE001 - any failure is a failed redetect
+                done(False, {"error": f"{type(exc).__name__}: {exc}"})
+        future.add_done_callback(finished)
+
+    def _answer_redetect(self, b, ok, why):
+        with self.lock:
+            if self.behavior is b:
+                b.redetected(ok, why, time.monotonic())
+                self.redetect_started = None
+        self.node.get_logger().info(f"{b.ident} redetect: {'re-seeded' if ok else 'failed'} ({why})")
+
+    def _redetect(self, b):
+        """Detect the approach's query once; re-seed the track on the passing detection nearest the last bearing."""
+        last_bearing = None if b.last_track is None else b.last_track.bearing_deg
+
+        def detected(ok, body):
+            if not ok:
+                self._answer_redetect(b, False, f"detect refused: {body.get('error')}"[:200])
+                return
+            dets = [d for d in body.get("detections", []) if d.get("bearing_deg") is not None]
+            if not dets:
+                self._answer_redetect(b, False, f"no detection of {b.query!r} in view")
+                return
+            pick = min(dets, key=lambda d: abs(d["bearing_deg"] - (last_bearing or 0.0)))
+
+            def tracked(ok2, body2):
+                self._answer_redetect(b, ok2, f"track on {pick['id']} (bearing {pick['bearing_deg']} deg)" if ok2
+                                      else f"track start refused: {body2.get('error')}"[:200])
+            self._call(self.track_client, "start", {"id": pick["id"]}, tracked)
+        self._call(self.detect_client, "detect", {"query": b.query}, detected)
 
     def _publish_state(self):
         now = time.monotonic()

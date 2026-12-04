@@ -1,8 +1,9 @@
 """B3: the instance's way to the behaviour node, only through the car's AgenticROS server (act/agenticros.py).
 
     start(car, kind, value)  ros2_service_call /hive/behavior/start (hive_interfaces/srv/FleetControl): command
-                             "turn" args {"deg": value} | "drive" args {"m": value} -> the accepted state, or
-                             BehaviorRefused(code, error) with the node's refusal
+                             "turn" args {"deg": value} | "drive" args {"m": value} | B4: "approach" args value =
+                             {"stop_m": m, "query": text} -> the accepted state, or BehaviorRefused(code, error)
+                             with the node's refusal
     state(car)               ros2_subscribe_once /hive/behavior/state (std_msgs/msg/String JSON)
     cancel(car)              ros2_service_call /hive/behavior/cancel
     run(car, kind, value)    start, then read the state until that behaviour has ended; its final entry
@@ -22,7 +23,7 @@ STATE = "/hive/behavior/state"
 SERVICE_TYPE = "hive_interfaces/srv/FleetControl"
 STATE_TYPE = "std_msgs/msg/String"
 SERVICES = {START: SERVICE_TYPE, CANCEL: SERVICE_TYPE}
-ARG = {"turn": "deg", "drive": "m"}
+ARG = {"turn": "deg", "drive": "m", "approach": None}   # B4: approach takes its args object {stop_m, query} as is
 ENDED = ("succeeded", "failed", "cancelled", "stopped", "unverified")
 
 
@@ -45,7 +46,10 @@ def _response(result):
 async def start(car, kind, value):
     if kind not in ARG:
         raise ValueError(f"kind must be one of {sorted(ARG)}, got {kind!r}")
-    result = await car.service(START, SERVICE_TYPE, {"command": kind, "args_json": json.dumps({ARG[kind]: value})})
+    args = value if ARG[kind] is None else {ARG[kind]: value}
+    if not isinstance(args, dict):
+        raise ValueError(f"{kind} takes an args object, got {value!r}")
+    result = await car.service(START, SERVICE_TYPE, {"command": kind, "args_json": json.dumps(args)})
     ok, body = _response(result)
     if not ok:
         raise BehaviorRefused(body.get("code", "refused"), body.get("error", f"service answered {result!r}"))

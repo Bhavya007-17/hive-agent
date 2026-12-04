@@ -1,0 +1,199 @@
+"""B4: behavior_core.Approach against a simulated robot on the floor (first-order lag, deadband, VO readings late at
+5 Hz, the track of the perception state at 5 Hz): refusals first, then it drives up to the object and stops stop_m
+from it, facing it; a lost track stops, asks for one redetect, and ends target_lost when that finds nothing."""
+import math
+
+import numpy as np
+import pytest
+
+from hive_car_stack import behavior_core as core
+
+from test_behavior_core import FWD, UP, cfg as b3_cfg, rot_about
+
+LEFT = np.cross(UP, FWD)
+APPROACH_POLICY = {"approach.range_tol_m": 0.10, "approach.bearing_tol_deg": 10.0, "approach.turn_first_deg": 15.0,
+                   "approach.slow_m": 0.4}
+
+
+def cfg(**over):
+    c = b3_cfg(**over)
+    c["policy"] = {**c["policy"], **APPROACH_POLICY}
+    c["bumper"] = {"margin_m": 0.15, "basis": "view", "front_offset_m": None, "reference": "from_camera"}
+    return c
+
+
+class Robot2D:
+    """Achieved speeds follow gain x command with a first-order lag; a turn command below the floor moves only while
+    the robot drives (each wheel above its own floor then)."""
+
+    def __init__(self, obj, gain_v=0.65, gain_w=0.48, tau=0.15, v_floor=0.13, w_floor=1.2, latency=0.06):
+        self.obj = obj
+        self.x = self.y = self.yaw = self.v = self.w = 0.0
+        self.cmd = (0.0, 0.0)
+        self.gv, self.gw, self.tau, self.vf, self.wf, self.latency = gain_v, gain_w, tau, v_floor, w_floor, latency
+        self.hist = [(0.0, 0.0, 0.0, 0.0)]
+        self.hidden = []          # [(t0, t1)] the tracker loses the object
+        self.closest = math.inf
+
+    def step(self, t, dt):
+        cv, cw = self.cmd
+        driving = abs(cv) >= self.vf
+        tv = self.gv * cv if driving else 0.0
+        tw = self.gw * cw if (abs(cw) >= self.wf or (driving and cw)) else 0.0
+        a = 1 - math.exp(-dt / self.tau)
+        self.v += (tv - self.v) * a
+        self.w += (tw - self.w) * a
+        self.yaw += self.w * dt
+        self.x += self.v * math.cos(self.yaw) * dt
+        self.y += self.v * math.sin(self.yaw) * dt
+        self.hist.append((t, self.x, self.y, self.yaw))
+        self.closest = min(self.closest, self.range())
+
+    def at(self, t):
+        return min(self.hist, key=lambda h: abs(h[0] - t))
+
+    def range(self, state=None):
+        _, x, y, _ = state or self.hist[-1]
+        return math.hypot(self.obj[0] - x, self.obj[1] - y)
+
+    def bearing(self, state=None):
+        _, x, y, yaw = state or self.hist[-1]
+        b = math.atan2(self.obj[1] - y, self.obj[0] - x) - yaw
+        return math.degrees((b + math.pi) % (2 * math.pi) - math.pi)
+
+    def vo(self, frame_t):
+        _, x, y, yaw = self.at(frame_t)
+        return core.Vo(frame_t, frame_t + self.latency, tuple(rot_about(UP, yaw).ravel()), tuple(x * FWD + y * LEFT),
+                       False)
+
+    def track(self, frame_t, recv):
+        s = self.at(frame_t)
+        lost = any(a <= frame_t < b for a, b in self.hidden)
+        return core.Track(recv, "lost" if lost else "tracking", None if lost else round(self.bearing(s), 3),
+                          None if lost else round(self.range(s), 4), frame_t, "d1-0")
+
+    def percept(self, frame_t, recv):
+        s = self.at(frame_t)
+        b = self.bearing(s)
+        clear = self.range(s) * math.cos(math.radians(b)) if abs(b) < 12 else 3.0
+        return core.Percept(recv, frame_t, 0.1, clear, "view", True)
+
+
+def run(robot, c=None, stop_m=0.35, until=40.0, redetect=None, vo_lost_at=None):
+    c = c or cfg()
+    dt, t = 0.01, 0.0
+    vo = track = percept = None
+    beh = None
+    next_frame, next_ctrl = 0.0, 0.0
+    pending = []
+    asked = []
+    while t < until:
+        robot.step(t, dt)
+        if t >= next_frame:
+            pending.append(next_frame)
+            next_frame += 0.2
+        for f in [f for f in pending if f + 0.1 <= t]:
+            pending.remove(f)
+            vo = robot.vo(f)
+            if vo_lost_at is not None and f >= vo_lost_at:
+                vo = core.Vo(vo.stamp, vo.recv, vo.rot, vo.pos, True)
+            track, percept = robot.track(f, t), robot.percept(f, t)
+        if t >= next_ctrl:
+            next_ctrl += 0.05
+            guard = "nav" if robot.cmd != (0.0, 0.0) else "idle"
+            if beh is None and t >= 1.0:
+                beh = core.start_approach(stop_m, "red box", c, t, vo, percept, track, guard, "b1")
+            elif beh is not None:
+                out = beh.step(t, vo, percept, track, guard)
+                if out == core.STOP:
+                    robot.cmd = (0.0, 0.0)
+                elif out is not None:
+                    robot.cmd = out
+                if beh.take_redetect():
+                    asked.append(t)
+                    if redetect is not None:
+                        redetect(beh, robot, t)
+                if beh.phase == core.DONE and beh.stop_sent >= 2:
+                    break
+        t += dt
+    return beh, robot, asked
+
+
+def fresh(robot, t=1.0):
+    return robot.vo(t), robot.track(t, t), robot.percept(t, t)
+
+
+# ----------------------------------------------------------------------------------- refusals first
+
+
+def test_start_refuses_a_stop_inside_the_bumper_no_query_no_track_lost_vo_and_a_blind_bumper():
+    r = Robot2D((1.5, 0.3))
+    vo, track, percept = fresh(r)
+    with pytest.raises(core.Refused, match="bad_target"):
+        core.start_approach(0.1, "red box", cfg(), 1.0, vo, percept, track, "idle", "b")   # < 0.15 + 0.12 x 0.4
+    with pytest.raises(core.Refused, match="bad_target"):
+        core.start_approach(0.35, " ", cfg(), 1.0, vo, percept, track, "idle", "b")
+    with pytest.raises(core.Refused, match="no_track"):
+        core.start_approach(0.35, "red box", cfg(), 1.0, vo, percept, None, "idle", "b")
+    r.hidden = [(0.0, 9.0)]
+    with pytest.raises(core.Refused, match="no_track"):
+        core.start_approach(0.35, "red box", cfg(), 1.0, vo, percept, r.track(1.0, 1.0), "idle", "b")
+    with pytest.raises(core.Refused, match="vo_lost"):
+        core.start_approach(0.35, "red box", cfg(), 1.0, core.Vo(1.0, 1.0, vo.rot, vo.pos, True), percept, track,
+                            "idle", "b")
+    with pytest.raises(core.Refused, match="bumper_blind"):
+        core.start_approach(0.35, "red box", cfg(), 1.0, vo, None, track, "idle", "b")
+    with pytest.raises(core.Refused, match="guard_override"):
+        core.start_approach(0.35, "red box", cfg(), 1.0, vo, percept, track, "override", "b")
+    assert core.start_approach(0.35, "red box", cfg(), 1.0, vo, percept, track, "idle", "b").status == core.RUNNING
+
+
+# ----------------------------------------------------------------------------------- driving up to it
+
+
+@pytest.mark.parametrize("obj", [(1.5, 0.3), (1.0, -0.15), (0.7, 0.8), (-0.2, 1.0)])
+def test_it_stops_stop_m_from_the_object_facing_it(obj):
+    beh, robot, _ = run(Robot2D(obj))
+    assert beh.status == core.SUCCEEDED, beh.state(0)
+    assert robot.range() <= 0.35 + 0.10 and robot.range() >= 0.35 - 0.10
+    assert abs(robot.bearing()) <= 10.0
+    assert robot.closest > 0.2                                  # never inside the bumper's stop
+    assert beh.final["range_m"] == pytest.approx(robot.range(), abs=0.03)
+
+
+def test_the_state_reports_range_bearing_and_the_query():
+    beh, _, _ = run(Robot2D((1.2, 0.0)))
+    s = beh.state(99.0)
+    assert s["kind"] == "approach" and s["query"] == "red box" and s["status"] == core.SUCCEEDED
+    assert s["achieved"] == s["range_m"] and s["unit"] == "m"
+
+
+# ----------------------------------------------------------------------------------- losing it
+
+
+def test_a_lost_track_stops_asks_one_redetect_and_ends_target_lost_when_it_finds_nothing():
+    robot = Robot2D((2.0, 0.0))
+    robot.hidden = [(2.5, 99.0)]
+
+    def nothing(beh, r, t):
+        beh.redetected(False, "no detection of 'red box' in view", t)
+    beh, robot, asked = run(robot, redetect=nothing)
+    assert beh.status == core.FAILED and beh.reason.startswith("target_lost") and len(asked) == 1
+    assert robot.cmd == (0.0, 0.0)
+
+
+def test_a_redetect_that_reseeds_the_track_carries_on_to_the_stop():
+    robot = Robot2D((2.0, 0.0))
+    robot.hidden = [(2.5, 3.5)]
+
+    def reseed(beh, r, t):
+        r.hidden = []
+        beh.redetected(True, "track on d2-0", t)
+    beh, robot, asked = run(robot, redetect=reseed)
+    assert beh.status == core.SUCCEEDED and beh.redetects == 1 and len(asked) == 1
+    assert robot.range() <= 0.45
+
+
+def test_lost_odometry_stops_it():
+    beh, robot, _ = run(Robot2D((2.0, 0.0)), vo_lost_at=2.5)
+    assert beh.status == core.FAILED and beh.reason == "vo_lost" and robot.cmd == (0.0, 0.0)

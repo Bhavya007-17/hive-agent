@@ -12,10 +12,20 @@ policy:
     margin_m: {value: 0.15, why: "clearance kept between the body's front and the nearest depth return ahead: v_max 0.30 m/s x 0.5 s of frame age, one frame, stop and coast (coast not yet self-measured; DECISIONS B0)"}
   approach:
     stop_distance_m: {value: 0.35, why: "default gap at which a drive toward a found object stops when the goal names none (Phase B0)"}
+    range_tol_m: {value: 0.10, why: "a found object may sit up to 10 cm past stop_m (approach and verifier): its inner-depth median moves a few cm frame to frame and the stop goes out on a prediction (Phase B4)"}
+    bearing_tol_deg: {value: 10, why: "facing it: the object's centre within 10 deg of the optical axis, a seventh of a 69 deg field of view (Phase B4)"}
+    turn_first_deg: {value: 15, why: "an object more than 15 deg off centre is turned toward in place before the approach drives, so it stays in view (Phase B4)"}
+    slow_m: {value: 0.4, why: "the approach slows from its cruise level to the floor speed over its last 0.4 m before stop_m (Phase B4)"}
   mission:
     time_budget_s: {value: 300, why: "a mission ends within 5 min: one supervised run with a hand near the power switch (Phase B0)"}
     radius_m: {value: 4.0, why: "no point of a mission's path farther than 4 m from where the robot started, within the operator's reach (Phase B0)"}
     path_budget_m: {value: 20.0, why: "total distance one mission may drive (Phase B0)"}
+  agent:   # B4: the agent loop (hive_agent/hive_agent/agent)
+    max_steps: {value: 30, why: "tool calls per goal: a scan, a few explore legs and an approach take about 10; 30 bounds a confused loop inside the 5 min budget (Phase B4)"}
+    explore_max_m: {value: 1.0, why: "one explore leg drives at most 1 m before the robot looks again (Phase B4)"}
+    visited_cell_m: {value: 0.25, why: "the phase's 0.25 m cells of the visited summary (Phase B4)"}
+    history_steps: {value: 8, why: "the last 8 steps go back to the model each turn: enough to see a loop, short enough for a small model (Phase B4)"}
+    invalid_replies: {value: 2, why: "the phase's two invalid replies before the deterministic policy takes over (Phase B4)"}
   scan:
     step_deg: {value: 45, why: "one look per 45 deg of an in-place scan, less than a camera's field of view so consecutive looks overlap (Phase B0; perception.search_object.step_deg is 45 too)"}
   map_area:
