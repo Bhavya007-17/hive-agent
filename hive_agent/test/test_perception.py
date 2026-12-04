@@ -157,6 +157,31 @@ def test_points_above_the_camera_change_nothing_in_the_floor_fit():
     assert a is not None and a == b and a.camera_height_m == pytest.approx(0.08, abs=0.003)
 
 
+def test_floor_fit_keeps_to_the_cameras_known_height():
+    """B3, the real camera car (camera 0.050 m up): far clutter below the optical centre formed a level 'floor' 0.23 m
+    below the camera with as many inliers as the thin band of real floor; the floor ahead then read as an obstacle.
+    With the body's camera height known, only candidates within height_tol_m of it are the floor."""
+    k = intrinsics()
+    d = depth_image(k, height_m=0.05, pitch_deg=2.0, boxes=[((2.0, 2.2), (-6.0, 6.0), (0.0, 4.0))])
+    d[d < 0.25] = 0.0
+    pts, _, _ = depth.points(d, k, 1)
+    floor_pts = pts[pts[:, 1] > 0]                                                    # 3040 floor points
+    xs, zs = np.meshgrid(np.linspace(-1.5, 1.5, 60), np.linspace(2.5, 4.0, 40))
+    distractor = np.column_stack([xs.ravel(), np.full(xs.size, 0.23), zs.ravel()])   # level, 0.23 m below the camera
+    scene = np.concatenate([floor_pts, distractor, distractor + [0.0, 0.004, 0.0]])  # 4800: more than the floor
+    kw = dict(tol_m=0.02, iterations=300, max_tilt_deg=30.0, min_inlier_share=0.15, max_points=20000)
+    near = floor_pts[floor_pts[:, 2] < 0.6]                    # the floor within the bumper's reach
+
+    def near_floor_as_obstacle(fl):                             # higher than perception.freespace.floor_clear_m
+        return int(np.count_nonzero(near @ np.array(fl.normal) + fl.camera_height_m > 0.03))
+    unknown = depth.fit_floor(scene, rng=np.random.default_rng(1), **kw)
+    assert unknown is not None and unknown.camera_height_m == pytest.approx(0.23, abs=0.01)   # the distractor wins
+    assert near_floor_as_obstacle(unknown) == len(near) > 0      # every near floor point an obstacle: the car's case
+    known = depth.fit_floor(scene, rng=np.random.default_rng(1), expected_height_m=0.05, height_tol_m=0.03, **kw)
+    assert known is not None and abs(known.camera_height_m - 0.05) <= 0.03
+    assert near_floor_as_obstacle(known) == 0
+
+
 def test_floor_fit_refuses_a_wall_only_scene():
     k = intrinsics()
     v, u = np.mgrid[0:k.height, 0:k.width]

@@ -11,8 +11,11 @@ points below the optical centre (optical y > 0; the cameras look level or down):
 be floor. B3, the real camera car facing an open room: 78 % of the depth points were shelves and chairs above it;
 drawn from all points, 150 RANSAC tries missed a pure floor triple in about 30 % of frames, and a share counted
 only below the camera then let those wrong planes through (camera height 0.043-0.113 m, the corridor's clearance
-0.14-2.75 m with toy cars at 0.72 m). Its normal and offset give every point's height above the floor (n . p + d)
-and the camera's own height (d).
+0.14-2.75 m with toy cars at 0.72 m). When the body knows the camera's height (camera.mount_z_m: self-measured,
+observed or emulated), a candidate more than perception.floor.height_tol_m from it is not the floor: on the real
+camera car (0.050 m) clutter far off below the optical centre once won as a "floor" 0.22-0.29 m below the camera,
+and the real floor ahead then read as an obstacle 0.15 m away. Its normal and offset give every point's height above
+the floor (n . p + d) and the camera's own height (d).
 """
 from __future__ import annotations
 
@@ -146,8 +149,11 @@ def _plane(p0, p1, p2):
 
 
 def fit_floor(pts: np.ndarray, *, tol_m: float, iterations: int, max_tilt_deg: float, min_inlier_share: float,
-              rng: np.random.Generator, max_points: int) -> Floor | None:
-    """The floor plane of a point cloud (optical frame), or None when no candidate passes (see the module doc)."""
+              rng: np.random.Generator, max_points: int, expected_height_m: float | None = None,
+              height_tol_m: float | None = None) -> Floor | None:
+    """The floor plane of a point cloud (optical frame), or None when no candidate passes (see the module doc).
+    expected_height_m (the body's camera.mount_z_m, when known) and height_tol_m: a candidate whose camera height is
+    farther than height_tol_m from it is not the floor."""
     pts = pts[pts[:, 1] > 0]   # below the optical centre (optical y points down): the only points that can be floor
     if len(pts) < 3:
         return None
@@ -162,6 +168,8 @@ def fit_floor(pts: np.ndarray, *, tol_m: float, iterations: int, max_tilt_deg: f
         n, d = plane
         if n @ UP < cos_tilt or d <= 0:  # too tilted, or the camera is not above it
             continue
+        if expected_height_m is not None and abs(d - expected_height_m) > height_tol_m:
+            continue  # the camera is rigid on the robot: a plane at another height is something else
         count = int(np.count_nonzero(np.abs(pts @ n + d) < tol_m))
         if best is None or count > best[0]:
             best = (count, n, d)
@@ -175,7 +183,7 @@ def fit_floor(pts: np.ndarray, *, tol_m: float, iterations: int, max_tilt_deg: f
     if n2 @ UP < 0:
         n2 = -n2
     d2 = -float(n2 @ centroid)
-    if n2 @ UP >= cos_tilt and d2 > 0:
+    if n2 @ UP >= cos_tilt and d2 > 0 and (expected_height_m is None or abs(d2 - expected_height_m) <= height_tol_m):
         n, d = n2, d2
     count = int(np.count_nonzero(np.abs(pts @ n + d) < tol_m))
     tilt = math.degrees(math.acos(max(-1.0, min(1.0, float(n @ UP)))))

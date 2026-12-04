@@ -72,6 +72,7 @@ policy:
       iterations: {value: 150, why: "RANSAC planes tried per fit: with 30 % floor points the chance of never drawing three floor points is 0.973^150 = 2 % per fit (Phase B2)"}
       max_tilt_deg: {value: 30, why: "a floor plane is within 30 deg of the camera's level; the camera cars look ahead, a wall or a box face is about 90 deg off (Phase B2)"}
       min_inlier_share: {value: 0.15, why: "a fitted floor holds at least 15 % of the sampled points below the camera's level, so a small table top or box face is not called the floor; above the camera nothing is floor (B3: an open room behind the real camera car was 78 % of its points) (Phase B2, B3)"}
+      height_tol_m: {value: 0.03, why: "a floor candidate's camera height must lie within 3 cm of the body's camera.mount_z_m when known (the camera is rigid on the robot): on the real camera car (0.050 m, self-measured) clutter below the optical centre once won as a floor 0.22-0.29 m down and the real floor read as an obstacle 0.15 m ahead; its good fits ran 0.025-0.048 m (Phase B3)"}
       max_points: {value: 3000, why: "the floor fit samples at most 3000 points per frame, enough for a plane and bounded in time (Phase B2)"}
       sanity_rows_frac: {value: 0.1, why: "the depth sanity check reads a band 10 % of the image high: the lowest rows that see the floor in front of the robot (Phase B2)"}
       sanity_min_row_valid: {value: 0.5, why: "a row sees the floor when half its pixels there have depth; rows nearer than the sensor's minimum range have none and are skipped (Phase B2, camera_01)"}

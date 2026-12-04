@@ -40,6 +40,8 @@ class Config:
     floor_clear_m: float
     head_clear_m: float
     width_m: float | None
+    floor_expected_height_m: float | None = None   # the body's camera.mount_z_m (None: unknown, no constraint)
+    floor_height_tol_m: float = 0.03
 
 
 def run_query(query: Query, rgb: np.ndarray, depth_m: np.ndarray, k: Intrinsics, detector, cfg: Config,
@@ -74,10 +76,14 @@ def depth_state(depth_m: np.ndarray, k: Intrinsics, cfg: Config, rng: np.random.
     pts, _, _ = points(depth_m, k, cfg.stride_px)
     floor = fit_floor(pts, tol_m=cfg.floor_tol_m, iterations=cfg.floor_iterations,
                       max_tilt_deg=cfg.floor_max_tilt_deg, min_inlier_share=cfg.floor_min_inlier_share, rng=rng,
-                      max_points=cfg.floor_max_points)
+                      max_points=cfg.floor_max_points, expected_height_m=cfg.floor_expected_height_m,
+                      height_tol_m=cfg.floor_height_tol_m)
     if floor is None:
         return {"floor": {"ok": False, "why": f"no plane within {cfg.floor_max_tilt_deg:g} deg of level below the "
-                                              f"camera holds {cfg.floor_min_inlier_share:g} of the points below it ({len(pts)} points)"},
+                                              f"camera holds {cfg.floor_min_inlier_share:g} of the points below it ({len(pts)} points)"
+                                              + ("" if cfg.floor_expected_height_m is None else
+                                                 f" within {cfg.floor_height_tol_m:g} m of the camera's height "
+                                                 f"{cfg.floor_expected_height_m:g} m")},
                 "sanity": None, "free": None}
     sanity = floor_depth_check(depth_m, k, floor, rows_frac=cfg.sanity_rows_frac, rel_tol=cfg.sanity_rel_tol,
                                stride=cfg.stride_px, min_row_valid=cfg.sanity_min_row_valid)

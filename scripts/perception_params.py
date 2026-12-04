@@ -70,7 +70,7 @@ POLICY = {   # Config field -> policy key
     "sanity_rows_frac": "perception.floor.sanity_rows_frac", "sanity_rel_tol": "perception.floor.sanity_rel_tol",
     "sanity_min_row_valid": "perception.floor.sanity_min_row_valid",
     "sector_deg": "perception.freespace.sector_deg", "floor_clear_m": "perception.freespace.floor_clear_m",
-    "head_clear_m": "perception.freespace.head_clear_m",
+    "head_clear_m": "perception.freespace.head_clear_m", "floor_height_tol_m": "perception.floor.height_tol_m",
 }
 MIN_SCORE = {"yolo_world": "perception.detect.yolo_world_min_score", "yoloe": "perception.detect.yoloe_min_score",
              "grounding_dino": "perception.detect.grounding_dino_box_score"}
@@ -175,9 +175,11 @@ def build(root, robot_id, profile, backend=None, weights=None, with_detector=Tru
     if value("camera.encoding") not in ("rgb8", "bgr8"):
         raise PerceptionParamsError(f"{robot_id}: camera.encoding {value('camera.encoding')!r} is not rgb8 or bgr8")
     width = facts.get("body.width_m", {"value": None, "evidence": "unknown"})
-    used = list(NEEDED) + ["body.width_m"]
+    used = list(NEEDED) + ["body.width_m", "camera.mount_z_m"]
     config = {field: policy.value(key) for field, key in POLICY.items()}
     config["width_m"] = width["value"]
+    # the floor fit's camera height (B3): the body's camera.mount_z_m when known (self-measured on the desktop)
+    config["floor_expected_height_m"] = (facts.get("camera.mount_z_m") or {}).get("value")
     return {
         "schema": SCHEMA, "robot_id": robot_id, "profile": profile,
         "topics": {"color": value("camera.topic"), "depth": value("depth.registered_topic"),
