@@ -24,6 +24,7 @@ setup(
             'cmd_guard = hive_car_stack.cmd_guard:main',
             'pose_publisher = hive_car_stack.pose_publisher:main',
             'peer_localizer = hive_car_stack.peer_localizer:main',
+            'perception_node = hive_car_stack.perception_node:main',
         ],
     },
 )

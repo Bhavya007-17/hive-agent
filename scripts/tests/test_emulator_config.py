@@ -143,10 +143,13 @@ def test_real_files_build_contract_1():
         for key in body.group_keys("drive") + body.group_keys(groups[car["id"]]):
             assert facts[key]["value"] is not None, (car["id"], key)
         assert all(set(f) == {"value", "evidence", "source", "note"} for f in facts.values())
-        # B1: camera_01's depth stream is the real car's (observed, desktop only): unknown here, so not emulated
+        # B2: camera_01 has a depth (emulated: the render's own depth buffer, registered to its colour image)
         depth = {"depth"} if car["id"] == "camera_01" else set()
         assert {body.fact_group(k) for k in facts} == {"drive", groups[car["id"]]} | depth
-        assert all(facts[k]["value"] is None for k in facts if body.fact_group(k) == "depth")
+        for key in body.group_keys("depth") if depth else ():
+            assert facts[key]["value"] is not None and facts[key]["evidence"] == "emulated", (car["id"], key)
+        if depth:
+            assert facts["depth.registered_topic"]["value"] == facts["depth.topic"]["value"]
     camera = config["cars"][0]["facts"]
     assert camera["camera.topic"]["evidence"] == "declared"  # fleet and body agree: no override
 

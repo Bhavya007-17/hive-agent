@@ -1,0 +1,173 @@
+"""Open-vocabulary detectors behind one interface (B2): `detect(rgb, noun)` -> boxes of that noun phrase.
+
+Backends (the desktop's is chosen by measurement, DECISIONS B2, scripts/detector_bench.py):
+
+    yolo_world      Ultralytics YOLO-World v2 (weights e.g. yolov8l-worldv2.pt), classes set to the noun phrase
+    yoloe           Ultralytics YOLOE (weights e.g. yoloe-11l-seg.pt), text prompt = the noun phrase
+    grounding_dino  Hugging Face transformers Grounding DINO (model id e.g. IDEA-Research/grounding-dino-tiny)
+    emulated_color  laptop only: connected regions of one chromatic colour name (color.py) in the emulator's flat
+                    colours, every region a candidate of any noun; every result is labelled emulated
+
+The heavy libraries (torch, ultralytics, transformers: requirements-perception.txt) are imported only when such a
+backend is made. A detector is not thread-safe: the caller serialises detect() calls. Images are RGB uint8.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .color import ACHROMATIC, NAMES, name_pixels
+
+BACKENDS = ("yolo_world", "yoloe", "grounding_dino", "emulated_color")
+EMULATED = "emulated_color"
+EMULATED_PROFILES = ("laptop",)
+MODELS_ENV = "HIVE_PERCEPTION_MODELS"
+
+
+class DetectorRefused(ValueError):
+    """A backend that must not run here (the emulated detector off the laptop, an unknown backend)."""
+
+
+@dataclass(frozen=True)
+class Box:
+    bbox: tuple    # (x0, y0, x1, y1) pixels, float
+    score: float
+    label: str
+
+
+def models_dir() -> Path:
+    """Where model weights live (outside the repo): $HIVE_PERCEPTION_MODELS, else ~/.cache/hive_perception."""
+    return Path(os.environ.get(MODELS_ENV) or Path.home() / ".cache" / "hive_perception")
+
+
+def _weights_path(weights: str) -> str:
+    local = models_dir() / weights
+    return str(local) if local.exists() else weights
+
+
+class EmulatedColorDetector:
+    """Laptop only: each connected region (8-connected) of one chromatic colour name with at least min_area_px
+    pixels is a candidate of the noun; score = its pixel count over its box's area."""
+
+    backend, emulated = EMULATED, True
+
+    def __init__(self, min_area_px: int):
+        if not min_area_px >= 1:
+            raise ValueError(f"min_area_px must be >= 1, got {min_area_px!r}")
+        self.min_area_px = int(min_area_px)
+        self.weights = None
+
+    def detect(self, rgb: np.ndarray, noun: str) -> list:
+        names = name_pixels(rgb)
+        boxes = []
+        for index, name in enumerate(NAMES):
+            if name in ACHROMATIC:
+                continue
+            mask = (names == index).astype(np.uint8)
+            if not mask.any():
+                continue
+            count, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+            for i in range(1, count):
+                x, y, w, h, area = (int(v) for v in stats[i])
+                if area >= self.min_area_px:
+                    boxes.append(Box((float(x), float(y), float(x + w), float(y + h)), round(area / (w * h), 3), noun))
+        return sorted(boxes, key=lambda b: -b.score)
+
+
+class YoloWorldDetector:
+    backend, emulated = "yolo_world", False
+
+    def __init__(self, weights: str, min_score: float, device: str):
+        from ultralytics import YOLOWorld
+        self.weights, self.min_score, self.device = weights, min_score, device
+        self._model = YOLOWorld(_weights_path(weights))
+        self._noun = None
+
+    def _classes(self, noun):
+        if noun != self._noun:
+            self._model.set_classes([noun])
+            self._noun = noun
+
+    def detect(self, rgb, noun):
+        self._classes(noun)
+        bgr = np.ascontiguousarray(rgb[..., ::-1])  # Ultralytics reads a numpy image as BGR
+        result = self._model.predict(bgr, conf=self.min_score, verbose=False, device=self.device)[0]
+        return _ultralytics_boxes(result, noun)
+
+
+class YoloeDetector(YoloWorldDetector):
+    backend = "yoloe"
+
+    def __init__(self, weights: str, min_score: float, device: str):
+        from ultralytics import YOLOE
+        self.weights, self.min_score, self.device = weights, min_score, device
+        self._model = YOLOE(_weights_path(weights))
+        self._noun = None
+
+    def _classes(self, noun):
+        if noun != self._noun:
+            try:
+                self._model.set_classes([noun], self._model.get_text_pe([noun]))
+            except TypeError:
+                self._model.set_classes([noun])
+            self._noun = noun
+
+
+def _ultralytics_boxes(result, noun):
+    if result.boxes is None or len(result.boxes) == 0:
+        return []
+    xyxy = result.boxes.xyxy.cpu().numpy()
+    conf = result.boxes.conf.cpu().numpy()
+    return sorted((Box(tuple(round(float(v), 1) for v in box), round(float(c), 4), noun)
+                   for box, c in zip(xyxy, conf)), key=lambda b: -b.score)
+
+
+class GroundingDinoDetector:
+    backend, emulated = "grounding_dino", False
+
+    def __init__(self, weights: str, min_score: float, text_score: float, device: str):
+        import torch
+        from transformers import AutoModelForZeroShotObjectDetection, AutoProcessor
+        self.weights, self.min_score, self.text_score, self.device = weights, min_score, text_score, device
+        self._torch = torch
+        self._processor = AutoProcessor.from_pretrained(weights)
+        self._model = AutoModelForZeroShotObjectDetection.from_pretrained(weights).to(device).eval()
+
+    def detect(self, rgb, noun):
+        from PIL import Image
+        inputs = self._processor(images=Image.fromarray(rgb), text=f"{noun}.", return_tensors="pt").to(self.device)
+        with self._torch.no_grad():
+            outputs = self._model(**inputs)
+        result = self._processor.post_process_grounded_object_detection(
+            outputs, inputs.input_ids, threshold=self.min_score, text_threshold=self.text_score,
+            target_sizes=[rgb.shape[:2]])[0]
+        boxes = result["boxes"].cpu().numpy()
+        scores = result["scores"].cpu().numpy()
+        return sorted((Box(tuple(round(float(v), 1) for v in box), round(float(s), 4), noun)
+                       for box, s in zip(boxes, scores)), key=lambda b: -b.score)
+
+
+def make_detector(backend: str, profile: str, *, weights: str | None = None, min_score: float | None = None,
+                  text_score: float | None = None, min_area_px: int | None = None, device: str = "cuda"):
+    """The detector of `backend` on `profile`. DetectorRefused: an unknown backend, or emulated_color off the
+    laptop (the desktop never runs the emulated detector). Other errors (a missing library, no weights) propagate."""
+    if backend not in BACKENDS:
+        raise DetectorRefused(f"unknown detector backend {backend!r} (one of {', '.join(BACKENDS)})")
+    if backend == EMULATED:
+        if profile not in EMULATED_PROFILES:
+            raise DetectorRefused(f"the {EMULATED} detector runs only on the laptop profile (emulator colours), "
+                                  f"not on {profile!r}")
+        return EmulatedColorDetector(min_area_px)
+    if weights is None or min_score is None:
+        raise ValueError(f"backend {backend} needs weights and min_score")
+    if backend == "yolo_world":
+        return YoloWorldDetector(weights, min_score, device)
+    if backend == "yoloe":
+        return YoloeDetector(weights, min_score, device)
+    if text_score is None:
+        raise ValueError("grounding_dino needs text_score")
+    return GroundingDinoDetector(weights, min_score, text_score, device)

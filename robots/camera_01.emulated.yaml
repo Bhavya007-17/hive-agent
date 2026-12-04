@@ -45,6 +45,30 @@ facts:
     value: 12.0
     evidence: {class: emulated, note: "ASSUMED: camera tilted 12 degrees below the horizon"}
   camera.noise_sigma: {value: 2.0, evidence: {class: emulated, note: "ASSUMED: Gaussian pixel noise in 8-bit counts"}}
+  # B2: the emulator's depth is its colour render's depth buffer (hive_car_emulator/camera.py render_with_depth), on
+  # the RealSense's topic names; it is registered to the colour image by construction, so the registered stream is
+  # the depth stream itself and frame, size, field of view, rate and node are the camera's (car_ros.py _Depth checks).
+  depth.topic:
+    value: /camera/camera/depth/image_rect_raw
+    evidence: {class: emulated, note: "ASSUMED: the RealSense's depth topic name (robots/camera_01.measured.yaml)"}
+  depth.type: {value: sensor_msgs/msg/Image, evidence: {class: emulated, note: "ASSUMED: as the RealSense's"}}
+  depth.node: {value: camera_node, evidence: {class: emulated, note: "ASSUMED: the emulated camera node publishes it"}}
+  depth.frame_id: {value: camera, evidence: {class: emulated, note: "ASSUMED: the colour frame (rendered by it)"}}
+  depth.qos_depth: {value: 10, evidence: {class: emulated, note: "ASSUMED: publisher history depth, as the camera's"}}
+  depth.width: {value: 640, evidence: {class: emulated, note: "ASSUMED: the colour image's width (rendered by it)"}}
+  depth.height: {value: 480, evidence: {class: emulated, note: "ASSUMED: the colour image's height (rendered by it)"}}
+  depth.encoding: {value: 16UC1, evidence: {class: emulated, note: "ASSUMED: millimetres, as the RealSense's"}}
+  depth.rate_hz: {value: 5.0, evidence: {class: emulated, note: "ASSUMED: one depth per colour frame"}}
+  depth.hfov_deg: {value: 69.0, evidence: {class: emulated, note: "ASSUMED: the colour pinhole's (rendered by it)"}}
+  depth.info_topic:
+    value: /camera/camera/depth/camera_info
+    evidence: {class: emulated, note: "ASSUMED: the RealSense's depth camera_info name"}
+  depth.registered_topic:
+    value: /camera/camera/depth/image_rect_raw
+    evidence: {class: emulated, note: "ASSUMED: the emulated depth is already registered to the colour image"}
+  depth.registered_info_topic:
+    value: /camera/camera/depth/camera_info
+    evidence: {class: emulated, note: "ASSUMED: the emulated depth is already registered to the colour image"}
   places.parked_at:
     value: camera_post
     evidence:

@@ -101,6 +101,9 @@ def served(car):
         if has(car, feature):
             rows.append((direction, fact(car, f"{feature}.topic"), fact(car, f"{feature}.type"),
                          fact(car, f"{feature}.node")))
+    if has(car, "depth"):   # B2: the camera node publishes its depth and the depth camera_info
+        rows.append(("pub", fact(car, "depth.topic"), fact(car, "depth.type"), fact(car, "depth.node")))
+        rows.append(("pub", fact(car, "depth.info_topic"), "sensor_msgs/msg/CameraInfo", fact(car, "depth.node")))
     return rows
 
 

@@ -1,0 +1,7 @@
+# Phase B2: the open-vocabulary detectors and the CSRT / KCF trackers, for the desktop's .venv only (the agent machine
+# of the real cars, with the GPU): .venv/bin/python -m pip install -r requirements-perception.txt
+# The laptop needs none of them: its detector is emulated_color and the system OpenCV 4.6 has CSRT / KCF.
+# torch comes with ultralytics (its CUDA build on the desktop). DECISIONS B2 names the versions installed.
+ultralytics==8.4.226
+transformers==5.25.1
+opencv-contrib-python==4.12.0.88

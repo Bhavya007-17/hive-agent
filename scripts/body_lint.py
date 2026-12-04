@@ -73,7 +73,7 @@ FACT_CLASSES = ("declared", "inferred", "unresolved")
 FACT_METHODS = ("ast", "xml", "regex", "yaml")
 
 TOPIC_KEYS = ("drive.cmd_topic", "drive.debug_topics", "lidar.topic", "camera.topic", "gripper.topic", "depth.topic",
-              "depth.info_topic")
+              "depth.info_topic", "depth.registered_topic", "depth.registered_info_topic")
 SERVICE_KEYS = ("lidar.services",)
 NODE_KEYS = ("drive.bridge_node", "lidar.node", "camera.node", "gripper.node", "depth.node")
 TYPE_TOPIC = {"drive.cmd_type": "drive.cmd_topic", "lidar.type": "lidar.topic", "camera.type": "camera.topic",

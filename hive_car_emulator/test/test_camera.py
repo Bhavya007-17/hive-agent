@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 import pytest
 
-from hive_car_emulator.camera import CameraParams, CameraPose, black_frame, render
+from hive_car_emulator.camera import CameraParams, CameraPose, black_frame, depth_mm, render, render_with_depth
 from hive_car_emulator.scene import Cylinder, Prism, Scene
 
 # The camera_01 facts of the sample config (COMMON contract 2) plus keys CameraParams must ignore.
@@ -401,6 +401,38 @@ def test_depth_is_per_pixel_so_a_long_wall_with_a_far_centroid_still_hides_a_nea
     block = cube("red_block", 2.0, 0.0, 0.05, RED)
     np.testing.assert_array_equal(shot((wall, block)), shot((wall,)))
     assert red_mask(shot((block,))).any()  # control: without the wall the block is in view
+
+
+# ---------------------------------------------------------------- acceptance: depth (B2)
+
+
+def test_depth_is_the_optical_z_of_the_pixel_registered_to_the_frame():
+    scene, params = make_scene((cube("red_block", 1.5, 0.0, 0.05, RED),)), make_params(noise_sigma=0.0)
+    image, depth = render_with_depth(scene, EYE, params, np.random.default_rng(0))
+    assert depth.shape == image.shape[:2] and depth.dtype == np.float32
+    np.testing.assert_array_equal(image, render(scene, EYE, params, np.random.default_rng(0)))
+    row, col = round(CY + F * (0.12 - 0.025) / 1.475), round(CX)   # mid-height of the near face
+    assert red_mask(image)[row, col] and depth[row, col] == pytest.approx(1.475, abs=1e-4)
+    assert depth[400, 50] == pytest.approx(0.12 * F / (400 - CY), rel=1e-4)   # level floor: z = h f / (v - cy)
+    assert np.all(depth[: int(CY) - 1] == 0)                                   # the sky has no return
+
+
+def test_depth_is_noise_free_and_follows_the_pitch():
+    scene = make_scene((cube("red_block", 1.5, 0.0, 0.05, RED),))
+    _, clean = render_with_depth(scene, EYE, make_params(noise_sigma=0.0), np.random.default_rng(0))
+    _, noisy = render_with_depth(scene, EYE, make_params(noise_sigma=5.0), np.random.default_rng(3))
+    np.testing.assert_array_equal(clean, noisy)
+    pitch = math.radians(12.0)
+    _, tilted = render_with_depth(make_scene(), CameraPose(0.0, 0.0, 0.12, 0.0, pitch), make_params(noise_sigma=0.0),
+                                  np.random.default_rng(0))
+    for v in (300, 400, 470):   # floor point of a pitched pinhole: depth z = h / (sin p + (v - cy) / f * cos p)
+        assert tilted[v, 320] == pytest.approx(0.12 / (math.sin(pitch) + (v - CY) / F * math.cos(pitch)), rel=1e-4)
+
+
+def test_depth_mm_is_16uc1_millimetres_with_0_for_no_return():
+    mm = depth_mm(np.array([0.0, 0.0004, 1.2346, 65.535, 65.6, np.nan, np.inf], np.float32))
+    assert mm.dtype == np.uint16
+    assert mm.tolist() == [0, 0, 1235, 65535, 0, 0, 0]
 
 
 # ---------------------------------------------------------------- acceptance: noise

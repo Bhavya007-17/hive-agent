@@ -3,8 +3,8 @@
   "robot_id": "camera_01",
   "evidence": "emulated",
   "profile": "laptop",
-  "domain_id": 91,
-  "captured_at": "2026-11-26T02:15:30Z",
+  "domain_id": 42,
+  "captured_at": "2026-12-04T01:31:16Z",
   "capture": {
     "tool": "scripts/interface_manifest.py",
     "seconds": 6.0,
@@ -39,6 +39,42 @@
         "height": 480,
         "encoding": "rgb8",
         "step": 1920,
+        "is_bigendian": 0
+      }
+    },
+    {
+      "name": "/camera/camera/depth/camera_info",
+      "type": "sensor_msgs/msg/CameraInfo",
+      "publishers": [
+        {
+          "node": "/camera_node",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": 5.0,
+      "frame_id": "camera",
+      "sample": {}
+    },
+    {
+      "name": "/camera/camera/depth/image_rect_raw",
+      "type": "sensor_msgs/msg/Image",
+      "publishers": [
+        {
+          "node": "/camera_node",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": 5.0,
+      "frame_id": "camera",
+      "sample": {
+        "width": 640,
+        "height": 480,
+        "encoding": "16UC1",
+        "step": 1280,
         "is_bigendian": 0
       }
     },

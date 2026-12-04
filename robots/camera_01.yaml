@@ -46,8 +46,9 @@ sensors:
     mount_z_m: {value: null, evidence: {class: unknown}}
     pitch_down_deg: {value: null, evidence: {class: unknown}}
     noise_sigma: {value: null, evidence: {class: unknown}}
-  # B1: the RealSense's depth stream. Every value was seen on the real car (robots/camera_01.measured.yaml, desktop);
-  # the emulator has no depth, so on the laptop it stays unknown (and its topic is never read there).
+  # B1: the RealSense's depth stream. Every value was seen on the real car (robots/camera_01.measured.yaml, desktop).
+  # B2: the emulator renders a depth with its colour frame (robots/camera_01.emulated.yaml, laptop); registered_* is
+  # the depth registered to the colour image, the stream perception reads.
   - id: depth
     kind: depth
     topic: {value: null, evidence: {class: unknown}}
@@ -61,6 +62,8 @@ sensors:
     rate_hz: {value: null, evidence: {class: unknown}}
     hfov_deg: {value: null, evidence: {class: unknown}}
     info_topic: {value: null, evidence: {class: unknown}}
+    registered_topic: {value: null, evidence: {class: unknown}}
+    registered_info_topic: {value: null, evidence: {class: unknown}}
 actuators:
   - id: drive
     kind: differential_drive

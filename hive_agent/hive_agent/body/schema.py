@@ -413,7 +413,9 @@ class CameraSensor(_Model):
 
 class DepthSensor(_Model):
     """B1: a depth camera's image stream (sensor_msgs/Image, e.g. 16UC1 in mm) and its camera_info. Its pose relative
-    to the colour camera is the driver's extrinsics, not a fact here."""
+    to the colour camera is the driver's extrinsics, not a fact here. B2: registered_topic / registered_info_topic
+    are the depth stream registered to the colour camera (same frame, size and intrinsics as the colour image; the
+    RealSense's aligned_depth_to_color with align_depth.enable set at runtime), the stream perception reads."""
 
     id: Literal["depth"]
     kind: Literal["depth"]
@@ -428,6 +430,8 @@ class DepthSensor(_Model):
     rate_hz: FloatFact
     hfov_deg: FloatFact
     info_topic: StrFact
+    registered_topic: StrFact
+    registered_info_topic: StrFact
 
 
 class DriveActuator(_Model):

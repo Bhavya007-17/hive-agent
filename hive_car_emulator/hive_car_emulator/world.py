@@ -41,7 +41,7 @@ from hive_car_emulator.scene import Cylinder, Point, Pose2D, Prism, Rgb, Scene
 CONFIG_SCHEMA = "hive.emulator-config.v1"
 ARENA_SCHEMA = "hive.arena.v1"
 TRUTH_SCHEMA = "hive.emulator-truth.v1"
-FEATURES = ("lidar", "camera", "gripper")
+FEATURES = ("lidar", "camera", "depth", "gripper")
 MOTORS_OFF = SerialCommand(left_pwm=0, left_dir=1, right_pwm=0, right_dir=1)
 MAX_SUBSTEP_TRAVEL_M = 0.005
 BOUNDARY_WALL_THICKNESS_M = 0.02
@@ -728,7 +728,7 @@ class World:
 
     @_locked
     def has(self, car_id: str, feature: str) -> bool:
-        """Whether the car has the feature ("lidar", "camera", "gripper"): its `<feature>.topic` is not null."""
+        """Whether the car has the feature ("lidar", "camera", "depth", "gripper"): its `<feature>.topic` is not null."""
         if feature not in FEATURES:
             raise ValueError(f"feature must be one of {FEATURES}, got {feature!r}")
         return _Facts(car_id, self._facts[self._spec(car_id).ident]).has(feature)

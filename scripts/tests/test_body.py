@@ -756,8 +756,8 @@ def test_validators_accept_the_builders():
 
 
 def test_registry_matches_common_contract_2():
-    # 19 drive/body + 21 lidar + 14 camera + 11 depth (B1) + 12 gripper + 3 deadband + 2
-    assert len(body.FACT_TYPES) == 82
+    # 19 drive/body + 21 lidar + 14 camera + 13 depth (B1: 11; B2: + 2 registered_*) + 12 gripper + 3 deadband + 2
+    assert len(body.FACT_TYPES) == 84
     assert {body.fact_group(k) for k in body.FACT_TYPES} == {"drive", "lidar", "camera", "depth", "gripper",
                                                              "deadband", "frames", "places"}
     assert body.group_keys("drive")[-4:] == ("body.length_m", "body.width_m", "body.height_m", "body.color_rgb")
@@ -1297,6 +1297,13 @@ SPEC_EMULATED = {
         "camera.node": "camera_node", "camera.frame_id": "camera", "camera.qos_depth": 10, "camera.width": 640,
         "camera.height": 480, "camera.encoding": "rgb8", "camera.rate_hz": 5.0, "camera.hfov_deg": 69.0,
         "camera.mount_x_m": 0.10, "camera.mount_z_m": 0.12, "camera.pitch_down_deg": 12.0, "camera.noise_sigma": 2.0,
+        # B2: the render's own depth buffer, registered to the colour image by construction
+        "depth.topic": "/camera/camera/depth/image_rect_raw", "depth.type": "sensor_msgs/msg/Image",
+        "depth.node": "camera_node", "depth.frame_id": "camera", "depth.qos_depth": 10, "depth.width": 640,
+        "depth.height": 480, "depth.encoding": "16UC1", "depth.rate_hz": 5.0, "depth.hfov_deg": 69.0,
+        "depth.info_topic": "/camera/camera/depth/camera_info",
+        "depth.registered_topic": "/camera/camera/depth/image_rect_raw",
+        "depth.registered_info_topic": "/camera/camera/depth/camera_info",
     },
     "lidar_01": {
         **drive_overlay(60, 40, 0.45, 1.0, 0.98, 0.15, 0.14, [50, 55, 90]),
@@ -1425,12 +1432,16 @@ def test_real_desktop_deadband_facts_are_unknown(robot_id):
 
 
 def test_real_observed_facts_apply_on_the_desktop_only():
-    """B1: the depth stream and the car's own range_min are the real car's; the emulator has no depth."""
+    """B1: the depth stream and the car's own range_min are the real car's. B2: the laptop's depth is the emulator's
+    (emulated evidence, registered by construction), never the desktop's observed values."""
     desktop, laptop = (body.resolve(REAL_ROBOTS, "camera_01", p) for p in ("desktop", "laptop"))
     assert desktop["depth.topic"]["value"] == "/camera/camera/depth/image_rect_raw"
     assert desktop["depth.topic"]["evidence"] == desktop["camera.hfov_deg"]["evidence"] == "observed"
+    assert desktop["depth.registered_topic"]["value"] == "/camera/camera/aligned_depth_to_color/image_raw"
+    assert desktop["depth.registered_info_topic"]["evidence"] == "observed"
     assert desktop["camera.width"]["value"] == 424 and laptop["camera.width"]["value"] == 640
-    assert all(laptop[key]["value"] is None for key in DEPTH_UNKNOWN)
+    assert all(laptop[key]["evidence"] == "emulated" for key in DEPTH_UNKNOWN)
+    assert laptop["depth.registered_topic"]["value"] == laptop["depth.topic"]["value"]
     lidar_desktop, lidar_laptop = (body.resolve(REAL_ROBOTS, "lidar_01", p) for p in ("desktop", "laptop"))
     assert lidar_desktop["lidar.range_min_m"]["value"] == 0.05 and lidar_laptop["lidar.range_min_m"]["value"] == 0.15
     gripper = body.resolve(REAL_ROBOTS, "gripper_01", "desktop")

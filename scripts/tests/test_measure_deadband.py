@@ -726,12 +726,12 @@ def test_overlay_update_refuses_mixed_evidence_classes(tmp_path, make, profile, 
 
 def test_overlay_update_refuses_a_result_that_does_not_validate(tmp_path):
     folder = robots_copy(tmp_path)
-    before = sorted((p.name, p.read_bytes()) for p in folder.iterdir())
+    before = sorted((p.name, p.read_bytes()) for p in folder.iterdir() if p.is_file())
     bad = md.Commissioning(**{**result().__dict__, "wheel_start": -0.15})
     with pytest.raises(md.Refused, match=r"value must be > 0, got -0\.15") as info:
         md.overlay_update(folder, CAR, bad, "laptop", "emulated")
     print(f"REFUSED: {info.value}")
-    assert sorted((p.name, p.read_bytes()) for p in folder.iterdir()) == before
+    assert sorted((p.name, p.read_bytes()) for p in folder.iterdir() if p.is_file()) == before
 
 
 @pytest.mark.parametrize("change, expect", [
@@ -741,11 +741,11 @@ def test_overlay_update_refuses_a_result_that_does_not_validate(tmp_path):
 ])
 def test_overlay_update_refuses_text_that_does_not_validate_or_read_back(tmp_path, change, expect):
     folder = robots_copy(tmp_path)
-    before = sorted((p.name, p.read_bytes()) for p in folder.iterdir())
+    before = sorted((p.name, p.read_bytes()) for p in folder.iterdir() if p.is_file())
     with pytest.raises(md.Refused, match=expect) as info:
         md.overlay_update(folder, CAR, md.Commissioning(**{**result().__dict__, **change}), "laptop", "emulated")
     print(f"REFUSED: {info.value}")
-    assert sorted((p.name, p.read_bytes()) for p in folder.iterdir()) == before
+    assert sorted((p.name, p.read_bytes()) for p in folder.iterdir() if p.is_file()) == before
 
 
 def test_overlay_update_refuses_when_the_resolved_facts_are_not_the_block(tmp_path, monkeypatch):
@@ -803,13 +803,13 @@ def test_a_desktop_measured_block_and_a_laptop_emulated_block_never_meet(tmp_pat
 
 def test_overlay_update_validates_and_write_atomic_replaces_only_that_file(tmp_path):
     folder = robots_copy(tmp_path)
-    others = {p.name: p.read_bytes() for p in folder.iterdir() if p.name != f"{CAR}.emulated.yaml"}
+    others = {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file() and p.name != f"{CAR}.emulated.yaml"}
     original = (folder / f"{CAR}.emulated.yaml").read_text(encoding="utf-8")
     path, text = md.overlay_update(folder, CAR, result(), "laptop", "emulated", params=laptop_params())
     assert path == folder / f"{CAR}.emulated.yaml"
     md.write_atomic(path, text)
     assert path.read_text(encoding="utf-8") == text and text.startswith(original.rstrip("\n") + "\n")
-    assert {p.name: p.read_bytes() for p in folder.iterdir() if p.name != path.name} == others
+    assert {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file() and p.name != path.name} == others
     facts = body.resolve(folder, CAR, "laptop")
     assert [(facts[k]["value"], facts[k]["evidence"]) for k in KEYS] == [(0.15, "emulated"), (1.2, "emulated"),
                                                                         (0.15, "emulated")]

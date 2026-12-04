@@ -1,0 +1,242 @@
+"""Phase B2 perception node of one camera robot, on the agent machine in the car's ROS domain.
+
+    python -m hive_car_stack.perception_node --params runs/perception/<stamp>/<robot_id>/perception-params.json
+
+(scripts/perception_up.sh builds the params with scripts/perception_params.py and starts it.) At start it sets the
+camera driver's runtime parameters of the params' `driver` block in order (rcl_interfaces SetParameters on
+<node>/set_parameters; rule 4), logging each answer, and exits 1 when one is refused. Then:
+
+    subscribes   colour (camera.topic), the registered depth and its camera_info: best effort, depth 1 (newest)
+    publishes    /hive/perception/state   std_msgs/String JSON (hive.perception-state.v1) at state_hz; at every
+                 processed frame while a track is followed
+    serves       /hive/perception/detect  hive_interfaces/srv/FleetControl: command "detect",
+                                          args_json {"query": "red box"} -> ok, result_json (hive.perception-detect.v1)
+                 /hive/perception/track   hive_interfaces/srv/FleetControl: command "start" args_json {"id": "d3-0"}
+                                          | command "stop" -> ok, result_json (the track state)
+
+The logic is hive_agent.perception.core (pure). A refused request answers ok false with {"error": ...}.
+"""
+import argparse
+import json
+import sys
+import threading
+import time
+
+import numpy as np
+import rclpy
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+
+NODE_NAME = "hive_perception"
+SENSOR_QOS = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
+                        durability=DurabilityPolicy.VOLATILE)
+DRIVER_WAIT_S = 15.0
+DRIVER_CALL_S = 20.0
+
+
+def stamp_of(header) -> float:
+    return header.stamp.sec + header.stamp.nanosec * 1e-9
+
+
+def parameter_msg(name, value):
+    from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+    pv = ParameterValue()
+    if isinstance(value, bool):
+        pv.type, pv.bool_value = ParameterType.PARAMETER_BOOL, value
+    elif isinstance(value, int):
+        pv.type, pv.integer_value = ParameterType.PARAMETER_INTEGER, value
+    elif isinstance(value, float):
+        pv.type, pv.double_value = ParameterType.PARAMETER_DOUBLE, value
+    else:
+        pv.type, pv.string_value = ParameterType.PARAMETER_STRING, str(value)
+    return Parameter(name=name, value=pv)
+
+
+def apply_driver(node, driver, log) -> bool:
+    """Set each driver step in order; True when every set succeeded. Logs every answer."""
+    from rcl_interfaces.srv import SetParameters
+    service = f"{driver['node']}/set_parameters"
+    client = node.create_client(SetParameters, service)
+    if not client.wait_for_service(timeout_sec=DRIVER_WAIT_S):
+        log(f"driver: {service} did not answer within {DRIVER_WAIT_S:g} s: the camera driver is not running")
+        return False
+    for name, value in driver["steps"]:
+        request = SetParameters.Request(parameters=[parameter_msg(name, value)])
+        future = client.call_async(request)
+        end = time.monotonic() + DRIVER_CALL_S
+        while not future.done() and time.monotonic() < end:
+            rclpy.spin_until_future_complete(node, future, timeout_sec=0.2)
+        if not future.done() or future.result() is None:
+            log(f"driver: set {name} {value!r}: no answer within {DRIVER_CALL_S:g} s")
+            return False
+        result = future.result().results[0]
+        log(f"driver: set {driver['node']} {name} {value!r}: successful={result.successful} "
+            f"reason={result.reason!r}")
+        if not result.successful:
+            return False
+    node.destroy_client(client)
+    return True
+
+
+class PerceptionNode:
+    def __init__(self, params, core, node):
+        from hive_interfaces.srv import FleetControl
+        from sensor_msgs.msg import CameraInfo, Image
+        from std_msgs.msg import String
+        from hive_agent.perception.core import decode_image
+        self.params, self.core, self.node = params, core, node
+        self._decode, self._String = decode_image, String
+        topics, services = params["topics"], params["services"]
+        groups = [MutuallyExclusiveCallbackGroup() for _ in range(5)]
+        node.create_subscription(Image, topics["color"], self._on_color, SENSOR_QOS, callback_group=groups[0])
+        node.create_subscription(Image, topics["depth"], self._on_depth, SENSOR_QOS, callback_group=groups[1])
+        node.create_subscription(CameraInfo, topics["info"], self._on_info, SENSOR_QOS, callback_group=groups[2])
+        self.state_pub = node.create_publisher(String, topics["state"], 10)
+        node.create_service(FleetControl, services["detect"], self._on_detect, callback_group=groups[3])
+        node.create_service(FleetControl, services["track"], self._on_track, callback_group=groups[4])
+        self._new = threading.Event()
+        self._stop = threading.Event()
+        self._worker = threading.Thread(target=self._run, name="perception", daemon=True)
+
+    def start(self):
+        self._worker.start()
+
+    def stop(self):
+        self._stop.set()
+        self._new.set()
+        self._worker.join(timeout=5.0)
+
+    # --- frames
+    def _on_color(self, msg):
+        rgb = self._decode(msg.data, msg.encoding, msg.width, msg.height, msg.step, bool(msg.is_bigendian))
+        if self.core.on_color(stamp_of(msg.header), rgb):
+            self._new.set()
+
+    def _on_depth(self, msg):
+        raw = self._decode(msg.data, msg.encoding, msg.width, msg.height, msg.step, bool(msg.is_bigendian))
+        if self.core.on_depth(stamp_of(msg.header), raw):
+            self._new.set()
+
+    def _on_info(self, msg):
+        self.core.on_info(msg.width, msg.height, list(msg.k), msg.header.frame_id)
+
+    # --- worker: tracking at frame rate, state at state_hz (every frame while tracking)
+    def _run(self):
+        period = 1.0 / float(self.params["state_hz"])
+        due = time.monotonic()
+        while not self._stop.is_set():
+            fresh = self._new.wait(timeout=max(0.0, due - time.monotonic()))
+            self._new.clear()
+            if self._stop.is_set():
+                break
+            try:
+                if fresh:
+                    self.core.step_track()
+                now = time.monotonic()
+                tracking = fresh and self.core.tracking()
+                if tracking or now >= due:
+                    # on a fixed schedule (not "period after the last"), so frame jitter does not lower the rate
+                    due = due + period if now - due < period else now + period
+                    self.state_pub.publish(self._String(data=json.dumps(self.core.state())))
+            except Exception as exc:  # a frame must never kill the node; the state says what broke
+                self.node.get_logger().error(f"perception step failed: {type(exc).__name__}: {exc}")
+                err = {"schema": "hive.perception-state.v1", "stamp": round(time.time(), 3),
+                       "robot_id": self.params["robot_id"], "error": f"{type(exc).__name__}: {exc}"}
+                self.state_pub.publish(self._String(data=json.dumps(err)))
+
+    # --- services
+    @staticmethod
+    def _answer(response, ok, body):
+        response.ok, response.result_json = ok, json.dumps(body)
+        return response
+
+    def _args(self, request):
+        args = json.loads(request.args_json) if request.args_json.strip() else {}
+        if not isinstance(args, dict):
+            raise ValueError("args_json must be a JSON object")
+        return args
+
+    def _on_detect(self, request, response):
+        try:
+            if request.command != "detect":
+                raise ValueError(f"command must be 'detect', got {request.command!r}")
+            args = self._args(request)
+            result = self.core.detect(args.get("query"))
+        except Exception as exc:
+            return self._answer(response, False, {"error": f"{type(exc).__name__}: {exc}"})
+        self.node.get_logger().info(
+            f"detect {result['query']!r}: {len(result['detections'])} passed, {len(result['rejected'])} rejected, "
+            f"{result['latency_ms']} ms [{result['backend']}{' EMULATED' if result['emulated'] else ''}]")
+        return self._answer(response, True, result)
+
+    def _on_track(self, request, response):
+        try:
+            if request.command == "start":
+                body = self.core.track_start(self._args(request).get("id"))
+            elif request.command == "stop":
+                body = self.core.track_stop()
+            else:
+                raise ValueError(f"command must be 'start' or 'stop', got {request.command!r}")
+        except Exception as exc:
+            return self._answer(response, False, {"error": f"{type(exc).__name__}: {exc}"})
+        self._new.set()
+        return self._answer(response, True, body)
+
+
+def make_detector(params):
+    from hive_agent.perception.detector import make_detector as make
+    b = params["backend"]
+    return make(b["name"], params["profile"], weights=b.get("weights"), min_score=b.get("min_score"),
+                text_score=b.get("text_score"), min_area_px=b.get("min_area_px"), device="cuda")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="perception_node")
+    parser.add_argument("--params", required=True)
+    args = parser.parse_args(argv)
+    with open(args.params, encoding="utf-8") as f:
+        params = json.load(f)
+    from hive_agent.perception.core import PerceptionCore
+    rclpy.init(args=[])
+    node = rclpy.create_node(NODE_NAME)
+    log = node.get_logger().info
+    b = params["backend"]
+    log(f"{params['robot_id']} ({params['profile']}): detector {b['name']}"
+        f"{' (EMULATED: laptop only, every result labelled emulated)' if b['emulated'] else ''} {b.get('weights') or ''}")
+    if params.get("driver"):
+        log(f"driver: {len(params['driver']['steps'])} runtime parameters from {params['driver']['file']} "
+            f"({params['driver']['evidence']})")
+        if not apply_driver(node, params["driver"], log):
+            node.get_logger().error("driver parameters not applied: perception does not start")
+            node.destroy_node()
+            rclpy.shutdown()
+            return 1
+    else:
+        log("driver: no runtime parameters on this profile")
+    detector = make_detector(params)
+    t0 = time.monotonic()
+    image = params["image"]
+    detector.detect(np.zeros((image["height"], image["width"], 3), np.uint8), "object")   # load / warm the model
+    log(f"detector ready in {time.monotonic() - t0:.2f} s")
+    core = PerceptionCore(params, detector)
+    perception = PerceptionNode(params, core, node)
+    executor = MultiThreadedExecutor(num_threads=6)
+    executor.add_node(node)
+    perception.start()   # rclpy's own SIGINT / SIGTERM handlers end executor.spin()
+    log(f"up: {params['topics']['state']}, {params['services']['detect']}, {params['services']['track']}; colour "
+        f"{params['topics']['color']}, depth {params['topics']['depth']}, info {params['topics']['info']}")
+    try:
+        executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        perception.stop()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

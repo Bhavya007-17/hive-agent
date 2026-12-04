@@ -1,0 +1,20 @@
+# Runtime parameters of camera_01's camera driver (schema hive.driver-params.v1, Phase B2). Rule 4: a running
+# driver's ROS parameter set at runtime, non-persistent (gone after the car reboots), never anything on the car.
+# The perception node (hive_car_stack/perception_node.py) sets them in this order at its start, from the agent
+# machine in the car's domain, and logs each answer; scripts/perception_capture.py does the same.
+# Why each: DECISIONS.md 2026-12-03 B1 (the 424x240 / 480x270 profiles took the colour + depth pair from 1.85 Hz to
+# 14.15 Hz over Fast DDS; the driver applies a new profile only when its stream is re-enabled; align_depth.enable
+# at runtime gives the depth registered to the colour image, robots/camera_01.measured.yaml depth.registered_topic).
+schema: hive.driver-params.v1
+robot_id: camera_01
+profile: desktop
+node: /camera/camera
+steps:
+  - [rgb_camera.color_profile, "424x240x15"]
+  - [depth_module.depth_profile, "480x270x15"]
+  - [enable_color, false]
+  - [enable_color, true]
+  - [enable_depth, false]
+  - [enable_depth, true]
+  - [align_depth.enable, true]
+evidence: "DECISIONS.md 2026-12-03 B1 (RealSense profile at runtime; depth aligned to colour)"

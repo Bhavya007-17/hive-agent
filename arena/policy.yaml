@@ -30,3 +30,28 @@ policy:
     grab_retries: {value: 2, why: "grabs tried again after a failed one before the mission reports the failure, so 3 grabs at most (Phase B0)"}
   vision:
     colour_name_share: {value: 0.5, why: "share of a blob's pixels that must match a colour name before the blob is called by that name (Phase B0)"}
+  perception:   # B2: the perception node (hive_car_stack/perception_node.py, hive_agent/hive_agent/perception)
+    state_hz: {value: 5, why: "the phase's rate of /hive/perception/state while nothing is tracked (Phase B2); a track publishes at frame rate"}
+    inner_frac: {value: 0.5, why: "the phase's inner 50 %: half a box's width and height around its centre, so an object's edges and the background behind them stay out of its depth and colour (Phase B2)"}
+    stride_px: {value: 4, why: "every 4th depth pixel per row and column feeds the floor fit and free space: 6.4k points at 424x240, one state at frame rate on the agent machine (Phase B2)"}
+    floor:
+      tol_m: {value: 0.02, why: "a depth point within 2 cm of the plane is floor: about the D435's depth noise at 1-2 m (Intel's spec, under 2 % at 2 m) (Phase B2)"}
+      iterations: {value: 150, why: "RANSAC planes tried per fit: with 30 % floor points the chance of never drawing three floor points is 0.973^150 = 2 % per fit (Phase B2)"}
+      max_tilt_deg: {value: 30, why: "a floor plane is within 30 deg of the camera's level; the camera cars look ahead, a wall or a box face is about 90 deg off (Phase B2)"}
+      min_inlier_share: {value: 0.15, why: "a fitted floor holds at least 15 % of the sampled points, so a small table top or box face is not called the floor (Phase B2)"}
+      max_points: {value: 3000, why: "the floor fit samples at most 3000 points per frame, enough for a plane and bounded in time (Phase B2)"}
+      sanity_rows_frac: {value: 0.1, why: "the depth sanity check reads the bottom 10 % of rows, where the floor in front of the robot is (Phase B2)"}
+      sanity_rel_tol: {value: 0.02, why: "the phase's 2 %: the floor's measured depth at the bottom rows agrees with the fitted plane's (Phase B2)"}
+    freespace:
+      sector_deg: {value: 5, why: "the phase's 5 deg bearing sectors of the nearest obstacle (Phase B2)"}
+      floor_clear_m: {value: 0.03, why: "the phase's floor + 0.03 m: lower points are floor (noise, tape, cables), higher ones obstacles (Phase B2)"}
+      head_clear_m: {value: 0.05, why: "the phase's camera height + 0.05 m: higher points pass over the robot (Phase B2)"}
+    detect:
+      yolo_world_min_score: {value: 0.25, why: "Ultralytics' default predict confidence (0.25), not tuned on any scene (Phase B2)"}
+      yoloe_min_score: {value: 0.25, why: "Ultralytics' default predict confidence (0.25), not tuned on any scene (Phase B2)"}
+      grounding_dino_box_score: {value: 0.35, why: "Grounding DINO's published box threshold (IDEA-Research demo, 0.35), not tuned on any scene (Phase B2)"}
+      grounding_dino_text_score: {value: 0.25, why: "Grounding DINO's published text threshold (IDEA-Research demo, 0.25), not tuned on any scene (Phase B2)"}
+      emulated_min_area_px: {value: 30, why: "laptop only: the emulated detector's smallest region, about a 5 cm block 3 m from the 640x480 emulated camera (Phase B2)"}
+    track:
+      reseed_s: {value: 1.0, why: "the detector re-seeds a followed object every second, so tracker drift lasts at most one second (Phase B2)"}
+      min_iou: {value: 0.3, why: "a re-seed keeps the track only on a detection overlapping the tracked box by IoU >= 0.3; less is another object, and the track is lost (Phase B2)"}

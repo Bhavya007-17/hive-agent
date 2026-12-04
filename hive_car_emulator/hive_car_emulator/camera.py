@@ -117,11 +117,28 @@ class _View:
 
 def render(scene: Scene, pose: CameraPose, params: CameraParams, rng: np.random.Generator) -> np.ndarray:
     """One emulated frame: shape (height, width, 3), uint8, RGB order (encoding rgb8)."""
+    return render_with_depth(scene, pose, params, rng)[0]
+
+
+def render_with_depth(scene: Scene, pose: CameraPose, params: CameraParams,
+                      rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """One emulated frame and its depth (B2): the depth buffer as float32 metres along the optical axis (z, as a
+    RealSense reports it), 0 for the sky (no return). The depth is noise-free and registered to the frame by
+    construction (the same pinhole)."""
     view = _view(pose, params)
     image, inv_depth = _floor_and_sky(scene, view)
     for polygon, z0, z1, rgb in _solids(scene):
         _draw_solid(view, polygon, z0, z1, rgb, image, inv_depth)
-    return _with_noise(image, params.noise_sigma, rng)
+    with np.errstate(divide="ignore"):
+        depth = np.where(inv_depth > 0, 1.0 / inv_depth, 0.0).astype(np.float32)
+    return _with_noise(image, params.noise_sigma, rng), depth
+
+
+def depth_mm(depth_m: np.ndarray) -> np.ndarray:
+    """16UC1 millimetres of a float metre depth (the RealSense encoding): rounded, 0 kept for no return and for
+    anything beyond the 16-bit range (65.535 m)."""
+    mm = np.rint(depth_m * 1000.0)
+    return np.where((mm > 0) & (mm <= 65535), mm, 0).astype(np.uint16)
 
 
 def black_frame(params: CameraParams) -> np.ndarray:

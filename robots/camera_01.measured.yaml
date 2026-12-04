@@ -76,6 +76,17 @@ facts:
   depth.info_topic:
     value: /camera/camera/depth/camera_info
     evidence: {class: observed, source: "knowledge/observed/camera_01.json: topics"}
+  depth.registered_topic:
+    value: /camera/camera/aligned_depth_to_color/image_raw
+    evidence:
+      class: observed
+      source: "knowledge/observed/camera_01.json: topics"
+      note: >-
+        published while the driver's align_depth.enable is true (a runtime parameter, B1; set by B2's perception
+        node from robots/driver/camera_01.yaml): 424x240 16UC1 in camera_color_optical_frame
+  depth.registered_info_topic:
+    value: /camera/camera/aligned_depth_to_color/camera_info
+    evidence: {class: observed, source: "knowledge/observed/camera_01.json: topics"}
   drive.debug_topics:
     value: [/ros_data, /esp_data]
     evidence:

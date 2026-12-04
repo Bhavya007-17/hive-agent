@@ -681,7 +681,7 @@ def test_an_integer_cap_reads_as_a_float():
 
 def test_fact_keys_are_the_registry_in_its_order():
     assert schema.fact_keys() == ALL_KEYS
-    assert len(ALL_KEYS) == 82 and len(set(ALL_KEYS)) == 82  # B1: + 11 depth.*
+    assert len(ALL_KEYS) == 84 and len(set(ALL_KEYS)) == 84  # B1: + 11 depth.*; B2: + depth.registered_*
     assert tuple(schema.FACT_TYPES) == ALL_KEYS
     assert schema.FACT_TYPES["body.color_rgb"] == "rgb" and schema.FACT_TYPES["lidar.services"] == "list[str]"
     assert schema.FACT_TYPES["frames.base"] == "str" and schema.FACT_TYPES["places.parked_at"] == "str"

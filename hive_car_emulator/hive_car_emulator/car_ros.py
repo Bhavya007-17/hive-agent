@@ -6,7 +6,8 @@ odometry, no encoders, no tf, no status topic of our own. Everything here is emu
 
 - bridge (drive.bridge_node): the cmd_vel -> serial bridge of motor_commands.py; a non-finite command kills
   it (subscription and debug publishers destroyed, the ESP keeps the last line) until a reset;
-- lidar (lidar.node), camera (camera.node), gripper (gripper.node): only for a car whose <sensor>.topic is set.
+- lidar (lidar.node), camera (camera.node), gripper (gripper.node): only for a car whose <sensor>.topic is set;
+  the camera node also publishes the depth and its camera_info (B2) when depth.topic is set.
 
 After start, every change to a car's nodes (reset, the manual_publisher node) runs as a task in the car's
 own executor, so a car's nodes are only ever touched by that executor's thread.
@@ -20,16 +21,17 @@ import os
 import threading
 from dataclasses import fields
 
+import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist
 from rcl_interfaces.msg import Log
 from rclpy.duration import Duration
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import Image, LaserScan
+from sensor_msgs.msg import CameraInfo, Image, LaserScan
 from std_msgs.msg import Bool, String
 from std_srvs.srv import Empty
 
-from hive_car_emulator.camera import CameraParams, CameraPose, black_frame, render
+from hive_car_emulator.camera import CameraParams, CameraPose, black_frame, depth_mm, render_with_depth
 from hive_car_emulator.drive import twist_to_serial
 from hive_car_emulator.lidar import LidarParams, simulate_scan
 from hive_car_emulator.world import ConfigError
@@ -38,6 +40,7 @@ TYPES = {
     "drive.cmd_type": "geometry_msgs/msg/Twist",
     "lidar.type": "sensor_msgs/msg/LaserScan",
     "camera.type": "sensor_msgs/msg/Image",
+    "depth.type": "sensor_msgs/msg/Image",
     "gripper.type": "std_msgs/msg/Bool",
 }
 DEBUG_TOPIC_KINDS = ("ros_data", "esp_data")
@@ -258,8 +261,59 @@ class _Lidar:
         return [f"pub:{self.topic}"] + [f"srv:{name}" for name in self._services.values()]
 
 
+class _Depth:
+    """B2: the camera's depth (depth.topic, 16UC1 millimetres, 0 = no return) and its camera_info (depth.info_topic),
+    published by the camera node with each frame's stamp. The emulated depth is the colour render's own depth buffer,
+    so it is registered to the colour image by construction: the depth facts must say the camera's frame, size,
+    field of view, rate and node, and its registered stream is the depth stream itself."""
+
+    SAME_AS_CAMERA = ("node", "frame_id", "width", "height", "hfov_deg", "rate_hz")
+
+    def __init__(self, facts: _Facts, node, params: CameraParams):
+        facts.check_type("depth.type")
+        for field in self.SAME_AS_CAMERA:
+            if facts.value(f"depth.{field}") != facts.value(f"camera.{field}"):
+                raise ConfigError(f"car {facts.car!r}: fact 'depth.{field}' is {facts.value(f'depth.{field}')!r}, "
+                                  f"camera.{field} is {facts.value(f'camera.{field}')!r}: the emulated depth is the "
+                                  f"colour camera's own render, so they must be equal")
+        if facts.value("depth.encoding") != "16UC1":
+            raise ConfigError(f"car {facts.car!r}: fact 'depth.encoding' must be '16UC1' (millimetres)")
+        self.topic, self.info_topic = facts.name("depth.topic"), facts.name("depth.info_topic")
+        for key, own in (("depth.registered_topic", self.topic), ("depth.registered_info_topic", self.info_topic)):
+            if facts.name(key) != own:
+                raise ConfigError(f"car {facts.car!r}: fact {key!r} must be {own!r}: the emulated depth stream is "
+                                  f"already registered to the colour image")
+        qos = facts.depth("depth.qos_depth")
+        self._image = node.create_publisher(Image, self.topic, qos)
+        self._info = node.create_publisher(CameraInfo, self.info_topic, qos)
+        self._params = params
+
+    def publish(self, depth_m, header) -> None:
+        width, height = self._params.width, self._params.height
+        message = Image()
+        message.header = header
+        message.height, message.width = height, width
+        message.encoding, message.is_bigendian, message.step = "16UC1", 0, 2 * width
+        message.data = array.array("B", depth_mm(depth_m).tobytes())
+        self._image.publish(message)
+        f, cx, cy = self._params.focal_px, (width - 1) / 2, (height - 1) / 2
+        info = CameraInfo()
+        info.header = header
+        info.height, info.width = height, width
+        info.distortion_model = "plumb_bob"
+        info.d = [0.0] * 5
+        info.k = [f, 0.0, cx, 0.0, f, cy, 0.0, 0.0, 1.0]
+        info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        info.p = [f, 0.0, cx, 0.0, 0.0, f, cy, 0.0, 0.0, 0.0, 1.0, 0.0]
+        self._info.publish(info)
+
+    def served(self) -> list:
+        return [f"pub:{self.topic}", f"pub:{self.info_topic}"]
+
+
 class _Camera:
-    """camera.node: emulated rgb8 frames at camera.rate_hz; all-black during camera_blackout."""
+    """camera.node: emulated rgb8 frames at camera.rate_hz; all-black during camera_blackout. B2: with depth facts
+    also the depth of each frame and its camera_info (_Depth; all zero, no return, during camera_blackout)."""
 
     def __init__(self, world, faults, car: str, context, rng):
         facts = _Facts(world, car)
@@ -269,6 +323,7 @@ class _Camera:
         self.topic, self._frame = facts.name("camera.topic"), facts.text("camera.frame_id")
         self.node = _car_node(facts.text("camera.node"), context)
         self._publisher = self.node.create_publisher(Image, self.topic, facts.depth("camera.qos_depth"))
+        self._depth = _Depth(facts, self.node, self._params) if world.has(car, "depth") else None
         self.node.create_timer(1.0 / facts.rate("camera.rate_hz"), self._tick)
 
     def _tick(self) -> None:
@@ -277,9 +332,10 @@ class _Camera:
             return
         if self._faults.active("camera_blackout", self._car, now):
             frame = black_frame(self._params)
+            depth = np.zeros((self._params.height, self._params.width), np.float32)
         else:
             pose = CameraPose(*self._world.camera_pose(self._car))
-            frame = render(self._world.scene().without(self._car), pose, self._params, self._rng)
+            frame, depth = render_with_depth(self._world.scene().without(self._car), pose, self._params, self._rng)
         message = Image()
         message.header.stamp = self.node.get_clock().now().to_msg()
         message.header.frame_id = self._frame
@@ -287,9 +343,11 @@ class _Camera:
         message.encoding, message.is_bigendian, message.step = self._params.encoding, 0, 3 * self._params.width
         message.data = array.array("B", frame.tobytes())
         self._publisher.publish(message)
+        if self._depth is not None:
+            self._depth.publish(depth, message.header)
 
     def served(self) -> list:
-        return [f"pub:{self.topic}"]
+        return [f"pub:{self.topic}"] + ([] if self._depth is None else self._depth.served())
 
 
 class _Gripper:

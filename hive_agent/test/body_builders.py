@@ -30,7 +30,7 @@ CAMERA_FIELDS = (
 # B1: the depth camera's stream (DepthSensor)
 DEPTH_FIELDS = (
     "topic", "type", "node", "frame_id", "qos_depth", "width", "height", "encoding", "rate_hz", "hfov_deg",
-    "info_topic",
+    "info_topic", "registered_topic", "registered_info_topic",
 )
 GRIPPER_FIELDS = (
     "topic", "type", "open_value", "position_topic", "position_type", "node", "qos_depth", "starts_open",
