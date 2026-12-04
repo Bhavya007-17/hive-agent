@@ -514,12 +514,18 @@ class Calibration:
             say(f"  camera {out['mount_x_m']:+.4f} m ahead of the axle midpoint (median of {len(rs)} turn steps)")
         # the lag is the median over the steps the first-order model fits (residual within calibration.lag_fit_max_rel
         # of the step's motion); badly fitted steps (a short or late pulse, measured on the emulator up to 36 %) left out
-        good = [r for r in records if r["lag"]["rms"] <= self.p("calibration.lag_fit_max_rel") * abs(r["displacement"])]
-        if not good:
-            raise Refused(f"{axis}: no step fits a first-order lag within calibration.lag_fit_max_rel")
+        # (or within calibration.noise_factor x VO's standing-still noise: the real camera car's VO jitters +-1 cm at
+        # rest and spikes 5 cm as a step starts, so no 6-10 cm step there fits within 10 %). With no such step the lag
+        # is not written (nothing unmeasured goes into the overlay); the behaviours then stop on VO's own rate.
+        bound = lambda r: max(self.p("calibration.lag_fit_max_rel") * abs(r["displacement"]),  # noqa: E731
+                              self.p("calibration.noise_factor") * self.noise[axis])
+        good = [r for r in records if r["lag"]["rms"] <= bound(r)]
         taus = sorted(r["lag"]["tau_s"] for r in good)
-        out["tau_s"] = round(taus[len(taus) // 2], 4)
+        out["tau_s"] = round(taus[len(taus) // 2], 4) if taus else None
         out["tau_fits"] = f"{len(good)} of {len(records)}"
+        if not taus:
+            say(f"  {axis}: no step fits a first-order lag (residuals "
+                f"{[round(r['lag']['rms'], 4) for r in records]}): the motor lag is not written")
         say(f"  {axis} levels {[(l['cmd'], l['achieved']) for l in levels]}: lo {lo['cmd']:g}, hi {hi['cmd']:g}")
         out["data"] = self.save(f"gains_{axis}.json", {"levels": levels, "records": records, "summary": dict(out)})
         return out
@@ -667,9 +673,10 @@ def facts_of(robot_id, plane, floors, gains, files, date):
         "response.w_hi_gain": f(gw["hi"]["gain"], gain_m, gw["data"]),
         "response.v_coast_s": f(gv["coast_s"], coast_m, gv["data"]),
         "response.w_coast_s": f(gw["coast_s"], coast_m, gw["data"]),
-        "drive.motor_time_constant_s": f(gv["tau_s"], "first-order lag fitted to VO's response to each straight gain "
-                                                      "step (hive_agent.calib.analysis.fit_lag), the median",
-                                         gv["data"]),
+        **({} if gv["tau_s"] is None else {"drive.motor_time_constant_s": f(
+            gv["tau_s"], "first-order lag fitted to VO's response to each straight gain step "
+            "(hive_agent.calib.analysis.fit_lag), the median of the steps it fits (calibration.lag_fit_max_rel)",
+            gv["data"])}),
         "camera.mount_x_m": f(gw["mount_x_m"], "the camera's offset ahead of the axle midpoint: from its sideways "
                                                "motion on VO in each pivot gain step about the left wheel, (left - b/2 "
                                                "(1 - cos theta)) / sin theta, the median", gw["data"]),

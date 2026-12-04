@@ -245,3 +245,10 @@ def test_pick_levels():
     levels = [{"cmd": 0.01, "achieved": 0.136}, {"cmd": 0.02, "achieved": 0.21}, {"cmd": 0.032, "achieved": 0.29}]
     lo, hi = analysis.pick_levels(levels, 0.3, 0.33)
     assert lo["cmd"] == 0.02 and hi["cmd"] == 0.032
+
+
+
+def test_the_motor_lag_is_optional_for_a_calibration():
+    """B3: with no step fitting a first-order lag (the real camera car's VO) the lag is not written, and the
+    calibration is still good for the behaviours."""
+    assert "drive.motor_time_constant_s" not in overlay.REQUIRED_KEYS

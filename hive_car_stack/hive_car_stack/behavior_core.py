@@ -161,7 +161,7 @@ class Behavior:
         self.leg_readings = 0
         self.leg_nav_seen = False   # the guard reported mode nav during this leg (it streams our twist)
         self.last_vo_recv = now
-        self.tau = slf["motor_time_constant_s"]
+        self.tau = slf["motor_time_constant_s"] or 0.0   # unmeasured: stops are predicted on VO's rate alone
         self.stop_sent = 0
         self.end_reason = None
         self.final = None

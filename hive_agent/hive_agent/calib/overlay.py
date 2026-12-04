@@ -22,10 +22,10 @@ import yaml
 
 from hive_agent.body import loader, schema
 
-# What a calibration must have measured before a behaviour runs on it (scripts/calibrate.py writes all of them).
+# What a calibration must have measured before a behaviour runs on it (scripts/calibrate.py writes all of them;
+# drive.motor_time_constant_s too when a step fits a first-order lag, which the real camera car's VO did not allow).
 REQUIRED_KEYS = (
     "deadband.v_start_mps", "deadband.w_start_radps", "deadband.wheel_start_mps",
-    "drive.motor_time_constant_s",
     "camera.mount_x_m", "camera.mount_z_m", "camera.pitch_down_deg", "camera.roll_deg",
     "response.v_sign", "response.w_sign",
     "response.v_lo_cmd_mps", "response.v_lo_gain", "response.v_hi_cmd_mps", "response.v_hi_gain",
