@@ -265,6 +265,12 @@ class Calibration:
             speed = self.cfg["caps"]["v_max_mps" if axis == "v" else "w_max_radps"]
         return speed if axis == "v" else speed * b / 2
 
+    def turn_cap(self, cmd):
+        """The longest turn step (s) of command cmd: its expected rotation (forward_speed's rate) within
+        calibration.max_turn_step_deg, never under calibration.min_step_s (policy)."""
+        rate = self.forward_speed("w", cmd) / (self.cfg["wheel_base_m"] / 2)
+        return max(self.p("calibration.min_step_s"), math.radians(self.p("calibration.max_turn_step_deg")) / rate)
+
     def largest_fitting(self, axis):
         """The largest command whose expected speed (forward_speed) still leaves calibration.min_step_s of room in
         the bumper's clearance now; None when nothing has been measured or the bumper is blind."""
@@ -302,11 +308,17 @@ class Calibration:
         # in-place turn's; positive turns counter-clockwise and creeps forward, negative retraces it
         v, w = (cmd, 0.0) if axis == "v" else pivot_twist(cmd, self.cfg["wheel_base_m"])
         forward = v * self.sign_guess("v") > 0
+        given = T is not None
         if forward and T is None:
             T, clear = self.room(axis, cmd, name)
             if T < self.p("calibration.step_s"):
                 say(f"  {name}: {clear:.3f} m clear: a {T:g} s step")
         T = self.p("calibration.step_s") if T is None else T
+        if axis == "w" and not given and T > self.turn_cap(cmd):
+            # B3, the real camera car: one 0.5 s pivot at its slowest command turned 0.84 rad, faced the corridor's
+            # wall and VO lost track on the next step
+            T = round(self.turn_cap(cmd), 3)
+            say(f"  {name}: a {T:g} s step (calibration.max_turn_step_deg)")
         self.seq += 1
         seq = self.seq
         t_pub = time.monotonic()

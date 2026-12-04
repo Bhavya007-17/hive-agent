@@ -311,3 +311,20 @@ def test_a_mission_step_saves_its_frames(tmp_path):
     data = np.load(path)
     assert data["color"].shape == (2, 4, 6, 3) and data["depth"].shape == (2, 4, 6) and data["k"][0] == 300.0
     assert move_mission.save_frames(tmp_path / "none.npz", [], None, None) is None
+
+
+
+def test_a_turn_step_is_cut_to_the_largest_turn_policy_allows():
+    """B3, the real camera car: a 0.5 s pivot at the slowest command turned 0.84 rad (48 deg) and VO lost track."""
+    import math
+    import calibrate
+    from hive_agent.policy import load_policy, policy_path
+    cfg = {"camera": {"rate_hz": 15.0}, "caps": {"v_max_mps": 0.3, "w_max_radps": 2.0}, "wheel_base_m": 0.2032,
+           "bumper": {"margin_m": 0.05, "front_offset_m": None}}
+    cal = calibrate.Calibration(ROOT, CAM, "desktop", None, cfg, load_policy(policy_path(ROOT)), Path("/tmp"))
+    deg = cal.p("calibration.max_turn_step_deg")
+    assert cal.turn_cap(0.05) == pytest.approx(max(0.2, math.radians(deg) / 2.0))   # nothing measured: the cap
+    cal.speeds["w"].append((0.05, 0.837 / 0.5))                                     # the real car's first pivot
+    assert cal.turn_cap(0.05) == pytest.approx(max(0.2, math.radians(deg) / 1.674), rel=1e-3)
+    cal.speeds["w"].append((0.05, 0.2))                                             # a slow car: the 0.5 s step
+    assert cal.turn_cap(0.05) == pytest.approx(math.radians(deg) / 1.674, rel=1e-3)  # the fastest measured counts
