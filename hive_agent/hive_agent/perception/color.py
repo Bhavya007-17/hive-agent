@@ -16,8 +16,8 @@ The table names a pixel by its HSV value (OpenCV: hue 0..179 = degrees / 2, satu
     pink     150 <= hue < 170          (300-340 degrees)
 
 It is a definition of the words, the sectors of the colour wheel, not a measurement and not tuned to any scene
-(DECISIONS B2). Whether a detection "is red" is the share of its region's pixels named red against the policy
-vision.colour_name_share.
+(DECISIONS B2). A detection "is red" when red is its region's most common name (a plurality, no share threshold:
+a real object's centre also shows decals, windows and wheels, DECISIONS B2).
 """
 from __future__ import annotations
 
@@ -137,6 +137,6 @@ def parse_query(text) -> Query:
     return Query(text.strip(), colours[0] if colours else None, " ".join(rest))
 
 
-def colour_passes(colour: ColourName, wanted: str, min_share: float) -> bool:
-    """Whether a region's dominant colour is `wanted` with a share of at least min_share."""
-    return colour.name == wanted and colour.share >= min_share
+def colour_passes(colour: ColourName, wanted: str) -> bool:
+    """Whether `wanted` is the region's dominant (most common) colour name."""
+    return colour.name == wanted

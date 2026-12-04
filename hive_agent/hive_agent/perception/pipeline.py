@@ -1,8 +1,8 @@
 """One query on one colour + depth pair, and the depth state (B2). Pure: the node feeds frames and publishes.
 
 Query (color.parse_query): with a colour word ("red box") the detector runs on the noun phrase ("box") and each of
-its boxes passes only when the inner part's dominant colour name is that colour with a share >= colour_share
-(policy vision.colour_name_share); without one, every box of the detector passes. Each box gets its inner part's
+its boxes passes only when that colour is the inner part's dominant (most common) colour name; without one, every
+box of the detector passes. Each box gets its inner part's
 median depth, the bearing of its centre column and the optical-frame point at its centre at that depth
 (range_m = |xyz_cam|); a box without valid depth has range_m, xyz_cam None (never a guessed range).
 
@@ -23,11 +23,10 @@ from .freespace import free_space
 
 @dataclass(frozen=True)
 class Config:
-    """Every number of the perception node: policy (arena/policy.yaml perception.*, vision.colour_name_share), and
+    """Every number of the perception node: policy (arena/policy.yaml perception.*), and
     the robot's width (body.width_m, None when unknown on the profile: then no corridor)."""
 
     inner_frac: float
-    colour_share: float
     stride_px: int
     floor_tol_m: float
     floor_iterations: int
@@ -62,9 +61,8 @@ def run_query(query: Query, rgb: np.ndarray, depth_m: np.ndarray, k: Intrinsics,
                "range_m": None if xyz is None else round(math.sqrt(sum(c * c for c in xyz)), 4),
                "bearing_deg": round(bearing_deg(u, k), 3), "xyz_cam": None if xyz is None else list(xyz),
                "depth_valid_share": found.valid_share}
-        if query.colour is not None and not colour_passes(colour, query.colour, cfg.colour_share):
-            det["rejected"] = (f"dominant colour {colour.name} at {colour.share:.2f}, not {query.colour} with share "
-                               f">= {cfg.colour_share:g} (policy vision.colour_name_share)")
+        if query.colour is not None and not colour_passes(colour, query.colour):
+            det["rejected"] = f"dominant colour {colour.name} at {colour.share:.2f}, not {query.colour}"
             rejected.append(det)
         else:
             passed.append(det)

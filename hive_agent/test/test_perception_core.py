@@ -18,7 +18,7 @@ class Clock:
 
 
 def params(tmp_path, k, **over):
-    cfg = {"inner_frac": 0.5, "colour_share": 0.5, "stride_px": 2, "floor_tol_m": 0.01, "floor_iterations": 150,
+    cfg = {"inner_frac": 0.5, "stride_px": 2, "floor_tol_m": 0.01, "floor_iterations": 150,
            "floor_max_tilt_deg": 30.0, "floor_min_inlier_share": 0.15, "floor_max_points": 3000,
            "sanity_rows_frac": 0.1, "sanity_rel_tol": 0.02, "sanity_min_row_valid": 0.5, "sector_deg": 5.0, "floor_clear_m": 0.03,
            "head_clear_m": 0.05, "width_m": 0.22}

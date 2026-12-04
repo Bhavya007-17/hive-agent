@@ -35,8 +35,8 @@ def test_dominant_colour_and_share_of_a_mixed_patch():
     img[:3] = (35, 70, 210)                       # 30 % blue on top
     found = color.name_region(img)
     assert (found.name, found.share, found.shares["blue"]) == ("red", 0.7, 0.3)
-    assert color.colour_passes(found, "red", 0.5) and not color.colour_passes(found, "red", 0.8)
-    assert not color.colour_passes(found, "blue", 0.2)  # blue is not the dominant colour
+    assert color.colour_passes(found, "red")
+    assert not color.colour_passes(found, "blue")  # blue is not the dominant colour
 
 
 def test_name_region_of_no_pixels():
@@ -344,7 +344,7 @@ def two_blocks_scene():
 
 
 def config(width_m=0.22):
-    return pipeline.Config(inner_frac=0.5, colour_share=0.5, stride_px=2, floor_tol_m=0.01, floor_iterations=200,
+    return pipeline.Config(inner_frac=0.5, stride_px=2, floor_tol_m=0.01, floor_iterations=200,
                            floor_max_tilt_deg=30.0, floor_min_inlier_share=0.2, floor_max_points=3000,
                            sanity_rows_frac=0.1, sanity_rel_tol=0.02, sanity_min_row_valid=0.5, sector_deg=5.0, floor_clear_m=0.03,
                            head_clear_m=0.05, width_m=width_m)

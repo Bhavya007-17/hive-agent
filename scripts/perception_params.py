@@ -2,7 +2,7 @@
 """Phase B2 perception node parameters of one camera robot (hive_car_stack/perception_node.py).
 
 Built from the robot's resolved body (scripts/body.py: on the laptop the emulated overlay fills unknowns, on the
-desktop never), arena/policy.yaml (perception.*, vision.colour_name_share: every number, labelled policy) and, on a
+desktop never), arena/policy.yaml (perception.*: every number, labelled policy) and, on a
 profile that has one, robots/driver/<id>.yaml (the camera driver's runtime parameters, rule 4). The node reads:
 
     colour      camera.topic (camera.encoding, camera.frame_id, camera.width x camera.height)
@@ -46,7 +46,7 @@ DESKTOP_BACKEND = None
 NEEDED = ("camera.topic", "camera.type", "camera.frame_id", "camera.width", "camera.height", "camera.encoding",
           "camera.rate_hz", "depth.registered_topic", "depth.registered_info_topic", "depth.encoding")
 POLICY = {   # Config field -> policy key
-    "inner_frac": "perception.inner_frac", "colour_share": "vision.colour_name_share",
+    "inner_frac": "perception.inner_frac",
     "stride_px": "perception.stride_px", "floor_tol_m": "perception.floor.tol_m",
     "floor_iterations": "perception.floor.iterations", "floor_max_tilt_deg": "perception.floor.max_tilt_deg",
     "floor_min_inlier_share": "perception.floor.min_inlier_share", "floor_max_points": "perception.floor.max_points",
