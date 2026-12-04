@@ -18,6 +18,8 @@ stop once the predicted rest reaches the target (predicted_rest: the newest read
 motor lag while that lag rises, VO's rate after), wait for rest, then up to behavior.max_corrections corrections at
 the floor command; succeeded when the settled VO reading is within the tolerance. drive holds its start heading
 (behavior.heading_gain_per_s).
+A leg stops on its prediction only after the guard reported mode nav for it (the guard streams a nav twist from its
+next 10 Hz tick; an earlier zero would send nothing). The guard's state missing mid-move: stop, failed guard_absent.
 VO lost (a lost reading, or none within vo_stale_periods frame periods) during the move: stop, failed vo_lost.
 No usable VO at the start: open loop, a timed move at the self-measured rate (cruise level x its gain, shortened by
 the coast), status unverified (nothing measured the result), labelled open_loop.
@@ -155,6 +157,7 @@ class Behavior:
         self.settle_since = None
         self.leg_t0 = now
         self.leg_readings = 0
+        self.leg_nav_seen = False   # the guard reported mode nav during this leg (it streams our twist)
         self.last_vo_recv = now
         self.tau = slf["motor_time_constant_s"]
         self.stop_sent = 0
@@ -286,6 +289,12 @@ class Behavior:
             self._stop(now, f"guard_{guard_mode}")
             self._finish(FAILED, f"guard_{guard_mode}")
             return STOP
+        if guard_mode is None:
+            self._stop(now, "guard_absent")
+            self._finish(FAILED, "guard_absent")
+            return STOP
+        if guard_mode == "nav":
+            self.leg_nav_seen = True
         if now - self.t0 > self.timeout_s:
             self._stop(now, "timeout")
             self._finish(FAILED, "timeout")
@@ -326,7 +335,10 @@ class Behavior:
                 if hit == "bumper_blind":
                     self._finish(FAILED, "bumper_blind")
                 return STOP
-        if (self.predicted_rest(now, rate) - self.goal) * self.leg_dir >= 0:
+        # a leg stops on its prediction only once the guard has streamed it: the guard sends a nav twist at its next
+        # 10 Hz tick, and a zero sent before that tick ends the stream with nothing sent (seen: two corrections of a
+        # 4.75 deg overshoot that never moved the robot)
+        if self.leg_nav_seen and (self.predicted_rest(now, rate) - self.goal) * self.leg_dir >= 0:
             self._stop(now, None)
             return STOP
         return self._command()
@@ -355,6 +367,7 @@ class Behavior:
         self.phase, self.leg_dir = CORRECT, (1 if err > 0 else -1)
         self.leg_cmd, self.leg_rate = self.floor, self.floor_rate
         self.settle_since, self.end_reason, self.leg_t0, self.leg_readings = None, None, now, 0
+        self.leg_nav_seen = False
         return self._command()
 
     def _step_open(self, now, percept):

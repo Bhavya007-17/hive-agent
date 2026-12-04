@@ -48,9 +48,22 @@ class Robot:
         self.latency, self.w_sign, self.wall_m = latency, w_sign, wall_m
         self.hist = []
         self.vo_on, self.vo_lost_at = True, None
+        self.guard_tick, self.out, self.next_tick = None, (0.0, 0.0), 0.0   # guard_tick (s): the guard's nav tick
+
+    def guard(self, t):
+        """The cmd guard's nav input: a twist goes out at the next tick, a zero at once (20 ms watch, taken as 0)."""
+        if self.guard_tick is None:
+            return "nav" if self.cmd != (0.0, 0.0) else "idle"
+        if self.cmd == (0.0, 0.0):
+            self.out = (0.0, 0.0)
+        elif t >= self.next_tick:
+            self.out = self.cmd
+        if t >= self.next_tick:
+            self.next_tick += self.guard_tick
+        return "nav" if self.out != (0.0, 0.0) else "idle"
 
     def step(self, t, dt):
-        cv, cw = self.cmd
+        cv, cw = self.cmd if self.guard_tick is None else self.out
         tv = self.gain_v * cv if abs(cv) >= self.vf else 0.0
         tw = self.w_sign * self.gain_w * cw if abs(cw) >= self.wf else 0.0
         a = 1 - math.exp(-dt / self.tau)
@@ -93,7 +106,7 @@ def run(kind, target, robot, c=None, percept_fn=None, until=25.0, start_t=1.0):
             if beh is None and t >= start_t:
                 beh = core.start(kind, target, c, t, vo, percept, "idle", "b1")
             elif beh is not None:
-                out = beh.step(t, vo, percept, "nav")
+                out = beh.step(t, vo, percept, robot.guard(t))
                 if out == core.STOP:
                     robot.cmd = (0.0, 0.0)
                 elif out is not None:
@@ -238,3 +251,32 @@ def test_percept_of_a_perception_state():
     assert not core.percept_of({"error": "x"}, 6.0, "view").ok
     assert not core.percept_of({"floor": {"ok": False, "why": "w"}}, 6.0, "view").ok
     assert not core.percept_of({"floor": {"ok": True}, "free": {"corridor": None}}, 6.0, "corridor").ok
+
+
+
+def test_a_leg_does_not_stop_before_the_guard_streamed_it():
+    """B3: the guard sends a nav twist only at its next 10 Hz tick; a zero sent before then ends the stream with nothing
+    sent (seen on the emulator: two corrections of a 4.75 deg overshoot never moved the robot). A leg whose prediction
+    already says stop keeps commanding until the guard reports nav, then stops."""
+    vo = core.Vo(1.0, 1.0, tuple(np.eye(3).ravel()), (0, 0, 0), False)
+    b = core.start("turn", 90, cfg(), 1.0, vo, None, "idle", "b")
+    b.phase, b.leg_dir, b.leg_cmd, b.leg_rate = core.CORRECT, -1, b.floor, b.floor_rate
+    b.goal, b.leg_t0, b.leg_nav_seen = -1e-4, 1.0, False      # the prediction says stop at once
+    out = b.step(1.05, vo, None, "idle")
+    assert out != core.STOP and out[1] < 0                       # still commanding the correction
+    assert b.step(1.10, vo, None, "nav") == core.STOP            # streamed: now it stops
+
+
+@pytest.mark.parametrize("target", [90.0, -90.0])
+def test_turn_through_a_ticking_guard(target):
+    robot = Robot()
+    robot.guard_tick = 0.1
+    beh, robot = run("turn", target, robot)
+    assert beh.status == core.SUCCEEDED, beh.state(0)
+    assert abs(math.degrees(robot.yaw) - target) <= 4.0
+
+def test_a_missing_guard_state_mid_move_stops():
+    vo = core.Vo(1.0, 1.0, tuple(np.eye(3).ravel()), (0, 0, 0), False)
+    b = core.start("turn", 90, cfg(), 1.0, vo, None, "idle", "b")
+    assert b.step(1.05, vo, None, None) == core.STOP
+    assert b.status == core.FAILED and b.reason == "guard_absent"
