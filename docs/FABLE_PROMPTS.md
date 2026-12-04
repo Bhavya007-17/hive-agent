@@ -1337,3 +1337,50 @@ GATE:
 
 NEVER: per-arena thresholds; a mission reading taught regions; the emulated detector on the desktop.
 ```
+
+## Phase B7 — Hive: the Executive plans find → watch → locate → observe → fetch (id pasted)
+
+```text
+PHASE B7 — Hive: the Executive plans find → watch → locate → observe → fetch
+
+TASK: "Find the red box and grab it", typed in Hive chat, becomes six tasks across the three cars. The object's map
+position travels through the Executive's world model, never through the planner model.
+
+LOAD FIRST: backend/hive_exec/{catalog.py,contracts.py,world.py,shared_map.py,fleet_report.py,validator.py,
+allocator.py,executive.py}, backend/hive_exec/planner/, backend/hive_exec/sim/fake_world.py,
+docs/instance-agent-contract.md, ros/hive_interfaces (ExecuteSkill.action is frozen), the frontend chat and plan views,
+and hive-agent's scripts/contract_diff.py.
+
+DO:
+1. Branch feature/autonomy from origin/feature/agent-integration (035fbe6). Run contract_diff.py b46e325 035fbe6: the
+   frozen contracts must be unchanged; otherwise STOP and branch from b46e325.
+2. catalog.py:
+   - new SkillDefs: find_object(query), watch_robot(robot_id, object_id), locate_self(),
+     observe_object(object_id, helper_id), fetch_object(object_id). Each timeout ≥ the agent's elapsed bound for
+     that skill (B8 checks this). Existing skills stay unchanged.
+   - robots:
+     - camera_01 += find_object, observe_object, locate_self (sensors rgbd_camera; localization "visual odometry;
+       located by a peer LiDAR");
+     - lidar_01 += watch_robot;
+     - gripper_01 += locate_self, fetch_object (localization "tracked by a peer LiDAR").
+3. World:
+   - an object_seen carrying xy_map (+ sigma, sources, stamp) creates or updates the object entity;
+   - code fills the object's latest xy into the params of watch_robot, observe_object and fetch_object; the planner
+     only names object ids;
+   - fetch_object succeeded with held true → possession, as pick_object does today.
+4. Planner:
+   - the Baseline plan for find / fetch / grab / pick up / secure + an object phrase is: map_area(arena)
+     → find_object(phrase) → watch_robot(gripper, obj) → locate_self(gripper) → observe_object(obj, gripper)
+     → fetch_object(obj), each task depending on the one before;
+   - the LLM planner's prompt lists the new skills and this template;
+   - the validator accepts a new skill only for a robot whose fleet report serves it ready.
+5. fake_world.py: the five skills for the fake fleet (new keys only), so mock e2e and the UI run without cars.
+6. UI: the plan table shows the new skills; the Map tab shows the object marker when the world has its xy_map.
+7. Tests: the Executive suite plus new tests (the planner template, validator refusals, the world's xy flow); the mock
+   e2e mission completes. Push the branch. No PR.
+
+GATE (paste): the contract diff (additions only); the test counts; the mock mission completing in the browser with the
+object marker.
+
+NEVER: change an existing result key or the envelope; let the planner model write coordinates.
+```
