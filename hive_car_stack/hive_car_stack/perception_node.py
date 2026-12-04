@@ -24,8 +24,7 @@ import time
 
 import numpy as np
 import rclpy
-from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
-from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 
 NODE_NAME = "hive_perception"
@@ -133,13 +132,12 @@ class PerceptionNode:
         self.params, self.core, self.node = params, core, node
         self._decode, self._String = decode_image, String
         topics, services = params["topics"], params["services"]
-        groups = [MutuallyExclusiveCallbackGroup() for _ in range(5)]
-        node.create_subscription(Image, topics["color"], self._on_color, SENSOR_QOS, callback_group=groups[0])
-        node.create_subscription(Image, topics["depth"], self._on_depth, SENSOR_QOS, callback_group=groups[1])
-        node.create_subscription(CameraInfo, topics["info"], self._on_info, SENSOR_QOS, callback_group=groups[2])
+        node.create_subscription(Image, topics["color"], self._on_color, SENSOR_QOS)
+        node.create_subscription(Image, topics["depth"], self._on_depth, SENSOR_QOS)
+        node.create_subscription(CameraInfo, topics["info"], self._on_info, SENSOR_QOS)
         self.state_pub = node.create_publisher(String, topics["state"], 10)
-        node.create_service(FleetControl, services["detect"], self._on_detect, callback_group=groups[3])
-        node.create_service(FleetControl, services["track"], self._on_track, callback_group=groups[4])
+        node.create_service(FleetControl, services["detect"], self._on_detect)
+        node.create_service(FleetControl, services["track"], self._on_track)
         self._new = threading.Event()
         self._stop = threading.Event()
         self._worker = threading.Thread(target=self._run, name="perception", daemon=True)
@@ -266,7 +264,11 @@ def main(argv=None):
     log(f"detector ready in {time.monotonic() - t0:.2f} s")
     core = PerceptionCore(params, detector)
     perception = PerceptionNode(params, core, node)
-    executor = MultiThreadedExecutor(num_threads=6)
+    # One thread (B2, measured on the desktop over Fast DDS): a bare subscriber received colour and aligned depth at
+    # 15 Hz each (age 0.10-0.14 s) with a single-threaded executor and at about 4.3 Hz with MultiThreadedExecutor(6).
+    # A detect (10-140 ms) runs inline; best-effort depth-1 subscriptions keep the newest frame meanwhile. The
+    # tracker and the state run on the node's worker thread.
+    executor = SingleThreadedExecutor()
     executor.add_node(node)
     perception.start()   # rclpy's own SIGINT / SIGTERM handlers end executor.spin()
     log(f"up: {params['topics']['state']}, {params['services']['detect']}, {params['services']['track']}; colour "
