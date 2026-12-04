@@ -297,7 +297,7 @@ def test_jittery_vo_does_not_stop_a_drive_short(seed):
 def test_a_drive_is_judged_within_half_its_smallest_step_when_that_is_larger():
     """The user's call at the real camera car: its floor speed 0.213 m/s and coast 0.30 s make its smallest move
     0.213 x (0.30 + 0.1) = 8.5 cm, so the drive's tolerance is half that, 4.3 cm (the 3 cm policy otherwise); turns
-    keep behavior.turn_tol_deg."""
+    get the same rule (behavior.turn_tol_deg when the half step is smaller)."""
     c = cfg()
     c["self"] = {**c["self"], "floor_achieved": {**c["self"]["floor_achieved"], "v_mps": 0.213},
                  "response": {**c["self"]["response"], "v_coast_s": 0.30}}
@@ -306,8 +306,15 @@ def test_a_drive_is_judged_within_half_its_smallest_step_when_that_is_larger():
     beh = core.start("drive", 0.5, c, 1.0, vo, p, "idle", "b1")
     assert beh.tol == pytest.approx(0.213 * 0.40 / 2) and "smallest step" in beh.state(1.0)["tolerance_basis"]
     assert core.start("drive", 0.5, cfg(), 1.0, vo, p, "idle", "b2").tol == 0.03       # the emulator's: the policy
-    turn = core.start("turn", 90.0, c, 1.0, vo, p, "idle", "b3")
+    slow = cfg()
+    slow["self"] = {**slow["self"], "floor_achieved": {**slow["self"]["floor_achieved"], "w_radps": 0.16}}
+    turn = core.start("turn", 90.0, slow, 1.0, vo, p, "idle", "b3")   # the emulated car's: 0.16 x 0.5 / 2 < 4 deg
     assert turn.tol == pytest.approx(math.radians(4.0)) and turn.state(1.0)["tolerance_basis"] == "behavior.turn_tol_deg"
+    fast = cfg()
+    fast["self"] = {**fast["self"], "floor_achieved": {**fast["self"]["floor_achieved"], "w_radps": 1.878},
+                    "response": {**fast["self"]["response"], "w_coast_s": 0.1991}}
+    real = core.start("turn", 90.0, fast, 1.0, vo, p, "idle", "b4")   # the real car's: 16 deg
+    assert real.tol == pytest.approx(1.878 * 0.2991 / 2) and "smallest step" in real.state(1.0)["tolerance_basis"]
 
 
 def test_bumper_going_blind_stops_a_drive():

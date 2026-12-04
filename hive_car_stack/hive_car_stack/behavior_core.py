@@ -157,8 +157,13 @@ class Behavior:
             self.axis_sign, self.coast_s = resp["w_sign"], resp["w_coast_s"]
             self.cruise, self.cruise_rate = slf["cruise"]["w_radps"], slf["cruise"]["w_achieved_radps"]
             self.floor, self.floor_rate = slf["floor"]["w_radps"], slf["floor_achieved"]["w_radps"]
-            self.tol = math.radians(pol["behavior.turn_tol_deg"])
-            self.tol_basis = "behavior.turn_tol_deg"
+            # the user's call at the real camera car (2026-12-04), as for drives: within the larger of
+            # behavior.turn_tol_deg and half the smallest turn step (floor rate 1.88 rad/s x (0.20 s coast + one guard
+            # tick) = 32 deg there: turns failed tolerance 17-20 deg short); the emulated car's is 2-5 deg
+            step = self.floor_rate * (self.coast_s + GUARD_TICK_S)
+            self.tol = max(math.radians(pol["behavior.turn_tol_deg"]), step / 2)
+            self.tol_basis = "behavior.turn_tol_deg" if self.tol == math.radians(pol["behavior.turn_tol_deg"]) else \
+                f"half the smallest step ({self.floor_rate:g} rad/s x ({self.coast_s:g} s coast + {GUARD_TICK_S:g} s))"
         else:
             self.goal = self.target
             self.axis_sign, self.coast_s = resp["v_sign"], resp["v_coast_s"]
