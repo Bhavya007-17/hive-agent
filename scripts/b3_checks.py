@@ -4,7 +4,9 @@ and place the emulated car (the control channel, domain 99); no agent code ever 
 
     b3_checks.py pose <x> <y> <yaw>                     place the camera robot (emulator set-pose)
     b3_checks.py truth --out FILE                       one truth snapshot of the camera robot
-    b3_checks.py kill-vo --after S                      stop the visual odometry's process group after S seconds
+    b3_checks.py kill-vo --after S [--after-start]      stop the visual odometry's process group after S seconds
+                                                        (--after-start: S seconds after the behaviour node logs its
+                                                        next start, so the kill lands mid-move)
     b3_checks.py call <turn|drive> <value> [--expect CODE]   one behaviour through the robot's AgenticROS server
                                                         (the instance's client and port); --expect: a refusal code
     b3_checks.py judge-calib --self FILE                the self overlay against the emulator's own values
@@ -163,7 +165,35 @@ def judge_open_loop(before, after, mission, n):
 # --------------------------------------------------------------------------------------------- helpers
 
 
-def kill_vo(after_s):
+def newest_behavior_log(root=ROOT):
+    """The behaviour node's log of the newest perception run (perception_up.sh starts the node with it)."""
+    logs = sorted((root / "runs" / "perception").glob(f"*/{CAR}/behavior.log"), key=lambda p: p.stat().st_mtime)
+    return logs[-1] if logs else None
+
+
+def wait_for_start(log, skip, timeout_s, poll_s=0.05):
+    """True once a line after the first `skip` lines of log is a behaviour start ("]: start "), False at timeout."""
+    end = time.monotonic() + timeout_s
+    while time.monotonic() < end:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()[skip:]
+        if any("]: start " in line for line in lines):
+            return True
+        time.sleep(poll_s)
+    return False
+
+
+def kill_vo(after_s, after_start=False, timeout_s=60.0):
+    # B3: a fixed delay from the mission's launch raced its start-up (body, recorder discovery, the AgenticROS
+    # client): twice the visual odometry died before the turn began, which then ran open loop (gate f on 973e60f)
+    if after_start:
+        log = newest_behavior_log()
+        if log is None:
+            print("no behaviour node log")
+            return 1
+        skip = len(log.read_text(encoding="utf-8", errors="replace").splitlines())
+        if not wait_for_start(log, skip, timeout_s):
+            print(f"no behaviour started within {timeout_s:g} s ({log})")
+            return 1
     time.sleep(after_s)
     env = ROOT / "runs" / "perception" / f"{CAR}.env"
     pgid = None
@@ -174,7 +204,7 @@ def kill_vo(after_s):
         print("no VO_PGID")
         return 1
     os.killpg(pgid, signal.SIGKILL)
-    print(f"killed the visual odometry (pgid {pgid}) after {after_s:g} s")
+    print(f"killed the visual odometry (pgid {pgid}) {after_s:g} s after {'the behaviour started' if after_start else 'the call'}")
     return 0
 
 
@@ -201,6 +231,7 @@ def main(argv=None):
     a = sub.add_parser("pose"); a.add_argument("x", type=float); a.add_argument("y", type=float); a.add_argument("yaw", type=float)
     a = sub.add_parser("truth"); a.add_argument("--out", required=True)
     a = sub.add_parser("kill-vo"); a.add_argument("--after", type=float, required=True)
+    a.add_argument("--after-start", action="store_true")
     a = sub.add_parser("call"); a.add_argument("kind"); a.add_argument("value", type=float); a.add_argument("--expect")
     a = sub.add_parser("judge-calib"); a.add_argument("--self", dest="self_file", required=True); a.add_argument("--bad", action="store_true")
     for name in ("judge-turn", "judge-wall", "judge-vo-lost", "judge-open-loop"):
@@ -218,7 +249,7 @@ def main(argv=None):
             Path(args.out).write_text(json.dumps(car_truth(ctl)) + "\n")
         return 0
     if args.cmd == "kill-vo":
-        return kill_vo(args.after)
+        return kill_vo(args.after, args.after_start)
     if args.cmd == "call":
         return asyncio.run(call(args.kind, args.value, args.expect))
     if args.cmd == "judge-calib":

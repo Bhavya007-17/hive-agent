@@ -328,3 +328,24 @@ def test_a_turn_step_is_cut_to_the_largest_turn_policy_allows():
     assert cal.turn_cap(0.05) == pytest.approx(max(0.2, math.radians(deg) / 1.674), rel=1e-3)
     cal.speeds["w"].append((0.05, 0.2))                                             # a slow car: the 0.5 s step
     assert cal.turn_cap(0.05) == pytest.approx(math.radians(deg) / 1.674, rel=1e-3)  # the fastest measured counts
+
+
+
+def test_the_vo_kill_waits_for_the_behaviours_start(tmp_path):
+    """B3 gate f: the kill came at a fixed 5 s from the mission's launch and twice landed before the turn began."""
+    import threading
+    import time
+    import b3_checks
+    log = tmp_path / "behavior.log"
+    log.write_text("[INFO] [1] [hive_behavior]: camera_01 (laptop): calibrated True\n"
+                   "[INFO] [2] [hive_behavior]: start b1: turn 90.0 (closed_loop)\n", encoding="utf-8")
+    skip = 2
+    assert not b3_checks.wait_for_start(log, skip, 0.2)          # an old start does not count
+
+    def later():
+        time.sleep(0.2)
+        with log.open("a", encoding="utf-8") as f:
+            f.write("[INFO] [3] [hive_behavior]: start b2: turn 270.0 (closed_loop)\n")
+    threading.Thread(target=later).start()
+    t0 = time.monotonic()
+    assert b3_checks.wait_for_start(log, skip, 5.0) and 0.15 < time.monotonic() - t0 < 2.0

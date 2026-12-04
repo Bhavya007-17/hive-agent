@@ -188,7 +188,7 @@ run "$PY" "$HERE/b3_checks.py" judge-wall --after "$OUT/e_after.json" --mission 
 say "===== f. VO lost mid-turn: stop, vo_lost"
 ok=1
 run "$PY" "$HERE/b3_checks.py" pose "${START[@]}" >/dev/null
-"$PY" "$HERE/b3_checks.py" kill-vo --after 5 > "$OUT/f_kill.txt" 2>&1 &
+"$PY" "$HERE/b3_checks.py" kill-vo --after 1.5 --after-start > "$OUT/f_kill.txt" 2>&1 &   # mid-turn
 KILLER=$!
 mission f_lost turn:270
 wait "$KILLER"; cat "$OUT/f_kill.txt"
