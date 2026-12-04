@@ -10,6 +10,9 @@ profile that has one, robots/driver/<id>.yaml (the camera driver's runtime param
                 (desktop: the RealSense's aligned_depth_to_color; laptop: the emulator's depth, registered by
                 construction); the node refuses a depth whose camera_info is not the colour image's frame and size
     width       body.width_m for the corridor; unknown -> no corridor (never a default width)
+    vo          B3: the visual odometry beside it (rtabmap_odom rgbd_odometry, node hive_vo): colour, the registered
+                depth and its camera_info, frame_id = the colour image's frame (its odometry frame is the optical
+                frame of its first image), /hive/vo/odom + /hive/vo/odom_info; vo-args.txt holds its ROS arguments
     detector    the profile's backend: laptop emulated_color (labelled emulated), desktop the backend chosen by
                 scripts/detector_bench.py (DECISIONS B2); --backend / --weights override it. The desktop refuses
                 emulated_color.
@@ -39,6 +42,14 @@ STATE_TOPIC = "/hive/perception/state"
 DETECT_SERVICE = "/hive/perception/detect"
 TRACK_SERVICE = "/hive/perception/track"
 SERVICE_TYPE = "hive_interfaces/srv/FleetControl"   # command + args_json -> ok + result_json (DECISIONS B2)
+VO_NODE = "hive_vo"                                  # B3: rtabmap_odom rgbd_odometry on the agent machine
+VO_ODOM_TOPIC, VO_INFO_TOPIC = "/hive/vo/odom", "/hive/vo/odom_info"
+VO_ODOM_FRAME = "hive_vo_odom"
+# rtabmap's own settings we set (strings: rtabmap declares its parameters as strings): reset on the next frame after a
+# loss (the behaviour that saw the loss has stopped by then, and a new behaviour starts from the new origin); search a
+# feature's match 100 px around its guessed place (default 40): a turn's first and last frames move features ~70 px
+# off the constant-velocity guess at the emulator's 5 Hz (B3: "Not enough inliers 6/20" there, then a loss).
+VO_RTABMAP = {"Odom/ResetCountdown": "1", "Vis/CorGuessWinSize": "100"}
 TRACKER_KIND = "csrt"                                # KCF lost a 3 px/frame box in test_perception (DECISIONS B2)
 DEPTH_ENCODINGS = ("16UC1", "32FC1")
 # The desktop's detector, chosen by measurement (scripts/detector_bench.py, DECISIONS B2): on 32 real frame pairs
@@ -180,8 +191,30 @@ def build(root, robot_id, profile, backend=None, weights=None, with_detector=Tru
         "facts": {k: {"value": facts[k]["value"], "evidence": facts[k]["evidence"]} for k in used if k in facts},
         "policy": {key: policy.value(key) for key in list(POLICY.values()) + ["perception.state_hz",
                                                                                "perception.track.reseed_s",
-                                                                               "perception.track.min_iou"]},
+                                                                               "perception.track.min_iou",
+                                                                               "behavior.vo_stale_periods"]},
+        "vo": {"node": VO_NODE, "frame_id": value("camera.frame_id"), "odom_frame_id": VO_ODOM_FRAME,
+               "rgb": value("camera.topic"), "depth": value("depth.registered_topic"),
+               "info": value("depth.registered_info_topic"), "odom": VO_ODOM_TOPIC, "odom_info": VO_INFO_TOPIC,
+               "approx_sync_max_interval_s": round(1.0 / value("camera.rate_hz"), 4),
+               "stale_s": round(policy.value("behavior.vo_stale_periods") / value("camera.rate_hz"), 4),
+               "rtabmap": dict(VO_RTABMAP)},
     }
+
+
+def vo_args(doc):
+    """The ROS arguments of rgbd_odometry for one params document (one per line in vo-args.txt)."""
+    vo = doc["vo"]
+    out = ["-r", f"__node:={vo['node']}", "-p", f"frame_id:={vo['frame_id']}", "-p",
+           f"odom_frame_id:={vo['odom_frame_id']}", "-p", "publish_tf:=false", "-p", "approx_sync:=true", "-p",
+           f"approx_sync_max_interval:={vo['approx_sync_max_interval_s']}", "-p", "wait_for_transform:=0.2",
+           "-p", "qos_image:=2", "-p", "qos_camera_info:=2"]
+    for key, val in vo["rtabmap"].items():
+        out += ["-p", f"{key}:='{val}'"]
+    for name, topic in (("rgb/image", vo["rgb"]), ("depth/image", vo["depth"]), ("rgb/camera_info", vo["info"]),
+                        ("odom", vo["odom"]), ("odom_info", vo["odom_info"])):
+        out += ["-r", f"{name}:={topic}"]
+    return out
 
 
 def _parser():
@@ -215,6 +248,7 @@ def main(argv=None, environ=None):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "perception-params.json").write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    (out / "vo-args.txt").write_text("\n".join(vo_args(doc)) + "\n", encoding="utf-8")
     b = doc["backend"]
     print(f"perception_params.py: {args.robot_id} ({profile}): wrote {out / 'perception-params.json'}; detector "
           f"{b['name']}{' (EMULATED)' if b['emulated'] else ''}{' ' + b['weights'] if b['weights'] else ''}; "

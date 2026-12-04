@@ -9,6 +9,9 @@ obstacle point in that sector) and the farthest floor point seen (None: no floor
 The corridor is the strip ahead of the robot's width, centred on the optical axis's floor track: clear_m is the
 forward distance to its nearest obstacle point, capped by the farthest floor point seen in it (free floor is
 claimed only as far as it was seen; no floor seen -> 0, limited_by "no_data").
+B3: the view is the same reading without a width, for a robot whose footprint is unknown (the depth bumper's view
+basis, the person's choice): every obstacle point ahead in the field of view counts, and free floor is claimed as far
+as it was seen within one sector of the optical axis's floor track.
 """
 from __future__ import annotations
 
@@ -27,6 +30,7 @@ class FreeSpace:
     corridor: dict | None    # {width_m, clear_m, nearest_obstacle_m, floor_seen_m, limited_by} or None (width unknown)
     obstacle_points: int
     floor_points: int
+    view: dict | None = None  # B3: {clear_m, nearest_obstacle_m, floor_seen_m, limited_by}, no width
 
     @property
     def corridor_clear_m(self):
@@ -35,7 +39,7 @@ class FreeSpace:
     def as_dict(self) -> dict:
         return {"sector_deg": self.sector_deg, "sectors": list(self.sectors), "corridor": self.corridor,
                 "corridor_clear_m": self.corridor_clear_m, "obstacle_points": self.obstacle_points,
-                "floor_points": self.floor_points}
+                "floor_points": self.floor_points, "view": self.view}
 
 
 def floor_axes(floor: Floor) -> tuple:
@@ -76,17 +80,21 @@ def free_space(pts: np.ndarray, floor: Floor, *, hfov_deg: float, sector_deg: fl
         if not width_m > 0:
             raise ValueError(f"width_m must be > 0, got {width_m}")
         inside = np.abs(y) <= width_m / 2
-        obs, flo = x[inside & obstacle], x[inside & on_floor]
-        nearest = float(obs.min()) if obs.size else None
-        seen = float(flo.max()) if flo.size else None
-        if seen is None:
-            clear, limited = 0.0, "no_data"
-        elif nearest is not None and nearest <= seen:
-            clear, limited = nearest, "obstacle"
-        else:
-            clear, limited = seen, "floor_seen"
-        corridor = {"width_m": width_m, "clear_m": round(clear, 3),
-                    "nearest_obstacle_m": None if nearest is None else round(nearest, 3),
-                    "floor_seen_m": None if seen is None else round(seen, 3), "limited_by": limited}
+        corridor = {"width_m": width_m, **_clearance(x[inside & obstacle], x[inside & on_floor])}
+    view = _clearance(x[obstacle], x[on_floor & (np.abs(bearing) <= sector_deg)])
     return FreeSpace(sector_deg, tuple(sectors), corridor, int(np.count_nonzero(obstacle)),
-                     int(np.count_nonzero(on_floor)))
+                     int(np.count_nonzero(on_floor)), view)
+
+
+def _clearance(obs: np.ndarray, flo: np.ndarray) -> dict:
+    """{clear_m, nearest_obstacle_m, floor_seen_m, limited_by} of obstacle and floor forward distances."""
+    nearest = float(obs.min()) if obs.size else None
+    seen = float(flo.max()) if flo.size else None
+    if seen is None:
+        clear, limited = 0.0, "no_data"
+    elif nearest is not None and nearest <= seen:
+        clear, limited = nearest, "obstacle"
+    else:
+        clear, limited = seen, "floor_seen"
+    return {"clear_m": round(clear, 3), "nearest_obstacle_m": None if nearest is None else round(nearest, 3),
+            "floor_seen_m": None if seen is None else round(seen, 3), "limited_by": limited}

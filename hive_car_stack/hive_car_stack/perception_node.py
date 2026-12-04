@@ -8,7 +8,8 @@ camera driver's runtime parameters of the params' `driver` block in order (rcl_i
 
     subscribes   colour (camera.topic), the registered depth and its camera_info: best effort, depth 1 (newest)
     publishes    /hive/perception/state   std_msgs/String JSON (hive.perception-state.v1) at state_hz; at every
-                 processed frame while a track is followed
+                 processed frame while a track is followed; B3: with the visual odometry's state (vo: ok, lost,
+                 inliers) from /hive/vo/odom_info
     serves       /hive/perception/detect  hive_interfaces/srv/FleetControl: command "detect",
                                           args_json {"query": "red box"} -> ok, result_json (hive.perception-detect.v1)
                  /hive/perception/track   hive_interfaces/srv/FleetControl: command "start" args_json {"id": "d3-0"}
@@ -136,6 +137,14 @@ class PerceptionNode:
         node.create_subscription(Image, topics["depth"], self._on_depth, SENSOR_QOS)
         node.create_subscription(CameraInfo, topics["info"], self._on_info, SENSOR_QOS)
         self.state_pub = node.create_publisher(String, topics["state"], 10)
+        vo = params.get("vo") or {}
+        if vo.get("odom_info"):  # B3: the visual odometry's info, for the state's vo block
+            try:
+                from rtabmap_msgs.msg import OdomInfo
+            except ImportError:
+                node.get_logger().warning("rtabmap_msgs is not installed: no vo block in the state")
+            else:
+                node.create_subscription(OdomInfo, vo["odom_info"], self._on_vo, SENSOR_QOS)
         node.create_service(FleetControl, services["detect"], self._on_detect)
         node.create_service(FleetControl, services["track"], self._on_track)
         self._new = threading.Event()
@@ -160,6 +169,9 @@ class PerceptionNode:
         raw = self._decode(msg.data, msg.encoding, msg.width, msg.height, msg.step, bool(msg.is_bigendian))
         if self.core.on_depth(stamp_of(msg.header), raw):
             self._new.set()
+
+    def _on_vo(self, msg):
+        self.core.on_vo(stamp_of(msg.header), msg.lost, msg.inliers, msg.matches, msg.features)
 
     def _on_info(self, msg):
         self.core.on_info(msg.width, msg.height, list(msg.k), msg.header.frame_id)

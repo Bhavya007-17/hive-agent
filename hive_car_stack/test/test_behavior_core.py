@@ -1,0 +1,240 @@
+"""B3: hive_car_stack.behavior_core against a simulated robot (first-order lag, VO readings late and 5 Hz)."""
+import math
+
+import numpy as np
+import pytest
+
+from hive_car_stack import behavior_core as core
+
+PITCH = 12.0
+UP = np.array([0.0, -math.cos(math.radians(PITCH)), -math.sin(math.radians(PITCH))])
+FWD = np.cross(np.cross(UP, [0, 0, 1.0]), UP)
+FWD = FWD / np.linalg.norm(FWD)
+
+
+def cfg(**over):
+    c = {"calibrated": True, "due": None, "caps": {"v_max_mps": 0.3, "w_max_radps": 2.0},
+         "camera": {"rate_hz": 5.0},
+         "bumper": {"margin_m": 0.15, "basis": "corridor", "front_offset_m": 0.03, "reference": "body_front"},
+         "policy": {"behavior.state_hz": 10, "behavior.control_hz": 20, "behavior.turn_tol_deg": 4.0,
+                    "behavior.drive_tol_m": 0.03, "behavior.cruise_frac": 0.33, "behavior.heading_gain_per_s": 1.5,
+                    "behavior.vo_stale_periods": 5, "behavior.bumper_stale_periods": 3,
+                    "behavior.max_corrections": 2, "behavior.timeout_factor": 3.0, "behavior.rest_m": 0.005,
+                    "behavior.rest_deg": 0.5, "calibration.rest_s": 0.4, "calibration.settle_max_s": 3.0,
+                    "perception.state_hz": 5, "mission.radius_m": 4.0},
+         "self": {"floor": {"v_mps": 0.13, "w_radps": 1.2, "wheel_mps": 0.13},
+                  "response": {"v_sign": 1, "w_sign": 1, "v_coast_s": 0.40, "w_coast_s": 0.40},
+                  "cruise": {"v_mps": 0.186, "w_radps": 1.464, "v_achieved_mps": 0.12, "w_achieved_radps": 0.7},
+                  "floor_achieved": {"v_mps": 0.08, "w_radps": 0.55},
+                  "camera": {"pitch_down_deg": PITCH, "roll_deg": 0.0}, "motor_time_constant_s": 0.15}}
+    for k, v in over.items():
+        c[k] = v
+    return c
+
+
+def rot_about(axis, a):
+    k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+    return np.eye(3) + math.sin(a) * k + (1 - math.cos(a)) * (k @ k)
+
+
+class Robot:
+    """Achieved speed follows gain x command (0 below the floor) with a first-order lag; VO sees the pose late."""
+
+    def __init__(self, gain_v=0.65, gain_w=0.48, tau=0.15, v_floor=0.13, w_floor=1.2, latency=0.06, w_sign=1,
+                 wall_m=None):
+        self.yaw = self.dist = self.v = self.w = 0.0
+        self.cmd = (0.0, 0.0)
+        self.gain_v, self.gain_w, self.tau, self.vf, self.wf = gain_v, gain_w, tau, v_floor, w_floor
+        self.latency, self.w_sign, self.wall_m = latency, w_sign, wall_m
+        self.hist = []
+        self.vo_on, self.vo_lost_at = True, None
+
+    def step(self, t, dt):
+        cv, cw = self.cmd
+        tv = self.gain_v * cv if abs(cv) >= self.vf else 0.0
+        tw = self.w_sign * self.gain_w * cw if abs(cw) >= self.wf else 0.0
+        a = 1 - math.exp(-dt / self.tau)
+        self.v += (tv - self.v) * a
+        self.w += (tw - self.w) * a
+        self.yaw += self.w * dt
+        self.dist += self.v * dt
+        if self.wall_m is not None and self.dist > self.wall_m:
+            self.dist, self.v = self.wall_m, 0.0
+        self.hist.append((t, self.yaw, self.dist))
+
+    def reading(self, t, frame_t):
+        """The VO reading of the frame taken at frame_t, received at frame_t + latency."""
+        state = min(self.hist, key=lambda h: abs(h[0] - frame_t))
+        lost = self.vo_lost_at is not None and frame_t >= self.vo_lost_at
+        rot = rot_about(UP, state[1])
+        return core.Vo(frame_t, frame_t + self.latency, tuple(rot.ravel()), tuple(state[2] * FWD), lost)
+
+
+def run(kind, target, robot, c=None, percept_fn=None, until=25.0, start_t=1.0):
+    c = c or cfg()
+    dt, t = 0.01, 0.0
+    robot.hist.append((0.0, 0.0, 0.0))
+    vo = None
+    beh = None
+    next_frame, next_ctrl = 0.0, 0.0
+    pending = []
+    outs = []
+    while t < until:
+        robot.step(t, dt)
+        if t >= next_frame and robot.vo_on:
+            pending.append(next_frame)
+            next_frame += 1 / c["camera"]["rate_hz"]
+        for f in [f for f in pending if f + robot.latency <= t]:
+            vo = robot.reading(t, f)
+            pending.remove(f)
+        percept = percept_fn(t, robot) if percept_fn else None
+        if t >= next_ctrl:
+            next_ctrl += 1 / c["policy"]["behavior.control_hz"]
+            if beh is None and t >= start_t:
+                beh = core.start(kind, target, c, t, vo, percept, "idle", "b1")
+            elif beh is not None:
+                out = beh.step(t, vo, percept, "nav")
+                if out == core.STOP:
+                    robot.cmd = (0.0, 0.0)
+                elif out is not None:
+                    robot.cmd = out
+                outs.append(out)
+                if beh.phase == core.DONE and beh.stop_sent >= 2:
+                    break
+        t += dt
+    return beh, robot
+
+
+def clear_ahead(wall_m):
+    def fn(t, robot):
+        clear = wall_m - robot.dist + 0.03      # from the camera (front offset 0.03)
+        frame = max(0.0, t - 0.1)
+        return core.Percept(t, frame, 0.1, clear, "corridor", True)
+    return fn
+
+
+# ----------------------------------------------------------------------------------- refusals first
+
+
+def test_start_refuses_bad_targets_due_calibration_guard_and_a_blind_bumper():
+    vo = core.Vo(1.0, 1.0, tuple(np.eye(3).ravel()), (0, 0, 0), False)
+    with pytest.raises(core.Refused, match="bad_target"):
+        core.start("turn", 0, cfg(), 1.0, vo, None, "idle", "b")
+    with pytest.raises(core.Refused, match="bad_target"):
+        core.start("turn", 400, cfg(), 1.0, vo, None, "idle", "b")
+    with pytest.raises(core.Refused, match="bad_target"):
+        core.start("drive", 5.0, cfg(), 1.0, vo, None, "idle", "b")
+    with pytest.raises(core.Refused, match="calibration_due"):
+        core.start("turn", 90, cfg(calibrated=False, due="no calibration"), 1.0, vo, None, "idle", "b")
+    with pytest.raises(core.Refused, match="guard_absent"):
+        core.start("turn", 90, cfg(), 1.0, vo, None, None, "b")
+    with pytest.raises(core.Refused, match="guard_override"):
+        core.start("turn", 90, cfg(), 1.0, vo, None, "override", "b")
+    with pytest.raises(core.Refused, match="bumper_blind"):
+        core.start("drive", 0.5, cfg(), 1.0, vo, None, "idle", "b")
+    stale = core.Percept(0.0, 0.0, 0.1, 2.0, "corridor", True)       # 1 s old > 3 / 5 Hz
+    with pytest.raises(core.Refused, match="bumper_blind"):
+        core.start("drive", 0.5, cfg(), 1.0, vo, stale, "idle", "b")
+    # backing up needs no bumper; a turn needs none
+    assert core.start("drive", -0.3, cfg(), 1.0, vo, None, "idle", "b").mode == core.CLOSED
+    assert core.start("turn", 90, cfg(), 1.0, vo, None, "idle", "b").mode == core.CLOSED
+
+
+def test_no_vo_at_the_start_is_open_loop_and_labelled():
+    b = core.start("turn", 90, cfg(), 1.0, None, None, "idle", "b")
+    assert b.mode == core.OPEN
+
+
+# ----------------------------------------------------------------------------------- closed loop
+
+
+@pytest.mark.parametrize("target", [90.0, -90.0, 45.0, 180.0])
+def test_turn_ends_within_tolerance(target):
+    beh, robot = run("turn", target, Robot())
+    assert beh.status == core.SUCCEEDED, beh.state(0)
+    assert abs(math.degrees(robot.yaw) - target) <= 4.0
+    assert abs(beh.state(0)["achieved"] - math.degrees(robot.yaw)) < 1.0   # VO saw what the robot did
+
+
+def test_turn_follows_the_measured_sign():
+    c = cfg()
+    c["self"]["response"]["w_sign"] = -1                # +w turns this robot clockwise
+    beh, robot = run("turn", 90.0, Robot(w_sign=-1), c)
+    assert beh.status == core.SUCCEEDED and math.degrees(robot.yaw) == pytest.approx(90, abs=4)
+
+
+def test_drive_ends_within_tolerance_and_never_below_the_floor():
+    beh, robot = run("drive", 0.5, Robot(), percept_fn=clear_ahead(3.0))
+    assert beh.status == core.SUCCEEDED
+    assert robot.dist == pytest.approx(0.5, abs=0.03)
+    assert beh.cruise >= cfg()["self"]["floor"]["v_mps"]
+
+
+def test_bumper_stops_a_drive_at_the_margin():
+    wall = 0.8
+    beh, robot = run("drive", 2.0, Robot(), percept_fn=clear_ahead(wall))
+    assert beh.status == core.STOPPED and beh.reason == "bumper"
+    gap = wall - robot.dist
+    assert 0.12 <= gap <= 0.26, gap                     # margin 0.15 m (policy), body front
+
+
+def test_bumper_going_blind_stops_a_drive():
+    def blind_after(t, robot):
+        if t > 2.0:
+            return core.Percept(t, t - 0.1, 0.1, None, "corridor", False, "no floor fit")
+        return clear_ahead(3.0)(t, robot)
+    beh, robot = run("drive", 1.0, Robot(), percept_fn=blind_after)
+    assert beh.status == core.FAILED and beh.reason == "bumper_blind"
+    assert robot.cmd == (0.0, 0.0)
+
+
+def test_vo_lost_mid_move_stops_and_reports():
+    robot = Robot()
+    robot.vo_lost_at = 2.0
+    beh, robot = run("turn", 180.0, robot)
+    assert beh.status == core.FAILED and beh.reason == "vo_lost"
+    assert robot.cmd == (0.0, 0.0)
+
+
+def test_vo_going_silent_counts_as_lost():
+    robot = Robot()
+    beh = None
+
+    def silence(t, r):
+        if t > 2.0:
+            r.vo_on = False
+        return None
+    beh, robot = run("turn", 180.0, robot, percept_fn=silence)
+    assert beh.status == core.FAILED and beh.reason == "vo_lost"
+
+
+def test_open_loop_turn_is_unverified():
+    robot = Robot()
+    robot.vo_on = False
+    beh, robot = run("turn", 90.0, robot)
+    assert beh.mode == core.OPEN and beh.status == core.UNVERIFIED
+    assert beh.state(0)["achieved"] is None and beh.state(0)["expected_open_loop"] == 90.0
+
+
+def test_guard_override_fails_the_behaviour():
+    vo = core.Vo(1.0, 1.0, tuple(np.eye(3).ravel()), (0, 0, 0), False)
+    b = core.start("turn", 90, cfg(), 1.0, vo, None, "idle", "b")
+    assert b.step(1.05, vo, None, "override") == core.STOP
+    assert b.status == core.FAILED and b.reason == "guard_override"
+
+
+def test_cancel():
+    vo = core.Vo(1.0, 1.0, tuple(np.eye(3).ravel()), (0, 0, 0), False)
+    b = core.start("turn", 90, cfg(), 1.0, vo, None, "idle", "b")
+    b.cancel(1.1)
+    assert b.status == core.CANCELLED and b.step(1.15, vo, None, "nav") == core.STOP
+
+
+def test_percept_of_a_perception_state():
+    state = {"floor": {"ok": True}, "free": {"corridor": {"clear_m": 1.2}, "view": {"clear_m": 0.9}},
+             "frame_stamp": 5.0, "frame_age_s": 0.1}
+    assert core.percept_of(state, 6.0, "corridor").clear_m == 1.2
+    assert core.percept_of(state, 6.0, "view").clear_m == 0.9
+    assert not core.percept_of({"error": "x"}, 6.0, "view").ok
+    assert not core.percept_of({"floor": {"ok": False, "why": "w"}}, 6.0, "view").ok
+    assert not core.percept_of({"floor": {"ok": True}, "free": {"corridor": None}}, 6.0, "corridor").ok

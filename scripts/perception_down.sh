@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Stop the B2 perception node(s) started by scripts/perception_up.sh: one robot, or every one with a state file.
+# Stop the B2 perception node(s) started by scripts/perception_up.sh, with the B3 behaviour node and visual
+# odometry beside each: one robot, or every one with a state file.
 #
 #   scripts/perception_down.sh [<robot_id>]
 #
@@ -17,15 +18,18 @@ fi
 stopped=()
 for f in "${files[@]}"; do
   [ -f "$f" ] || continue
-  PERCEPTION_PGID=""; PERCEPTION_ROBOT=""
+  PERCEPTION_PGID=""; PERCEPTION_ROBOT=""; VO_PGID=""; BEHAVIOR_PGID=""
   # shellcheck disable=SC1090
   source "$f"
-  if [ -n "$PERCEPTION_PGID" ] && kill -0 -- "-$PERCEPTION_PGID" 2>/dev/null; then
-    for sig in INT TERM KILL; do
-      kill -"$sig" -- "-$PERCEPTION_PGID" 2>/dev/null
-      for _ in $(seq 50); do kill -0 -- "-$PERCEPTION_PGID" 2>/dev/null || break 2; sleep 0.1; done
-    done
-  fi
+  # B3: the behaviour node first (it stops a running behaviour on its way out), then the odometry, then perception
+  for pgid in "$BEHAVIOR_PGID" "$VO_PGID" "$PERCEPTION_PGID"; do
+    if [ -n "$pgid" ] && kill -0 -- "-$pgid" 2>/dev/null; then
+      for sig in INT TERM KILL; do
+        kill -"$sig" -- "-$pgid" 2>/dev/null
+        for _ in $(seq 50); do kill -0 -- "-$pgid" 2>/dev/null || break 2; sleep 0.1; done
+      done
+    fi
+  done
   rm -f "$f"
   stopped+=("${PERCEPTION_ROBOT:-?}")
 done

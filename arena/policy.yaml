@@ -22,6 +22,33 @@ policy:
     radius_m: {value: 3.0, why: "map_area covers the ground within 3 m of where it starts (Phase B0)"}
   calibration:
     max_age_h: {value: 12, why: "a self_measured value older than 12 h is measured again before a mission relies on it: batteries, tyres and floor change within a lab day (Phase B0)"}
+    step_s: {value: 0.5, why: "the phase's longest dynamic calibration step: each timed move of scripts/calibrate.py lasts 0.5 s (Phase B3)"}
+    still_s: {value: 2.0, why: "VO's standing-still noise is read over 2 s: 10 frames at the emulator's 5 Hz, 30 at the camera car's 15 Hz (Phase B3)"}
+    noise_factor: {value: 3, why: "a ramp step moved when VO changed by more than 3 x its standing-still noise (Phase B3)"}
+    ramp_v_step_mps: {value: 0.01, why: "straight deadband ramp step: the floor is found to 1 cm/s, a thirtieth of the 0.30 m/s cap (Phase B3)"}
+    ramp_w_step_radps: {value: 0.05, why: "turn deadband ramp step: a fortieth of the 2.0 rad/s cap (Phase B3)"}
+    gain_lo_frac: {value: 0.33, why: "the low gain level lies a third of the way from the floor to the cap, where the behaviours cruise (Phase B3)"}
+    gain_hi_frac: {value: 1.0, why: "the high gain level is the cap itself (Phase B3)"}
+    rest_s: {value: 0.4, why: "the robot is at rest once VO moved less than its noise threshold over 0.4 s, two to six frames (Phase B3)"}
+    settle_max_s: {value: 3.0, why: "the longest wait for rest after a step; a robot still moving after 3 s fails the calibration (Phase B3)"}
+    floor_fits: {value: 10, why: "the floor plane is the median of 10 perception floor fits, 2 s of states at 5 Hz (Phase B3)"}
+    lag_max_s: {value: 1.0, why: "the motor lag fit searches 0 to 1 s; a slower car is outside what a 0.5 s step can show (Phase B3)"}
+    lag_window_s: {value: 0.5, why: "the lag fit searches the step's start within 0.5 s of the command (clock offsets, command delay) (Phase B3)"}
+  behavior:   # B3: hive_car_stack/behavior_node.py (turn, drive) and its depth bumper
+    state_hz: {value: 10, why: "the phase's rate of /hive/behavior/state (Phase B3)"}
+    control_hz: {value: 20, why: "control and nav stream rate: 8 commands per 0.4 s guard deadman (Phase B3)"}
+    turn_tol_deg: {value: 4.0, why: "a turn succeeded when VO's settled yaw is within 4 deg of the target: one floor-speed correction (a guard nav tick at the floor rate) turns 3-4 deg on the emulator, so 3 deg oscillated; the gate allows 5 deg against truth (Phase B3)"}
+    drive_tol_m: {value: 0.03, why: "a drive succeeded when VO's settled distance is within 3 cm of the target (Phase B3)"}
+    cruise_frac: {value: 0.33, why: "behaviours cruise a third of the way from the floor to the cap, the calibration's low gain level (Phase B3)"}
+    heading_gain_per_s: {value: 1.5, why: "turn rate (rad/s) per rad of heading error while driving straight: 0.1 rad corrected in about 0.7 s (Phase B3)"}
+    vo_stale_periods: {value: 5, why: "VO older than 5 colour frame periods counts as lost: 0.33 s at the camera car's 15 Hz, 1 s at the emulator's 5 Hz, where one late frame (0.65 s) was seen under load (Phase B3)"}
+    bumper_stale_periods: {value: 3, why: "a perception state older than 3 state periods leaves the depth bumper blind (Phase B3)"}
+    max_corrections: {value: 2, why: "after the first stop at most 2 floor-speed corrections toward the target (Phase B3)"}
+    timeout_factor: {value: 3.0, why: "a behaviour gives up after 3 x its expected time at the measured rate, plus the settle waits (Phase B3)"}
+    rest_m: {value: 0.005, why: "a robot that moved under 5 mm over calibration.rest_s is at rest: a sixth of drive_tol_m (Phase B3)"}
+    rest_deg: {value: 0.5, why: "a robot that turned under 0.5 deg over calibration.rest_s is at rest: an eighth of turn_tol_deg (Phase B3)"}
+  crosscheck:   # B3: scripts/move_mission.py, the camera's own check of a VO result
+    min_inliers: {value: 20, why: "a frame pair's homography counts when RANSAC keeps 20 ORB matches, rtabmap's own Vis/MinInliers default (Phase B3)"}
   vantage:
     min_m: {value: 0.8, why: "near end of the distance band a camera looks at an object from to identify it (Phase B0)"}
     max_m: {value: 1.2, why: "far end of the distance band a camera looks at an object from to identify it (Phase B0)"}

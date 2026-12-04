@@ -82,6 +82,7 @@ class PerceptionCore:
         self._answers = collections.OrderedDict()  # detect id prefix -> (query, rgb, depth, stamp, detections)
         self._track = None                  # {"id", "query", "label"}
         self._track_frame = None
+        self._vo = None                     # B3: the newest visual odometry info (see on_vo)
 
     # --- frames -------------------------------------------------------------------------------------------------
 
@@ -133,6 +134,25 @@ class PerceptionCore:
             self._processed.popleft()
         return True
 
+    def on_vo(self, stamp: float, lost: bool, inliers: int, matches: int, features: int) -> None:
+        """B3: the newest rgbd_odometry info (rtabmap_msgs/OdomInfo of /hive/vo/odom_info), kept for the state."""
+        with self._frames:
+            self._vo = {"stamp": stamp, "received": self.clock(), "lost": bool(lost), "inliers": int(inliers),
+                        "matches": int(matches), "features": int(features)}
+
+    def vo_state(self, now: float) -> dict | None:
+        """B3: {ok, lost, inliers, matches, features, frame_stamp, age_s} of the newest VO info, None before any. ok:
+        not lost and received within the VO's stale bound (behavior.vo_stale_periods colour frame periods)."""
+        with self._frames:
+            vo = self._vo
+        if vo is None:
+            return None
+        stale = (self.params.get("vo") or {}).get("stale_s")
+        age = now - vo["received"]
+        return {"ok": (not vo["lost"]) and stale is not None and age <= stale, "lost": vo["lost"],
+                "inliers": vo["inliers"], "matches": vo["matches"], "features": vo["features"],
+                "frame_stamp": round(vo["stamp"], 3), "age_s": round(age, 3)}
+
     def registration_error(self) -> str | None:
         """Why the depth is not registered to the colour image, or None."""
         with self._frames:
@@ -170,7 +190,8 @@ class PerceptionCore:
         out = {"schema": SCHEMA_STATE, "stamp": round(now, 3), "robot_id": self.params["robot_id"],
                "backend": b["name"], "emulated": b["emulated"], "fps": fps, "unpaired_frames": unpaired,
                "frame_stamp": None, "frame_age_s": None, "pair_skew_s": None, "error": None,
-               "floor": None, "sanity": None, "free": None, "corridor_clear_m": None, "track": self.track_state()}
+               "floor": None, "sanity": None, "free": None, "corridor_clear_m": None, "track": self.track_state(),
+               "vo": self.vo_state(now)}
         error = self.registration_error()
         if pair is None:
             out["error"] = error or "no colour + depth pair yet"
