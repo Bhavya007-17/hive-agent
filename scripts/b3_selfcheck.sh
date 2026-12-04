@@ -137,7 +137,7 @@ fi
 # ===== d. staleness, then turns through AgenticROS
 say "===== d. the overlay made due (another body_digest): the mission recalibrates by itself, then turn(+-90)"
 ok=1
-sed -i 's/^body_digest: .*/body_digest: 0000000000000000000000000000000000000000000000000000000000000000/' "$SELF"
+sed -i 's/^body_digest: .*/body_digest: "another-body-b3-gate"/' "$SELF"   # a string (a bare 000... reads as 0)
 run "$PY" "$HERE/b3_checks.py" pose "${START[@]}" >/dev/null
 run "$PY" "$HERE/b3_checks.py" truth --out "$OUT/d_before.json"
 mission d_turns turn:90
