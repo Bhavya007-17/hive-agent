@@ -124,6 +124,10 @@ def wanted():
         "save_map": {"verb": "save", "requires": ["lidar"], "interruptible": False, "blocks_base": None,
                      "implementation": {"kind": "external_ros_node", "service": "/slam_toolbox/save_map",
                                         "msg_type": "slam_toolbox/srv/SaveMap"}},
+        # B3: the behaviour node's start service on the agent machine (it streams to the guard's nav input)
+        "behavior": {"verb": "move", "requires": ["base"], "interruptible": True, "blocks_base": True,
+                     "implementation": {"kind": "external_ros_node", "service": "/hive/behavior/start",
+                                        "msg_type": "hive_interfaces/srv/FleetControl"}},
     }
 
 
@@ -275,7 +279,7 @@ def test_real_capabilities_pass_the_built_schema():
 
 def test_built_loader_reads_the_package_from_its_directory():
     caps = run_core(LOADER_CHECK, json.dumps(["agenticros/skills/hive-rc"]))
-    assert [c["id"] for c in caps] == ["timed_move", "gripper_set", "nav_goal", "path_check", "save_map"]
+    assert [c["id"] for c in caps] == ["timed_move", "gripper_set", "nav_goal", "path_check", "save_map", "behavior"]
     want = wanted()
     for loaded in caps:
         assert loaded["source"] == {"kind": "skill", "skillId": "hive-rc", "package": "hive-rc", "path": str(SKILL_DIR)}

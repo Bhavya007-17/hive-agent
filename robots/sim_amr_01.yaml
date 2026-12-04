@@ -164,6 +164,7 @@ sensors:
       evidence: {class: inferred, note: &camera_pose "model.sdf:51 sensor pose '0.20 0 0.18 0 0 0' in base_link, whose pose is '0 0 0.10 0 0 0' (:28) in the model frame (base_footprint, :224)"}
     mount_z_m: {value: 0.28, evidence: {class: inferred, note: *camera_pose}}
     pitch_down_deg: {value: 0.0, evidence: {class: inferred, note: *camera_pose}}
+    roll_deg: {value: null, evidence: {class: unknown}}
     noise_sigma: {value: null, evidence: {class: unknown}}
 actuators:
   - id: drive
@@ -209,6 +210,19 @@ actuators:
       v_start_mps: {value: null, evidence: {class: unknown}}
       w_start_radps: {value: null, evidence: {class: unknown}}
       wheel_start_mps: {value: null, evidence: {class: unknown}}
+    response:  # B3 self-calibration results (scripts/calibrate.py); never run on a sim robot
+      v_sign: {value: null, evidence: {class: unknown}}
+      w_sign: {value: null, evidence: {class: unknown}}
+      v_lo_cmd_mps: {value: null, evidence: {class: unknown}}
+      v_lo_gain: {value: null, evidence: {class: unknown}}
+      v_hi_cmd_mps: {value: null, evidence: {class: unknown}}
+      v_hi_gain: {value: null, evidence: {class: unknown}}
+      w_lo_cmd_radps: {value: null, evidence: {class: unknown}}
+      w_lo_gain: {value: null, evidence: {class: unknown}}
+      w_hi_cmd_radps: {value: null, evidence: {class: unknown}}
+      w_hi_gain: {value: null, evidence: {class: unknown}}
+      v_coast_s: {value: null, evidence: {class: unknown}}
+      w_coast_s: {value: null, evidence: {class: unknown}}
 primitives: [read, check_fresh, snapshot, timed_move, stop, wait]
 skills:
   scan_route: {requires: [read, check_fresh, lidar.topic, lidar.type]}

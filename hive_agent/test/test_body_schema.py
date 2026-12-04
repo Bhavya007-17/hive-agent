@@ -681,7 +681,7 @@ def test_an_integer_cap_reads_as_a_float():
 
 def test_fact_keys_are_the_registry_in_its_order():
     assert schema.fact_keys() == ALL_KEYS
-    assert len(ALL_KEYS) == 84 and len(set(ALL_KEYS)) == 84  # B1: + 11 depth.*; B2: + depth.registered_*
+    assert len(ALL_KEYS) == 97 and len(set(ALL_KEYS)) == 97  # B1: + 11 depth.*; B2: + 2; B3: + roll_deg, + 12 response.*
     assert tuple(schema.FACT_TYPES) == ALL_KEYS
     assert schema.FACT_TYPES["body.color_rgb"] == "rgb" and schema.FACT_TYPES["lidar.services"] == "list[str]"
     assert schema.FACT_TYPES["frames.base"] == "str" and schema.FACT_TYPES["places.parked_at"] == "str"
@@ -694,8 +694,8 @@ def test_fact_keys_are_the_registry_in_its_order():
 def test_flatten_gives_the_present_features_in_registry_order():
     model, _ = schema.validate_file(with_top(body(), sensors=[lidar(), camera()]), "body", ROBOT)
     facts = schema.flatten(model)
-    present = [k for k in ALL_KEYS if k.split(".")[0] in ("drive", "body", "lidar", "camera", "deadband", "frames",
-                                                           "places")]
+    present = [k for k in ALL_KEYS if k.split(".")[0] in ("drive", "body", "lidar", "camera", "deadband", "response",
+                                                           "frames", "places")]
     assert list(facts) == present
     assert not any(k.startswith("gripper.") for k in facts)
     assert facts[WHEEL].value == 0.2032 and facts[WHEEL].evidence_class == "declared" and facts[WHEEL].known
@@ -706,7 +706,7 @@ def test_flatten_gives_the_present_features_in_registry_order():
 
 def test_primitives_are_a_closed_list_and_every_one_has_a_binding_entry():
     assert schema.PRIMITIVES == ("read", "snapshot", "timed_move", "stop", "gripper_set", "nav_goal", "path_check",
-                                 "save_map", "wait", "check_fresh")
+                                 "save_map", "wait", "check_fresh", "behavior")  # B3: + behavior
     assert set(schema.PRIMITIVE_BINDINGS) == set(schema.PRIMITIVES)
     assert [p for p, b in schema.PRIMITIVE_BINDINGS.items() if b is None] == []
     nav = {p: b for p, b in schema.PRIMITIVE_BINDINGS.items() if b.localization is not None}
@@ -724,7 +724,9 @@ def test_primitives_are_a_closed_list_and_every_one_has_a_binding_entry():
     assert [s[:2] for s in schema.POSE_SENSORS["tracked"]] == [
         ("robot_pose", "pose"), ("localization", "localization"), ("track_state", "track")]
     assert schema.POSE_SENSORS["tracked"][:2] == schema.POSE_SENSORS["slam"]
-    assert schema.AGENTICROS_CAPABILITIES == tuple(sorted(CAPABILITIES + ["nav_goal", "path_check", "save_map"]))
+    assert schema.AGENTICROS_CAPABILITIES == tuple(sorted(CAPABILITIES + ["nav_goal", "path_check", "save_map",
+                                                                          "behavior"]))  # B3: + behavior
+    assert schema.PRIMITIVE_BINDINGS["behavior"].also == ("camera", "depth")
     assert schema.EVIDENCE_CLASSES == ("declared", "observed", "measured", "inferred", "emulated", "unknown",
                                        "self_measured", "policy")  # B0 added the last two
 

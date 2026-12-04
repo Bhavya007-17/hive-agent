@@ -171,13 +171,16 @@ def _policy_problems(robots_dir, robot_id, base):
     return problems
 
 
-def load_body(robots_dir, robot_id, profile):
-    """The LoadedBody of robots_dir/<robot_id>.yaml and its overlays on a profile. Raises BodyLoadError."""
+def load_body(robots_dir, robot_id, profile, with_self=True):
+    """The LoadedBody of robots_dir/<robot_id>.yaml and its overlays on a profile. Raises BodyLoadError.
+    with_self False (B3): without robots/<id>.self.yaml, the body a calibration measures (its digest is the
+    body_digest a self overlay records)."""
     if profile not in PROFILES:
         raise BodyLoadError(f"profile must be one of laptop, desktop, got {profile!r}")
     if not (isinstance(robot_id, str) and schema._ROBOT_ID_RE.fullmatch(robot_id)):
         raise BodyLoadError(f"robot id must match ^{schema.ROBOT_ID_PATTERN}$, got {robot_id!r}")
     kinds = ("body", "measured", "emulated", "self") if profile == "laptop" else ("body", "measured", "self")
+    kinds = kinds if with_self else kinds[:-1]
     models, problems = {}, []
     for kind in kinds:
         try:
@@ -187,7 +190,7 @@ def load_body(robots_dir, robot_id, profile):
         problems += found
     if problems:
         _refuse(robot_id, problems)
-    if models["self"] is not None and models["self"].profile != profile:
+    if models.get("self") is not None and models["self"].profile != profile:
         models["self"] = None  # measured on the other profile's machine: never applied here
     overlays = {kind: schema.overlay_facts(models[kind]) for kind in kinds[1:] if models[kind] is not None}
     problems = _feature_problems(robot_id, models["body"], overlays) + _policy_problems(robots_dir, robot_id,

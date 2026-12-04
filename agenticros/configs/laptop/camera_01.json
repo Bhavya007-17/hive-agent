@@ -8,6 +8,7 @@
     {
       "cameraTopic": "/camera/camera/color/image_raw",
       "capabilities": [
+        "behavior",
         "gripper_set",
         "list_topics",
         "subscribe_once",

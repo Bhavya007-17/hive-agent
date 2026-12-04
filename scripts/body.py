@@ -73,7 +73,7 @@ FACT_TYPES = {
     "camera.topic": "str", "camera.type": "str", "camera.node": "str", "camera.frame_id": "str",
     "camera.qos_depth": "int", "camera.width": "int", "camera.height": "int", "camera.encoding": "str",
     "camera.rate_hz": "float", "camera.hfov_deg": "float", "camera.mount_x_m": "float", "camera.mount_z_m": "float",
-    "camera.pitch_down_deg": "float", "camera.noise_sigma": "float",
+    "camera.pitch_down_deg": "float", "camera.roll_deg": "float", "camera.noise_sigma": "float",
     "depth.topic": "str", "depth.type": "str", "depth.node": "str", "depth.frame_id": "str", "depth.qos_depth": "int",
     "depth.width": "int", "depth.height": "int", "depth.encoding": "str", "depth.rate_hz": "float",
     "depth.hfov_deg": "float", "depth.info_topic": "str", "depth.registered_topic": "str",
@@ -83,13 +83,17 @@ FACT_TYPES = {
     "gripper.qos_depth": "int", "gripper.starts_open": "bool", "gripper.actuation_s": "float",
     "gripper.jaw_x_min_m": "float", "gripper.jaw_x_max_m": "float", "gripper.jaw_half_width_m": "float",
     "deadband.v_start_mps": "float", "deadband.w_start_radps": "float", "deadband.wheel_start_mps": "float",
+    "response.v_sign": "int", "response.w_sign": "int", "response.v_lo_cmd_mps": "float",
+    "response.v_lo_gain": "float", "response.v_hi_cmd_mps": "float", "response.v_hi_gain": "float",
+    "response.w_lo_cmd_radps": "float", "response.w_lo_gain": "float", "response.w_hi_cmd_radps": "float",
+    "response.w_hi_gain": "float", "response.v_coast_s": "float", "response.w_coast_s": "float",
     "frames.base": "str",
     "places.parked_at": "str",
 }
 SENSOR_GROUPS = ("lidar", "camera", "depth", "gripper")
 # Groups resolve(for_emulator=True) leaves out: commissioning results (written from emulator truth, never read by
 # it), the base frame and the place a car is parked at (the emulator has its own start poses).
-EMULATOR_EXCLUDED_GROUPS = ("deadband", "frames", "places")
+EMULATOR_EXCLUDED_GROUPS = ("deadband", "response", "frames", "places")  # B3: + the drive's response
 
 # Sanity of resolved facts (hive_agent.body.schema), checked only where the values are present.
 POSITIVE_FACTS = schema.POSITIVE_FACTS
@@ -103,7 +107,7 @@ _ROBOT_ID_RE = re.compile(fleet.ROBOT_ID_PATTERN)
 # The key prefix of a sensor's or actuator's facts, by its kind (the schema fixes an item's id to it).
 _KIND_PREFIX = {"lidar": "lidar", "camera": "camera", "depth": "depth", "differential_drive": "drive",
                 "gripper": "gripper"}
-_ITEM_FIELDS = ("id", "kind", "deadband")  # fields of an item that are not its facts
+_ITEM_FIELDS = ("id", "kind", "deadband", "response")  # fields of an item that are not its facts
 
 parse_citation = schema.parse_citation
 
@@ -118,7 +122,8 @@ class BodyError(Exception):
 
 
 def fact_group(key):
-    """'drive' for drive.* and body.* keys, else the key's prefix (lidar, camera, gripper, deadband, frames, places)."""
+    """'drive' for drive.* and body.* keys, else the key's prefix (lidar, camera, gripper, deadband, response,
+    frames, places)."""
     prefix = key.split(".", 1)[0]
     return "drive" if prefix in ("drive", "body") else prefix
 
@@ -197,7 +202,8 @@ def file_facts(data):
         for item in (item for item in items if isinstance(item, dict)):
             prefix = _KIND_PREFIX.get(item.get("kind"), item.get("id"))
             if isinstance(prefix, str):
-                found = {**found, **group(prefix, item, _ITEM_FIELDS), **group("deadband", item.get("deadband"))}
+                found = {**found, **group(prefix, item, _ITEM_FIELDS), **group("deadband", item.get("deadband")),
+                         **group("response", item.get("response"))}
     return {**found, **group("frames", data.get("frames")), **group("places", data.get("places"))}
 
 
@@ -292,11 +298,14 @@ def _refusal(robot_id, exc):
 def load(robots_dir, robot_id, profile, for_emulator=False):
     """The hive_agent.body LoadedBody of one robot. Raises BodyError (ValueError for an unknown profile).
 
-    for_emulator loads it as on the laptop (the emulated overlay applied) whatever the profile."""
+    for_emulator loads it as on the laptop (the emulated overlay applied) whatever the profile, and never with the
+    self-measured overlay (B3): the emulator's world is its emulated truth, and a calibration that measured the
+    emulator must not become the emulator (its motor lag, its camera's height and pitch) on the next start."""
     if profile not in fleet.PROFILES:
         raise ValueError(f"profile must be one of {fleet.PROFILES}, got {profile!r}")
     try:
-        return agent_body.load_body(robots_dir, robot_id, "laptop" if for_emulator else profile)
+        return agent_body.load_body(robots_dir, robot_id, "laptop" if for_emulator else profile,
+                                    with_self=not for_emulator)
     except agent_body.BodyLoadError as exc:
         raise _refusal(robot_id, exc) from exc
 

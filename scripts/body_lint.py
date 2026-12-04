@@ -96,7 +96,9 @@ _D0_RE = re.compile(r"CONFLICT|Phase D0")
 # B1: the phase that measures a fact still unknown on the desktop. B3, self-calibration (a mission, preamble rule 9):
 # the physical response a car's own or a peer's sensor measures (schema.SELF_MEASURED_KEYS) and the drive's PWM
 # response; B5: every other unknown. B1's reading of the plan: no B3 / B5 phase text is filed yet.
-B3_KEYS = schema.SELF_MEASURED_KEYS + ("drive.pwm_start", "drive.pwm_dead", "drive.top_speed_mps")
+# B3 (filed): what scripts/calibrate.py measures (hive_agent.calib.overlay.REQUIRED_KEYS); every other unknown is B5's
+# (footprint, the lidar mount, the per-wheel gains, pwm_start / pwm_dead / top_speed_mps: not measured by B3).
+from hive_agent.calib.overlay import REQUIRED_KEYS as B3_KEYS  # noqa: E402
 
 
 def measuring_phase(key):

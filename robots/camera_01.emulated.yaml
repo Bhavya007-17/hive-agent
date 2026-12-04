@@ -44,6 +44,9 @@ facts:
   camera.pitch_down_deg:
     value: 12.0
     evidence: {class: emulated, note: "ASSUMED: camera tilted 12 degrees below the horizon"}
+  camera.roll_deg:
+    value: 0.0
+    evidence: {class: emulated, note: "ASSUMED: the emulated pinhole has no roll (hive_car_emulator/camera.py: its x axis is level)"}
   camera.noise_sigma: {value: 2.0, evidence: {class: emulated, note: "ASSUMED: Gaussian pixel noise in 8-bit counts"}}
   # B2: the emulator's depth is its colour render's depth buffer (hive_car_emulator/camera.py render_with_depth), on
   # the RealSense's topic names; it is registered to the colour image by construction, so the registered stream is

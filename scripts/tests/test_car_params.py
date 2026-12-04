@@ -363,7 +363,9 @@ EXPECTED = {
         "types": {"cmd_vel": "geometry_msgs/msg/Twist", "lidar": None, "camera": "sensor_msgs/msg/Image",
                   "gripper": None},
         "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "declared"}, "wheel_start_mps": COMMISSIONED_FLOOR,
-        "localization": "none", "workspace": None,
+        "localization": "none", "primitives": ["read", "check_fresh", "snapshot", "timed_move", "stop", "wait",
+                                                "behavior"],
+        "workspace": None,
     },
     "lidar_01": {
         "schema": "hive.car-params.v1", "robot_id": "lidar_01", "profile": "laptop", "emulated": True,
@@ -374,6 +376,7 @@ EXPECTED = {
         "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "declared"}, "wheel_start_mps": COMMISSIONED_FLOOR,
         # A6: localization slam -> the goal fence is the laptop arena's boundary (map frame = arena frame)
         "localization": "slam",
+        "primitives": ["read", "check_fresh", "timed_move", "stop", "wait", "nav_goal", "path_check", "save_map"],
         "workspace": {"x_min": 0.0, "x_max": 4.0, "y_min": 0.0, "y_max": 3.0, "frame": "map",
                       "source": "arena/arena.laptop.yaml boundary"},
     },
@@ -386,12 +389,13 @@ EXPECTED = {
         "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "declared"}, "wheel_start_mps": COMMISSIONED_FLOOR,
         # A10: tracked by lidar_01 -> its map frame is the observer's (the arena frame): the same goal fence
         "localization": "tracked",
+        "primitives": ["read", "check_fresh", "timed_move", "stop", "gripper_set", "wait", "nav_goal", "path_check"],
         "workspace": {"x_min": 0.0, "x_max": 4.0, "y_min": 0.0, "y_max": 3.0, "frame": "map",
                       "source": "arena/arena.laptop.yaml boundary"},
     },
 }
 KEY_ORDER = ["schema", "robot_id", "profile", "emulated", "kind", "domain_id", "rosbridge_url", "features", "topics",
-             "types", "caps", "wheel_base_m", "wheel_start_mps", "localization", "workspace"]
+             "types", "caps", "wheel_base_m", "wheel_start_mps", "localization", "primitives", "workspace"]
 
 
 def test_slam_car_without_an_arena_file_refused(tmp_path):

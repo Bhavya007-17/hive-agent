@@ -86,6 +86,12 @@ def publish_allowlist(body):
     return ar.publish_allowlist_for(topic.value, mtype.value)
 
 
+def service_allowlist(body):
+    """B3: the behaviour node's services (act/behavior.py SERVICES) for a body with the behavior primitive, else none."""
+    from hive_agent.act import behavior
+    return dict(behavior.SERVICES) if "behavior" in body.primitives else {}
+
+
 def agenticros_server(environ):
     home = environ.get("AGENTICROS_HOME") or str(Path(environ.get("HOME") or Path.home()) / ".hive-agenticros")
     return Path(home) / "synapse" / "packages" / "synapse-claude-code" / "dist" / "index.js"
@@ -97,10 +103,11 @@ def default_car_factory(root, robot_id, profile, body, log_dir, environ):
     config = root / "agenticros" / "configs" / profile / f"{robot_id}.json"
     spec = ar.server_spec(agenticros_server(environ), config, root, environ)
     allow = publish_allowlist(body)
+    services = service_allowlist(body)
 
     def factory():
         return ar.AgenticRos(robot_id, spec, log_path=Path(log_dir) / f"{robot_id}.agenticros.log",
-                             publish_allowlist=allow)
+                             publish_allowlist=allow, service_allowlist=services)
     return factory
 
 

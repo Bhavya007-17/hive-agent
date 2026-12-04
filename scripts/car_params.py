@@ -211,6 +211,7 @@ def resolve(root, robot_id, profile, *, fence=True):
         "wheel_base_m": _wheel_base(robot_id, facts),
         "wheel_start_mps": _floor(robot_id, facts),
         "localization": localization,
+        "primitives": list(loaded.primitives),  # B3: gen_agenticros_config allows hive-rc's behavior with it
         "workspace": (_workspace(root, robot_id, profile, localization)
                       if fence and localization in MAP_LOCALIZATIONS else None),
     }

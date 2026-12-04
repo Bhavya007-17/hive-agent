@@ -62,16 +62,30 @@ SELF_MEASURED_KEYS = (
     "body.length_m", "body.width_m", "body.height_m",
     "lidar.mount_x_m", "lidar.mount_y_m", "lidar.mount_yaw_rad",
     "camera.mount_x_m", "camera.mount_z_m", "camera.pitch_down_deg",
+    # B3: scripts/calibrate.py (the camera's roll on the floor, the drive's response group)
+    "camera.roll_deg",
+    "response.v_sign",
+    "response.w_sign",
+    "response.v_lo_cmd_mps",
+    "response.v_lo_gain",
+    "response.v_hi_cmd_mps",
+    "response.v_hi_gain",
+    "response.w_lo_cmd_radps",
+    "response.w_lo_gain",
+    "response.w_hi_cmd_radps",
+    "response.w_hi_gain",
+    "response.v_coast_s",
+    "response.w_coast_s",
 )
 CALIB_DIR = "runs/calib/"  # a self_measured fact's raw data lives under it, relative to the repo root
 _POLICY_KEY_RE = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+")  # hive_agent.policy KEY_PATTERN
 MORPHOLOGIES = ("wheeled_ground", "tracked_ground", "multirotor", "fixed_manipulator", "mobile_manipulator")
 PRIMITIVES = ("read", "snapshot", "timed_move", "stop", "gripper_set", "nav_goal", "path_check", "save_map", "wait",
-              "check_fresh")
+              "check_fresh", "behavior")
 AGENTICROS_KINDS = ("amr", "arm", "drone", "rover")  # Synapse's robot kinds (core/src/config.ts:206-216)
 # The capabilities a generated AgenticROS config may allow (scripts/gen_agenticros_config.py ALLOWLIST).
-AGENTICROS_CAPABILITIES = ("gripper_set", "list_topics", "nav_goal", "path_check", "save_map", "subscribe_once",
-                           "take_snapshot", "timed_move")
+AGENTICROS_CAPABILITIES = ("behavior", "gripper_set", "list_topics", "nav_goal", "path_check", "save_map",
+                           "subscribe_once", "take_snapshot", "timed_move")  # B3: + behavior (hive-rc)
 # none: no pose at all; slam: the agent machine's map + pose stack (A6: scan odometry, slam_toolbox, Nav2,
 # hive_car_stack pose_publisher) gives /hive/robot_pose and /hive/localization_state in the car's domain;
 # tracked (A10): another car's lidar tracks this one (localization.observer names it) and the agent machine's peer
@@ -366,6 +380,29 @@ class Deadband(_Model):
     wheel_start_mps: FloatFact
 
 
+class Response(_Model):
+    """B3: the drive's self-measured response (scripts/calibrate.py; values only in robots/<id>.self.yaml).
+    v_sign / w_sign: +1 when visual odometry saw a +v command move the robot forward (along the floor track of the
+    camera's optical axis) / a +w command turn it counter-clockwise seen from above, -1 when the other way.
+    *_lo_* / *_hi_*: two command levels and the gain there (achieved / commanded, rest to rest over one timed step).
+    v_coast_s / w_coast_s: the distance / angle the robot still moved after a stop command, divided by the speed it
+    had: what a controller that stops on the newest odometry reading must allow for (motor lag, command and
+    odometry delays together)."""
+
+    v_sign: IntFact
+    w_sign: IntFact
+    v_lo_cmd_mps: FloatFact
+    v_lo_gain: FloatFact
+    v_hi_cmd_mps: FloatFact
+    v_hi_gain: FloatFact
+    w_lo_cmd_radps: FloatFact
+    w_lo_gain: FloatFact
+    w_hi_cmd_radps: FloatFact
+    w_hi_gain: FloatFact
+    v_coast_s: FloatFact
+    w_coast_s: FloatFact
+
+
 class LidarSensor(_Model):
     id: Literal["lidar"]
     kind: Literal["lidar"]
@@ -408,6 +445,7 @@ class CameraSensor(_Model):
     mount_x_m: FloatFact
     mount_z_m: FloatFact
     pitch_down_deg: FloatFact
+    roll_deg: FloatFact  # B3: the camera's roll about its optical axis, from the floor plane (scripts/calibrate.py)
     noise_sigma: FloatFact
 
 
@@ -453,6 +491,7 @@ class DriveActuator(_Model):
     right_gain: FloatFact
     motor_time_constant_s: FloatFact
     deadband: Deadband
+    response: Response  # B3
 
 
 class GripperActuator(_Model):
@@ -741,7 +780,8 @@ def body_problems(body):
 
 # (key prefix, the model holding the group's facts), in registry order.
 _GROUPS = (("drive", DriveActuator), ("body", BodyGroup), ("lidar", LidarSensor), ("camera", CameraSensor),
-           ("depth", DepthSensor), ("gripper", GripperActuator), ("deadband", Deadband), ("frames", Frames),
+           ("depth", DepthSensor), ("gripper", GripperActuator), ("deadband", Deadband), ("response", Response),
+           ("frames", Frames),
            ("places", Places))
 FACT_MODELS = MappingProxyType({
     f"{prefix}.{name}": field.annotation
@@ -754,8 +794,11 @@ _ORDER = {key: index for index, key in enumerate(FACT_MODELS)}
 # The prefix of an item's keys: its id, fixed per kind (a discriminator tag in a validation error's location).
 _ITEM_PREFIX = {"lidar": "lidar", "camera": "camera", "differential_drive": "drive", "gripper": "gripper",
                 "depth": "depth"}
-_FEATURE_OF_PREFIX = {"drive": "drive", "deadband": "drive", "lidar": "lidar", "camera": "camera",
+_FEATURE_OF_PREFIX = {"drive": "drive", "deadband": "drive", "response": "drive", "lidar": "lidar", "camera": "camera",
                       "gripper": "gripper", "depth": "depth"}
+
+
+_DRIVE_GROUPS = ("deadband", "response")  # the drive's nested groups: <group>.<field> keys
 
 
 def fact_keys():
@@ -770,6 +813,7 @@ def _groups(body):
         groups[item.id] = item
         if isinstance(item, DriveActuator):
             groups["deadband"] = item.deadband
+            groups["response"] = item.response
     return groups
 
 
@@ -794,11 +838,12 @@ def fact_path(body_dump, key):
     prefix, field = key.split(".", 1)
     if prefix in ("body", "frames", "places"):
         return (prefix, field)
-    item_id = "drive" if prefix == "deadband" else prefix
+    nested = prefix in _DRIVE_GROUPS
+    item_id = "drive" if nested else prefix
     for group in ("sensors", "actuators"):
         for index, item in enumerate(body_dump[group]):
             if item["id"] == item_id:
-                return (group, index, "deadband", field) if prefix == "deadband" else (group, index, field)
+                return (group, index, prefix, field) if nested else (group, index, field)
     return None
 
 
@@ -845,6 +890,9 @@ class SelfOverlay(_Model):
     schema_: Literal[SELF_SCHEMA] = Field(alias="schema")
     robot_id: str
     profile: Literal[SELF_PROFILES]
+    # B3: the digest of the body this calibration measured (load_body(..., with_self=False).digest); a calibration
+    # from another body_digest is due again (hive_agent.calib.overlay.calibration_due). Absent: due.
+    body_digest: str | None = None
     facts: OverlayFacts
 
     @model_validator(mode="after")
@@ -887,9 +935,9 @@ def _fact_loc(loc):
         return (loc[1] if loc[0] == "facts" else f"{loc[0]}.{loc[1]}"), loc[2:]
     if len(loc) >= 4 and loc[0] in ("sensors", "actuators") and isinstance(loc[1], int) and loc[2] in _ITEM_PREFIX:
         field = loc[3]
-        if field == "deadband" and loc[2] == "differential_drive" and len(loc) >= 5:
-            return f"deadband.{loc[4]}", loc[5:]
-        if field in ("id", "kind", "deadband"):
+        if field in _DRIVE_GROUPS and loc[2] == "differential_drive" and len(loc) >= 5:
+            return f"{field}.{loc[4]}", loc[5:]
+        if field in ("id", "kind") + _DRIVE_GROUPS:
             return None
         return f"{_ITEM_PREFIX[loc[2]]}.{field}", loc[4:]
     return None
@@ -1009,11 +1057,15 @@ POSITIVE_FACTS = (
     "camera.height", "camera.rate_hz", "camera.mount_z_m", "gripper.qos_depth", "gripper.jaw_half_width_m",
     "deadband.v_start_mps", "deadband.w_start_radps", "deadband.wheel_start_mps",
     "depth.qos_depth", "depth.width", "depth.height", "depth.rate_hz",
+    "response.v_lo_cmd_mps", "response.v_lo_gain", "response.v_hi_cmd_mps", "response.v_hi_gain",
+    "response.w_lo_cmd_radps", "response.w_lo_gain", "response.w_hi_cmd_radps", "response.w_hi_gain",
 )
 NON_NEGATIVE_FACTS = (
     "drive.motor_time_constant_s", "lidar.range_min_m", "lidar.intensity_valid", "lidar.min_detect_m",
     "lidar.noise_sigma_m", "camera.noise_sigma", "gripper.actuation_s",
+    "response.v_coast_s", "response.w_coast_s",
 )
+SIGN_FACTS = ("response.v_sign", "response.w_sign")  # B3: +1 or -1
 ORDERED_FACTS = (
     ("drive.pwm_dead", "drive.pwm_start", "<="),
     ("drive.pwm_start", "drive.pwm_max", "<="),
@@ -1038,6 +1090,8 @@ def sanity_problems(values):
         a, b = number(low), number(high)
         if a is not None and b is not None and not (a <= b if op == "<=" else a < b):
             problems.append(f"{low} ({a!r}) must be {op} {high} ({b!r})")
+    problems += [f"fact {key!r}: value must be +1 or -1, got {values[key]!r}"
+                 for key in SIGN_FACTS if values.get(key) is not None and values[key] not in (1, -1)]
     beams, dropout = (number(k) for k in ("lidar.beams", "lidar.dropout_prob"))
     if beams is not None and beams < 2:
         problems.append(f"fact 'lidar.beams': value must be >= 2, got {beams!r}")
@@ -1078,6 +1132,10 @@ PRIMITIVE_BINDINGS = MappingProxyType({
     "nav_goal": Binding("nav_goal", "drive", ("drive.cmd_topic", "drive.cmd_type"), "slam", also=("lidar",)),
     "path_check": Binding("path_check", "lidar", ("lidar.topic", "lidar.type"), "slam"),
     "save_map": Binding("save_map", "lidar", ("lidar.topic", "lidar.type"), "slam"),
+    # B3: turn / drive closed-loop on visual odometry in the behaviour node on the agent machine (car's domain),
+    # reached through ros2_service_call (/hive/behavior/start, /hive/behavior/cancel) and ros2_subscribe_once
+    # (/hive/behavior/state); it streams to the guard's /hive/cmd_vel_nav. VO needs the camera and its depth.
+    "behavior": Binding("behavior", "drive", ("drive.cmd_topic", "drive.cmd_type"), also=("camera", "depth")),
 })
 # A10: the bindings a localization method changes. A tracked body's Nav2 runs on the peer localizer's pose and the
 # observer's static map (scripts/nav_params.py, localization tracked): nav_goal needs no lidar of its own and

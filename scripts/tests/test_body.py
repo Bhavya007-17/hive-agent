@@ -32,6 +32,9 @@ BODY_PY = REPO / "scripts" / "body.py"
 REAL_ROBOTS = REPO / "robots"
 ROBOT_IDS = ("camera_01", "lidar_01", "gripper_01")
 DEADBAND = ("deadband.v_start_mps", "deadband.w_start_radps", "deadband.wheel_start_mps")
+RESPONSE = tuple(f"response.{f}" for f in ("v_sign", "w_sign", "v_lo_cmd_mps", "v_lo_gain", "v_hi_cmd_mps", "v_hi_gain",
+                                           "w_lo_cmd_radps", "w_lo_gain", "w_hi_cmd_radps", "w_hi_gain", "v_coast_s",
+                                           "w_coast_s"))  # B3
 FLOOR = "deadband.wheel_start_mps"
 COMMIT = "87ba556ebeef13a058d1f2f0b5998de6a105ece0"
 OTHER_COMMIT = "34300099fadfc772965962dec837bf436706188f"
@@ -86,7 +89,8 @@ def emulated(value, note="ASSUMED: test value"):
 
 def body_data(robot_id="lidar_01"):
     drive = {"id": "drive", "kind": "differential_drive", **{f: unknown() for f in DRIVE_FIELDS},
-             "deadband": {key.split(".", 1)[1]: unknown() for key in DEADBAND}}
+             "deadband": {key.split(".", 1)[1]: unknown() for key in DEADBAND},
+             "response": {key.split(".", 1)[1]: unknown() for key in RESPONSE}}
     drive.update({
         "wheel_base_m": declared(0.2032, "repo:src/bridge.py:3", "wheel_base = 0.2032"),
         "cmd_topic": declared("/cmd_vel", "repo:src/bridge.py:3-4", "'cmd_vel'", note="relative name cmd_vel"),
@@ -673,7 +677,7 @@ def test_resolve_laptop_lets_emulated_fill_only_unknown_keys(tmp_path):
 def test_resolve_gives_every_fact_of_the_body_in_registry_order(tmp_path):
     folder = robots_dir(tmp_path, body_file=body_data(), emulated_file=emulated_data())
     facts = body.resolve(folder, "lidar_01", "laptop")
-    groups = ("drive", "body", "lidar", "deadband", "frames", "places")
+    groups = ("drive", "body", "lidar", "deadband", "response", "frames", "places")
     assert list(facts) == [key for key in body.FACT_TYPES if key.split(".", 1)[0] in groups]
     assert all(list(fact) == ["value", "evidence", "source", "note"] for fact in facts.values())
 
@@ -682,7 +686,7 @@ def test_resolve_for_emulator_leaves_out_deadband_frames_and_places(tmp_path):
     folder = robots_dir(tmp_path, body_file=body_data(), emulated_file=emulated_data())
     facts = body.resolve(folder, "lidar_01", "laptop", for_emulator=True)
     assert {key.split(".", 1)[0] for key in facts} == {"drive", "body", "lidar"}
-    assert body.EMULATOR_EXCLUDED_GROUPS == ("deadband", "frames", "places")
+    assert body.EMULATOR_EXCLUDED_GROUPS == ("deadband", "response", "frames", "places")
 
 
 def test_resolve_for_emulator_applies_the_emulated_overlay_on_desktop(tmp_path):
@@ -756,10 +760,11 @@ def test_validators_accept_the_builders():
 
 
 def test_registry_matches_common_contract_2():
-    # 19 drive/body + 21 lidar + 14 camera + 13 depth (B1: 11; B2: + 2 registered_*) + 12 gripper + 3 deadband + 2
-    assert len(body.FACT_TYPES) == 84
+    # 19 drive/body + 21 lidar + 15 camera (B3: + roll_deg) + 13 depth (B1: 11; B2: + 2 registered_*) + 12 gripper
+    # + 3 deadband + 12 response (B3) + 2
+    assert len(body.FACT_TYPES) == 97
     assert {body.fact_group(k) for k in body.FACT_TYPES} == {"drive", "lidar", "camera", "depth", "gripper",
-                                                             "deadband", "frames", "places"}
+                                                             "deadband", "response", "frames", "places"}
     assert body.group_keys("drive")[-4:] == ("body.length_m", "body.width_m", "body.height_m", "body.color_rgb")
     assert body.FACT_TYPES["body.color_rgb"] == "rgb"
     assert body.FACT_TYPES["lidar.services"] == "list[str]"
@@ -1221,7 +1226,7 @@ SPEC_BODY = {
             # A6: a frame of ours (the agent machine's nav stack publishes it), not of the car
             "frames.base": "base_footprint",
         }.items()},
-        **{k: ("unknown", None) for k in DRIVE_BODY_UNKNOWN + DEADBAND + ("places.parked_at",) + (
+        **{k: ("unknown", None) for k in DRIVE_BODY_UNKNOWN + DEADBAND + RESPONSE + ("places.parked_at",) + (
             "lidar.rate_hz", "lidar.sample_rate_hz", "lidar.min_detect_m", "lidar.noise_sigma_m", "lidar.dropout_prob",
             "lidar.mount_x_m", "lidar.mount_y_m", "lidar.mount_yaw_rad",
         )},
@@ -1231,10 +1236,11 @@ SPEC_BODY = {
             **CAR_BRIDGE_DECLARED, "camera.topic": "/camera/camera/color/image_raw",
             "camera.type": "sensor_msgs/msg/Image"}.items()},
         "drive.holds_last_command": ("inferred", True),
-        **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + DEADBAND + NEW_GROUPS_UNKNOWN + (
+        **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + DEADBAND + RESPONSE
+           + NEW_GROUPS_UNKNOWN + (
             "camera.node", "camera.frame_id", "camera.qos_depth", "camera.width", "camera.height", "camera.encoding",
             "camera.rate_hz", "camera.hfov_deg", "camera.mount_x_m", "camera.mount_z_m", "camera.pitch_down_deg",
-            "camera.noise_sigma",
+            "camera.roll_deg", "camera.noise_sigma",
         ) + DEPTH_UNKNOWN},
     },
     "gripper_01": {
@@ -1244,7 +1250,8 @@ SPEC_BODY = {
             "gripper.position_type": "std_msgs/msg/Float32", "gripper.qos_depth": 10}.items()},
         "drive.holds_last_command": ("inferred", True),
         "frames.base": ("inferred", "base_footprint"),  # A10: a frame of ours (the peer localizer publishes it)
-        **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + DEADBAND + ("places.parked_at",) + (
+        **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + DEADBAND + RESPONSE
+           + ("places.parked_at",) + (
             "gripper.node", "gripper.starts_open", "gripper.actuation_s", "gripper.jaw_x_min_m",
             "gripper.jaw_x_max_m", "gripper.jaw_half_width_m",
         )},
@@ -1255,7 +1262,8 @@ SPEC_BODY = {
 # first. rate_hz (the freshness bound) is not a requirement: on the desktop only the emulated overlay knows it, and
 # a desktop body needing an emulated value does not load; the skill precheck rejects not_ready while it is unknown.
 SPEC_GROUPS = {
-    "camera_01": (["camera", "depth"], ["drive"], ["read", "check_fresh", "snapshot", "timed_move", "stop", "wait"],
+    "camera_01": (["camera", "depth"], ["drive"],
+                  ["read", "check_fresh", "snapshot", "timed_move", "stop", "wait", "behavior"],  # B3: + behavior
                   {"capture_image": ["check_fresh", "snapshot", "camera.topic", "camera.type"],
                    "inspect_area": ["check_fresh", "snapshot", "camera.topic", "camera.type"],
                    # A13: the camera car turns and drives on a fresh sighting of its target
@@ -1296,7 +1304,8 @@ SPEC_EMULATED = {
         **drive_overlay(62, 38, 0.46, 0.97, 1.0, 0.15, 0.11, [60, 60, 65]), "drive.debug_topics": [],
         "camera.node": "camera_node", "camera.frame_id": "camera", "camera.qos_depth": 10, "camera.width": 640,
         "camera.height": 480, "camera.encoding": "rgb8", "camera.rate_hz": 5.0, "camera.hfov_deg": 69.0,
-        "camera.mount_x_m": 0.10, "camera.mount_z_m": 0.12, "camera.pitch_down_deg": 12.0, "camera.noise_sigma": 2.0,
+        "camera.mount_x_m": 0.10, "camera.mount_z_m": 0.12, "camera.pitch_down_deg": 12.0, "camera.roll_deg": 0.0,
+        "camera.noise_sigma": 2.0,
         # B2: the render's own depth buffer, registered to the colour image by construction
         "depth.topic": "/camera/camera/depth/image_rect_raw", "depth.type": "sensor_msgs/msg/Image",
         "depth.node": "camera_node", "depth.frame_id": "camera", "depth.qos_depth": 10, "depth.width": 640,
@@ -1367,7 +1376,8 @@ def test_real_body_file_has_the_specified_groups(robot_id):
     assert data["identity"]["robot_id"] == robot_id
     assert data["agenticros"] == {"kind": "rover", "capabilities": sorted(
         ["gripper_set", "list_topics", "subscribe_once", "take_snapshot", "timed_move"]
-        + (["nav_goal", "path_check", "save_map"] if nav else ["nav_goal", "path_check"] if tracked else []))}
+        + (["nav_goal", "path_check", "save_map"] if nav else ["nav_goal", "path_check"] if tracked else [])
+        + (["behavior"] if "behavior" in data["primitives"] else []))}
     assert {k: v for k, v in data["safety"].items() if k != "note"} == {"v_max_mps": 0.30, "w_max_radps": 2.0}
     assert "policy of ours" in data["safety"]["note"] and "not a car property" in data["safety"]["note"]
 

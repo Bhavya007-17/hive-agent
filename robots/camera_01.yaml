@@ -45,6 +45,7 @@ sensors:
     mount_x_m: {value: null, evidence: {class: unknown}}
     mount_z_m: {value: null, evidence: {class: unknown}}
     pitch_down_deg: {value: null, evidence: {class: unknown}}
+    roll_deg: {value: null, evidence: {class: unknown}}
     noise_sigma: {value: null, evidence: {class: unknown}}
   # B1: the RealSense's depth stream. Every value was seen on the real car (robots/camera_01.measured.yaml, desktop).
   # B2: the emulator renders a depth with its colour frame (robots/camera_01.emulated.yaml, laptop); registered_* is
@@ -129,7 +130,20 @@ actuators:
       v_start_mps: {value: null, evidence: {class: unknown}}
       w_start_radps: {value: null, evidence: {class: unknown}}
       wheel_start_mps: {value: null, evidence: {class: unknown}}
-primitives: [read, check_fresh, snapshot, timed_move, stop, wait]
+    response:  # B3 self-calibration results (scripts/calibrate.py); values only in an overlay
+      v_sign: {value: null, evidence: {class: unknown}}
+      w_sign: {value: null, evidence: {class: unknown}}
+      v_lo_cmd_mps: {value: null, evidence: {class: unknown}}
+      v_lo_gain: {value: null, evidence: {class: unknown}}
+      v_hi_cmd_mps: {value: null, evidence: {class: unknown}}
+      v_hi_gain: {value: null, evidence: {class: unknown}}
+      w_lo_cmd_radps: {value: null, evidence: {class: unknown}}
+      w_lo_gain: {value: null, evidence: {class: unknown}}
+      w_hi_cmd_radps: {value: null, evidence: {class: unknown}}
+      w_hi_gain: {value: null, evidence: {class: unknown}}
+      v_coast_s: {value: null, evidence: {class: unknown}}
+      w_coast_s: {value: null, evidence: {class: unknown}}
+primitives: [read, check_fresh, snapshot, timed_move, stop, wait, behavior]
 skills:
   capture_image: {requires: [check_fresh, snapshot, camera.topic, camera.type]}
   inspect_area: {requires: [check_fresh, snapshot, camera.topic, camera.type]}
@@ -144,4 +158,4 @@ safety:
   note: "policy of ours (the A1 deadband sweep range), not a car property; was hive_car_stack/config/guard_caps.yaml"
 places:
   parked_at: {value: null, evidence: {class: unknown}}
-agenticros: {kind: rover, capabilities: [gripper_set, list_topics, subscribe_once, take_snapshot, timed_move]}
+agenticros: {kind: rover, capabilities: [behavior, gripper_set, list_topics, subscribe_once, take_snapshot, timed_move]}

@@ -48,6 +48,9 @@ NAV_CAPABILITIES = ("nav_goal", "path_check", "save_map")
 # A10: the nav capabilities of each map localization method (hive_agent body schema binding_of): a tracked body
 # drives Nav2 on its observer's map, fenced the same way, and has no map of its own to save.
 NAV_BY_METHOD = {"slam": NAV_CAPABILITIES, "tracked": ("nav_goal", "path_check")}
+# B3: hive-rc's behaviour capability (turn / drive in the behaviour node, closed-loop on visual odometry), allowed only
+# for a body that lists the behavior primitive (hive_agent body schema: it needs drive + camera + depth).
+BEHAVIOR_CAPABILITIES = ("behavior",)
 # Builtins kept off the allowlist (core/src/capabilities.ts:101-222): drive_base publishes the literal /cmd_vel
 # (core/src/mission-bindings.ts:34-47), publish_topic publishes anywhere; the others need depth or Nav2 or keep
 # places under $HOME.
@@ -123,8 +126,10 @@ def _mapping(value, key):
 
 
 def allowlist_for(params):
-    """The capability allowlist of one car: ALLOWLIST, plus its localization method's NAV_BY_METHOD entry."""
-    return sorted(ALLOWLIST + NAV_BY_METHOD.get(params.get("localization"), ()))
+    """The capability allowlist of one car: ALLOWLIST, plus its localization method's NAV_BY_METHOD entry, plus (B3)
+    BEHAVIOR_CAPABILITIES when its body lists the behavior primitive."""
+    behavior = BEHAVIOR_CAPABILITIES if "behavior" in params.get("primitives", ()) else ()
+    return sorted(ALLOWLIST + NAV_BY_METHOD.get(params.get("localization"), ()) + behavior)
 
 
 def fence_for(params):

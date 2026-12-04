@@ -63,7 +63,7 @@ def inferred(value, note):
 
 
 def fields(model):
-    return [name for name in model.model_fields if name not in ("id", "kind", "deadband")]
+    return [name for name in model.model_fields if name not in ("id", "kind", "deadband", "response")]
 
 
 def item(model, ident, kind, facts, **extra):
@@ -72,7 +72,8 @@ def item(model, ident, kind, facts, **extra):
 
 def drive(facts):
     return item(schema.DriveActuator, "drive", "differential_drive", facts,
-                deadband={name: unknown() for name in schema.Deadband.model_fields})
+                deadband={name: unknown() for name in schema.Deadband.model_fields},
+                response={name: unknown() for name in schema.Response.model_fields})
 
 
 def body_file(robot_id, sources, sensors, actuators, primitives, skills, capabilities):
@@ -811,8 +812,8 @@ def test_disabled_include_is_not_followed(tree, capsys):
 def test_gap_report_lists_unknowns_with_the_phase_that_measures_them_and_what_waits_on_d0(tree, capsys):
     found = rover_gaps(tree, capsys)
     # B1: self-calibration (B3) measures the physical response; every other unknown is B5's
-    assert "unknown, measured in B3: drive.pwm_start (the laptop runs on the emulated value 60)" in found
-    assert "unknown, measured in B3: body.length_m" in found
+    assert "unknown, measured in B5: drive.pwm_start (the laptop runs on the emulated value 60)" in found
+    assert "unknown, measured in B5: body.length_m" in found
     assert not any(g.startswith("waits on D0: drive.pwm_start") or g.startswith("waits on D0: body.length_m")
                    for g in found)
     assert f'waits on D0: lidar.topic = "/scan" rests on {DEP} @{DEP_COMMIT[:12]}, a dependency whose commit on ' \
@@ -821,11 +822,14 @@ def test_gap_report_lists_unknowns_with_the_phase_that_measures_them_and_what_wa
     assert not any("drive.wheel_base_m" in g for g in found if g.startswith("waits on D0"))
 
 
-def test_measuring_phase_is_b3_for_the_physical_response_else_b5():
-    assert all(body_lint.measuring_phase(k) == "B3" for k in ("deadband.wheel_start_mps", "drive.left_gain",
-                                                               "drive.pwm_start", "body.width_m", "camera.pitch_down_deg"))
+def test_measuring_phase_is_b3_for_what_calibrate_measures_else_b5():
+    # B3 filed: B3_KEYS = what scripts/calibrate.py measures (hive_agent.calib.overlay.REQUIRED_KEYS)
+    assert all(body_lint.measuring_phase(k) == "B3" for k in ("deadband.wheel_start_mps", "response.v_sign",
+                                                               "camera.mount_x_m", "camera.pitch_down_deg",
+                                                               "drive.motor_time_constant_s"))
     assert all(body_lint.measuring_phase(k) == "B5" for k in ("gripper.starts_open", "lidar.noise_sigma_m",
-                                                               "body.color_rgb", "places.parked_at", "depth.qos_depth"))
+                                                               "body.color_rgb", "places.parked_at", "depth.qos_depth",
+                                                               "drive.left_gain", "drive.pwm_start", "body.width_m"))
 
 
 def test_a_conflict_settled_by_an_observed_value_is_not_reported(tree, capsys):

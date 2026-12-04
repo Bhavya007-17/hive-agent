@@ -25,7 +25,7 @@ LIDAR_FIELDS = (
 )
 CAMERA_FIELDS = (
     "topic", "type", "node", "frame_id", "qos_depth", "width", "height", "encoding", "rate_hz", "hfov_deg",
-    "mount_x_m", "mount_z_m", "pitch_down_deg", "noise_sigma",
+    "mount_x_m", "mount_z_m", "pitch_down_deg", "roll_deg", "noise_sigma",
 )
 # B1: the depth camera's stream (DepthSensor)
 DEPTH_FIELDS = (
@@ -37,12 +37,15 @@ GRIPPER_FIELDS = (
     "actuation_s", "jaw_x_min_m", "jaw_x_max_m", "jaw_half_width_m",
 )
 DEADBAND_FIELDS = ("v_start_mps", "w_start_radps", "wheel_start_mps")
+# B3: the drive's self-measured response group
+RESPONSE_FIELDS = ("v_sign", "w_sign", "v_lo_cmd_mps", "v_lo_gain", "v_hi_cmd_mps", "v_hi_gain", "w_lo_cmd_radps",
+                   "w_lo_gain", "w_hi_cmd_radps", "w_hi_gain", "v_coast_s", "w_coast_s")
 # Every fact key in registry order (scripts/body.py FACT_TYPES plus frames.base and places.parked_at).
 ALL_KEYS = (
     tuple(f"drive.{f}" for f in DRIVE_FIELDS) + tuple(f"body.{f}" for f in BODY_FIELDS)
     + tuple(f"lidar.{f}" for f in LIDAR_FIELDS) + tuple(f"camera.{f}" for f in CAMERA_FIELDS)
     + tuple(f"depth.{f}" for f in DEPTH_FIELDS) + tuple(f"gripper.{f}" for f in GRIPPER_FIELDS) + tuple(f"deadband.{f}" for f in DEADBAND_FIELDS)
-    + ("frames.base", "places.parked_at")
+    + tuple(f"response.{f}" for f in RESPONSE_FIELDS) + ("frames.base", "places.parked_at")
 )
 
 
@@ -97,7 +100,7 @@ def _unknowns(fields):
 
 def drive(**facts):
     item = {"id": "drive", "kind": "differential_drive", **_unknowns(DRIVE_FIELDS),
-            "deadband": _unknowns(DEADBAND_FIELDS)}
+            "deadband": _unknowns(DEADBAND_FIELDS), "response": _unknowns(RESPONSE_FIELDS)}
     return {**item, **facts}
 
 
@@ -162,8 +165,8 @@ def fact_path(data, key):
     prefix, field = key.split(".", 1)
     if prefix in ("body", "frames", "places"):
         return (prefix, field)
-    if prefix == "deadband":
-        return ("actuators", _index(data["actuators"], "drive"), "deadband", field)
+    if prefix in ("deadband", "response"):
+        return ("actuators", _index(data["actuators"], "drive"), prefix, field)
     for group in ("sensors", "actuators"):
         if any(item.get("id") == prefix for item in data[group]):
             return (group, _index(data[group], prefix), field)

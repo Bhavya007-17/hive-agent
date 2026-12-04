@@ -143,6 +143,41 @@
           "service": "/slam_toolbox/save_map",
           "msg_type": "slam_toolbox/srv/SaveMap"
         }
+      },
+      {
+        "id": "behavior",
+        "verb": "move",
+        "description": "Start a closed-loop turn or drive in the HIVE behaviour node on the agent machine (B3, /hive/behavior/start, hive_interfaces/srv/FleetControl): it turns by degrees (counter-clockwise seen from above) or drives by metres (negative backs up) on visual odometry, never slower than the robot's self-measured floor, stops for a depth bumper, and streams only to the HIVE cmd guard (/hive/cmd_vel_nav). A mission step must pass inputs {\"request\": {\"command\": \"turn\", \"args_json\": \"{\\\"deg\\\": 90}\"}} or {\"request\": {\"command\": \"drive\", \"args_json\": \"{\\\"m\\\": 0.5}\"}}. The service answers at once with the behaviour's id; its progress and result are on /hive/behavior/state (std_msgs/msg/String JSON); /hive/behavior/cancel stops it.",
+        "inputs": {
+          "request": {
+            "type": "object",
+            "description": "{\"command\": \"turn\" | \"drive\", \"args_json\": \"{\\\"deg\\\": number}\" | \"{\\\"m\\\": number}\"} (hive_interfaces/srv/FleetControl request)."
+          }
+        },
+        "outputs": {
+          "success": {
+            "type": "boolean",
+            "description": "True when the service answered."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "True when the behaviour node accepted the behaviour."
+          },
+          "result_json": {
+            "type": "string",
+            "description": "The accepted behaviour's state (id, mode closed_loop or open_loop) or the refusal (code, error)."
+          }
+        },
+        "interruptible": true,
+        "blocks_base": true,
+        "requires": [
+          "base"
+        ],
+        "implementation": {
+          "kind": "external_ros_node",
+          "service": "/hive/behavior/start",
+          "msg_type": "hive_interfaces/srv/FleetControl"
+        }
       }
     ]
   }

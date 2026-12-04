@@ -38,8 +38,8 @@ FENCE = {"xMax": 4.0, "xMin": 0.0, "yMax": 3.0, "yMin": 0.0}
 SYNAPSE_REWRITE = re.compile(r"^/([^/]+)/cmd_vel$", re.IGNORECASE)  # synapse-claude-code/src/tools.ts:1375
 
 
-def expected(robot_id, port, features, bindings, camera="", nav=()):
-    robot = {"cameraTopic": camera, "capabilities": sorted(ALLOWLIST + list(nav)), "default": True,
+def expected(robot_id, port, features, bindings, camera="", nav=(), extra=()):
+    robot = {"cameraTopic": camera, "capabilities": sorted(ALLOWLIST + list(nav) + list(extra)), "default": True,
              "id": robot_id, "kind": "rover", "name": robot_id, "namespace": "",
              "profile": {"bindings": bindings, "features": features, "schema": "synapse.profile.v1"},
              "safety": {**SAFETY, "workspaceLimits": FENCE} if nav else SAFETY}
@@ -57,7 +57,7 @@ def expected(robot_id, port, features, bindings, camera="", nav=()):
 EXPECTED = {
     "camera_01": expected("camera_01", 9091, ["base", "camera"],
                           {"camera.rgb": "/camera/camera/color/image_raw", "cmd_vel": "/hive/cmd_vel_in"},
-                          camera="/camera/camera/color/image_raw"),
+                          camera="/camera/camera/color/image_raw", extra=["behavior"]),  # B3: the behavior primitive
     "lidar_01": expected("lidar_01", 9092, ["base", "lidar"], {"cmd_vel": "/hive/cmd_vel_in", "lidar": "/scan"},
                          nav=NAV),
     "gripper_01": expected("gripper_01", 9093, ["base", "gripper"], {"cmd_vel": "/hive/cmd_vel_in"},
@@ -65,7 +65,7 @@ EXPECTED = {
 }
 # What the built core advertises per car: builtins first (capabilities.ts:101-222 order), then the skill's.
 EXPECTED_CAPABILITIES = {
-    "camera_01": ["take_snapshot", "list_topics", "subscribe_once", "timed_move"],
+    "camera_01": ["take_snapshot", "list_topics", "subscribe_once", "timed_move", "behavior"],
     "lidar_01": ["list_topics", "subscribe_once", "timed_move", "nav_goal", "path_check", "save_map"],
     # A10: the tracked car has no lidar: the built core advertises nav_goal and path_check only because their requires
     # no longer name it (agenticros/skills/hive-rc/package.json)
@@ -384,7 +384,8 @@ def test_the_body_schema_allows_exactly_the_allowlist():
     # A10: each method's nav capabilities are the primitives the body schema binds on it
     assert {m: list(c) for m, c in gen.NAV_BY_METHOD.items()} == {"slam": NAV, "tracked": TRACKED_NAV}
     assert all(schema.binding_of(p, m).localization == m for m, caps in gen.NAV_BY_METHOD.items() for p in caps)
-    assert AGENTICROS_CAPABILITIES == tuple(sorted(ALLOWLIST + NAV))
+    assert gen.BEHAVIOR_CAPABILITIES == ("behavior",)  # B3: a body with the behavior primitive
+    assert AGENTICROS_CAPABILITIES == tuple(sorted(ALLOWLIST + NAV + ["behavior"]))
 
 
 def test_write_refuses_desktop_placeholders_and_check_skips_them(tmp_path, capsys):
