@@ -9,7 +9,7 @@ policy:
       v_max_mps: {value: 0.30, why: "the A1 speed cap every wheeled body carries today (robots/*.yaml safety, the deadband sweep range); the cmd guard enforces it"}
       w_max_radps: {value: 2.0, why: "the A1 turn cap every wheeled body carries today (robots/*.yaml safety); the cmd guard enforces it"}
   depth_bumper:
-    margin_m: {value: 0.15, why: "clearance kept between the body's front and the nearest depth return ahead: v_max 0.30 m/s x 0.5 s of frame age, one frame, stop and coast (coast not yet self-measured; DECISIONS B0)"}
+    margin_m: {value: 0.05, why: "clearance every skill keeps between the body's front and the nearest depth return ahead. Set to 5 cm by the user on 2026-12-04 (was 0.15 m: v_max x 0.5 s of frame age, from before the coast was self-measured; it left no room at the real camera car). The frame age and the coast are not in it: the behaviours and the agent's safety add the self-measured coast and what the robot moved since the frame (DECISIONS B4)"}
   approach:
     stop_distance_m: {value: 0.35, why: "default gap at which a drive toward a found object stops when the goal names none (Phase B0)"}
     range_tol_m: {value: 0.10, why: "a found object may sit up to 10 cm past stop_m (approach and verifier): its inner-depth median moves a few cm frame to frame and the stop goes out on a prediction (Phase B4)"}
