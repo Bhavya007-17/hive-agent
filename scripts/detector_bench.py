@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
 """Phase B2 step 5: choose the desktop's open-vocabulary detector by measurement.
 
-    detector_bench.py --capture DIR --out DIR [--candidates backend:weights ...] [--device cuda]
+    detector_bench.py --capture DIR --out DIR [--target "red box"] [--candidates backend:weights ...] [--device cuda]
 
-On every frame pair of a perception_capture.py run, each candidate runs two ways:
-    A  "box" + colour check   the production query path (pipeline.run_query of "red box": the detector on the noun,
-                              then the colour check, policy vision.colour_name_share)
-    B  "red box"              the detector alone on the whole phrase (the model's own idea of red)
+--target is the object the person moved among the decoys, as a query with a colour word (the phase's "red box"; B2's
+arena had no box, so the run used "orange toy car" with a blue and a yellow toy car as decoys, DECISIONS B2). On
+every frame pair of a perception_capture.py run, each candidate runs two ways:
+    A  noun + colour check    the production query path (pipeline.run_query of the target: the detector on the noun
+                              phrase, then the colour check, policy vision.colour_name_share)
+    B  the whole phrase       the detector alone on the target text (the model's own idea of the colour)
 Latency is the wall time of each call on this machine's GPU after WARMUP calls (A: the whole query with colour check
 and depth; B: the detector call).
 
-Nobody labels the frames. The reference (REF) of a frame is the red-box location most runs agree on: boxes that
-pass the red colour check (A's passed boxes, B's boxes whose inner part is red), grouped by IoU >= REF_IOU; the group
-found by the most runs is REF when at least REF_MIN_SUPPORT of them found it, else the frame has no REF. Per run:
-    hits        frames where one of its boxes matches REF (IoU >= REF_IOU)
-    false hits  its boxes that match no REF (a decoy, the background, a second box on the same object)
-    misses      frames with a REF it did not find
-The pick is by hits, then latency (median), on strategy A (the path the node runs). The contact sheet draws every
-frame with REF (thick green) and the picked candidate's A boxes (thin yellow, red when false): the person's yes/no
-on it is the only labelling (rule 8: they are never asked where anything is).
+Nobody labels the frames. Each run (candidate x strategy) votes once per frame with its top box; the reference (REF)
+of a frame is the location at least REF_MIN_SUPPORT runs voted for (IoU >= REF_IOU, the group with the most votes),
+else the frame has no REF. Per run:
+    hits        frames where its top box matches REF (what a mission would take)
+    false hits  its boxes that match no REF (a decoy, the background, a second box on one object)
+    misses      frames with a REF where its top box is absent or elsewhere
+The pick is by hits, then latency (median), on strategy A (the path the node runs). The colour table shows, on the
+REF boxes, how the colour check names them (the centre half the node uses, and the whole box): whether the target's
+colour word would pass. The contact sheet draws every frame with REF (thick green) and the picked candidate's A
+boxes (thin yellow, red when false): the person's yes/no on it is the only labelling (they are never asked where
+anything is).
 
 Writes bench.json, table.md and contact_sheet.png into --out; prints the table and the pick. Exit 0, 1 on no frames.
 """
@@ -45,6 +49,7 @@ WARMUP = 3
 REF_IOU = 0.5
 REF_MIN_SUPPORT = 3
 SHEET_COLS = 6
+STRATEGIES = (("A", "A noun+colour", "lat_A_ms"), ("B", "B phrase", "lat_B_ms"))
 
 
 def load_frames(capture):
@@ -60,52 +65,50 @@ def load_frames(capture):
     return frames
 
 
-def run_candidate(det, frames, cfg):
-    """Per frame {A: passed boxes, A_rejected, B: boxes with colour, lat_A_ms, lat_B_ms}."""
-    query = color.parse_query(TARGET)
+def run_candidate(det, frames, cfg, target):
+    """Per frame {A: passed boxes (top first), A_rejected, B: boxes (top first), lat_A_ms, lat_B_ms}."""
+    query = color.parse_query(target)
     f0 = frames[0]
     for _ in range(WARMUP):
         pipeline.run_query(query, f0["rgb"], f0["depth"], f0["k"], det, cfg, "warm")
-        det.detect(f0["rgb"], TARGET)
+        det.detect(f0["rgb"], target)
     out = []
     for f in frames:
         t0 = time.perf_counter()
         passed, rejected = pipeline.run_query(query, f["rgb"], f["depth"], f["k"], det, cfg, f["name"])
         lat_a = (time.perf_counter() - t0) * 1000
         t0 = time.perf_counter()
-        raw = det.detect(f["rgb"], TARGET)
+        raw = det.detect(f["rgb"], target)
         lat_b = (time.perf_counter() - t0) * 1000
-        b = []
-        for box in raw:
-            c = color.box_colour(f["rgb"], box.bbox, cfg.inner_frac)
-            b.append({"bbox": [round(v, 1) for v in box.bbox], "score": box.score,
-                      "colour": {"name": c.name, "share": c.share},
-                      "red": color.colour_passes(c, "red", cfg.colour_share)})
-        out.append({"frame": f["name"], "A": [{k: d[k] for k in ("bbox", "score", "colour", "range_m")} for d in passed],
-                    "A_rejected": len(rejected), "B": b, "lat_A_ms": round(lat_a, 2), "lat_B_ms": round(lat_b, 2)})
+        keep = ("bbox", "score", "colour", "range_m")
+        out.append({"frame": f["name"], "A": [{k: d[k] for k in keep} for d in passed],
+                    "A_rejected": [{k: d[k] for k in keep + ("rejected",)} for d in rejected],
+                    "B": [{"bbox": [round(v, 1) for v in b.bbox], "score": b.score} for b in raw],
+                    "lat_A_ms": round(lat_a, 2), "lat_B_ms": round(lat_b, 2)})
     return out
 
 
+def top_box(boxes):
+    return max(boxes, key=lambda d: d.get("score", 0.0))["bbox"] if boxes else None
 
 
 def reference(results, n_frames):
-    """Per frame the REF box (list) or None (module doc)."""
+    """Per frame the REF box (list) or None (module doc): one vote per run, its top box."""
     refs = []
     for i in range(n_frames):
-        votes = []   # (box, run)
-        for name, per_frame in results.items():
-            fr = per_frame[i]
-            votes += [(d["bbox"], f"{name}|A") for d in fr["A"]]
-            votes += [(d["bbox"], f"{name}|B") for d in fr["B"] if d["red"]]
         groups = []   # [boxes, runs]
-        for box, run in votes:
-            for g in groups:
-                if iou(box, g[0][0]) >= REF_IOU:
-                    g[0].append(box)
-                    g[1].add(run)
-                    break
-            else:
-                groups.append([[box], {run}])
+        for name, per_frame in results.items():
+            for key, _, _ in STRATEGIES:
+                box = top_box(per_frame[i][key])
+                if box is None:
+                    continue
+                for g in groups:
+                    if iou(box, g[0][0]) >= REF_IOU:
+                        g[0].append(box)
+                        g[1].add(f"{name}|{key}")
+                        break
+                else:
+                    groups.append([[box], {f"{name}|{key}"}])
         best = max(groups, key=lambda g: len(g[1]), default=None)
         if best is None or len(best[1]) < REF_MIN_SUPPORT:
             refs.append(None)
@@ -115,24 +118,24 @@ def reference(results, n_frames):
 
 
 def score(boxes_per_frame, refs):
+    """boxes_per_frame: per frame a list of {bbox, score}. Hits by the top box; false hits are boxes off REF."""
     hits = false = misses = 0
     for boxes, ref in zip(boxes_per_frame, refs):
-        matched = [b for b in boxes if ref is not None and iou(b, ref) >= REF_IOU]
-        if ref is not None and matched:
+        top = top_box(boxes)
+        if ref is not None and top is not None and iou(top, ref) >= REF_IOU:
             hits += 1
         elif ref is not None:
             misses += 1
-        false += len(boxes) - min(len(matched), 1)
+        false += sum(1 for b in boxes if ref is None or iou(b["bbox"], ref) < REF_IOU)
     return {"hits": hits, "false_hits": false, "misses": misses}
 
 
 def table(results, refs):
     rows = []
     for name, per_frame in results.items():
-        for strat, key, lat in (("A box+colour", "A", "lat_A_ms"), ("B red box", "B", "lat_B_ms")):
-            boxes = [[d["bbox"] for d in fr[key]] for fr in per_frame]
+        for key, strat, lat in STRATEGIES:
             lats = sorted(fr[lat] for fr in per_frame)
-            rows.append({"candidate": name, "strategy": strat, **score(boxes, refs),
+            rows.append({"candidate": name, "strategy": strat, **score([fr[key] for fr in per_frame], refs),
                          "latency_median_ms": round(statistics.median(lats), 1),
                          "latency_p90_ms": round(lats[min(len(lats) - 1, int(0.9 * len(lats)))], 1)})
     return rows
@@ -143,14 +146,41 @@ def pick(rows):
     return sorted(a, key=lambda r: (-r["hits"], r["latency_median_ms"]))[0]
 
 
-def markdown(rows, refs, chosen):
+def colour_table(frames, refs, wanted, min_share):
+    """On every REF box: the colour name and the wanted colour's share at the centre half (the node's check) and over
+    the whole box."""
+    rows = []
+    for f, ref in zip(frames, refs):
+        if ref is None:
+            continue
+        row = {"frame": f["name"]}
+        for tag, frac in (("inner", 0.5), ("whole", 1.0)):
+            c = color.box_colour(f["rgb"], ref, frac)
+            row[tag] = {"name": c.name, "share": c.share, "wanted_share": round(c.shares.get(wanted, 0.0), 3),
+                        "passes": color.colour_passes(c, wanted, min_share)}
+        rows.append(row)
+    return rows
+
+
+def markdown(rows, refs, chosen, target, colours, min_share):
     n_ref = sum(r is not None for r in refs)
-    lines = [f"frames {len(refs)}, with a REF {n_ref}", "",
+    lines = [f"target {target!r}; frames {len(refs)}, with a REF {n_ref}", "",
              "| candidate | strategy | hits | false hits | misses | latency median ms | p90 ms |",
              "|---|---|---|---|---|---|---|"]
     lines += [f"| {r['candidate']} | {r['strategy']} | {r['hits']} | {r['false_hits']} | {r['misses']} | "
               f"{r['latency_median_ms']} | {r['latency_p90_ms']} |" for r in rows]
     lines += ["", f"pick (hits, then latency, strategy A): {chosen['candidate']}"]
+    if colours:
+        wanted = color.parse_query(target).colour
+        for tag in ("inner", "whole"):
+            passes = sum(c[tag]["passes"] for c in colours)
+            shares = [c[tag]["wanted_share"] for c in colours]
+            names = {}
+            for c in colours:
+                names[c[tag]["name"]] = names.get(c[tag]["name"], 0) + 1
+            lines.append(f"colour check on the REF boxes ({tag}): {wanted} passes {passes}/{len(colours)} at share "
+                         f">= {min_share}; {wanted} share median {statistics.median(shares):.2f}; dominant names "
+                         f"{dict(sorted(names.items(), key=lambda kv: -kv[1]))}")
     return "\n".join(lines)
 
 
@@ -188,9 +218,13 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="detector_bench.py")
     p.add_argument("--capture", required=True)
     p.add_argument("--out", required=True)
+    p.add_argument("--target", default=TARGET)
     p.add_argument("--candidates", nargs="+", default=list(CANDIDATES))
     p.add_argument("--device", default="cuda")
     args = p.parse_args(argv)
+    query = color.parse_query(args.target)
+    if query.colour is None:
+        p.error(f"--target needs a colour word (the colour check is half of what is measured): {args.target!r}")
     root = Path(__file__).resolve().parent.parent
     policy = load_policy(policy_path(root))
     cfg = pipeline.Config(**{f: policy.value(k) for f, k in perception_params.POLICY.items()}, width_m=None)
@@ -205,20 +239,22 @@ def main(argv=None):
         t0 = time.perf_counter()
         det = make(spec, policy, args.device)
         made[spec] = round(time.perf_counter() - t0, 1)
-        results[spec] = run_candidate(det, frames, cfg)
+        results[spec] = run_candidate(det, frames, cfg, args.target)
         print(f"[bench] {spec}: loaded {made[spec]} s, {len(frames)} frames", flush=True)
         del det
     refs = reference(results, len(frames))
     rows = table(results, refs)
     chosen = pick(rows)
-    text = markdown(rows, refs, chosen)
+    colours = colour_table(frames, refs, query.colour, cfg.colour_share)
+    text = markdown(rows, refs, chosen, args.target, colours, cfg.colour_share)
     contact_sheet(frames, refs, results[chosen["candidate"]], out / "contact_sheet.png")
     (out / "table.md").write_text(text + "\n")
-    (out / "bench.json").write_text(json.dumps({"capture": str(args.capture), "frames": len(frames),
-                                                "candidates": args.candidates, "load_s": made, "refs": refs,
-                                                "rows": rows, "pick": chosen, "results": results,
-                                                "ref_iou": REF_IOU, "ref_min_support": REF_MIN_SUPPORT,
-                                                "warmup": WARMUP}, indent=1) + "\n")
+    (out / "bench.json").write_text(json.dumps({"capture": str(args.capture), "target": args.target,
+                                                "frames": len(frames), "candidates": args.candidates,
+                                                "load_s": made, "refs": refs, "rows": rows, "pick": chosen,
+                                                "colours": colours, "results": results, "ref_iou": REF_IOU,
+                                                "ref_min_support": REF_MIN_SUPPORT, "warmup": WARMUP},
+                                               indent=1) + "\n")
     print(text)
     print(f"contact sheet: {out / 'contact_sheet.png'}")
     return 0
