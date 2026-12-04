@@ -556,7 +556,9 @@ class Approach:
     """B4: drive up to a tracked object and stop stop_m from it, facing it (start_approach builds one).
 
     Steering on the track's bearing (behavior.heading_gain_per_s per rad, within the w cap); a bearing beyond
-    approach.turn_first_deg turns in place first (at least the self-measured turn floor). Speed from range: the
+    approach.turn_first_deg turns first, a pivot on one wheel as Behavior's turns (at least the self-measured turn
+    floor; it creeps forward, so the bumper watches it and its memory starts again after it). Under the depth's
+    minimum range the track has no range: the stop then rests on the last valid range less VO's progress. Speed from range: the
     self-measured floor at the stop, rising to the cruise level approach.slow_m before it. The stop goes out when the
     range now (the track's range less what VO moved since its frame) less the speed x (the self-measured coast + the
     newest reading's age) reaches stop_m; then rest (VO), then a verdict on a track frame newer than the stop: within
@@ -610,6 +612,8 @@ class Approach:
         self.max_redetects = pol["behavior.max_corrections"]
         self.reseed_at = None   # when the node re-seeded the track (redetected ok)
         self.timeout_s = None   # set by start_approach from the first range
+        self.seen = deque(maxlen=400)   # the bumper's memory (Behavior._remembered_gap), cleared by every pivot
+        self.last_range = None  # (range_m, VO progress at its frame): the track's last valid range
 
     # --- readings (forward progress accumulates along the robot's own forward axis, so turning does not count)
     def _take(self, vo):
@@ -626,6 +630,7 @@ class Approach:
 
     _rate = Behavior._rate
     _progress_at = Behavior._progress_at
+    _remembered_gap = Behavior._remembered_gap
 
     def _at_rest(self, now):
         rest_s = self.pol["calibration.rest_s"]
@@ -636,13 +641,26 @@ class Approach:
         if len(window) < 2 or window[-1][0] - window[0][0] < rest_s * 0.75:
             return False
         prog, head = [h[1] for h in window], [h[2] for h in window]
-        return max(prog) - min(prog) <= self.pol["behavior.rest_m"] and \
-            max(head) - min(head) <= math.radians(self.pol["behavior.rest_deg"])
+        return _settled(prog, self.pol["behavior.rest_m"]) and \
+            _settled(head, math.radians(self.pol["behavior.rest_deg"]))
 
     def _range_now(self, track):
         then = self._progress_at(track.frame_stamp)
         travelled = (self.progress - then) if then is not None else 0.0
         return track.range_m - max(0.0, travelled)
+
+    def _range_est(self, track):
+        """The range now: the track's (less VO's progress since its frame), or, once the depth gives none (the real
+        D4xx returns nothing under about 0.18 m), its last valid range less the progress since that frame; None
+        before any range."""
+        if track.range_m is not None:
+            then = self._progress_at(track.frame_stamp)
+            self.last_range = (track.range_m, self.progress if then is None else then)
+            return self._range_now(track)
+        if self.last_range is None:
+            return None
+        rng, then = self.last_range
+        return rng - max(0.0, self.progress - then)
 
     # --- outcomes
     def _finish(self, status, reason=None):
@@ -669,19 +687,28 @@ class Approach:
             return
         self.redetects += 1
         self.reseed_at = now
+        self.last_range = None
         self.phase, self.settle_since, self.end_reason = CRUISE, None, None
 
     # --- the step
-    def _forward_cmd(self, track):
-        """(v, w) toward the track: turn in place beyond turn_first (at least the turn floor, at most the cruise
-        level), else forward at the range's speed while steering on the bearing (+ bearing = left = + yaw)."""
+    def _pivot(self, w_mag, bearing):
+        """(v, w) of a turn toward bearing as Behavior turns: a pivot on one wheel (the inner wheel stopped), so it
+        creeps forward |w| b / 2 and the bumper watches it. The bumper's memory holds what was ahead along one
+        heading only: a pivot clears it."""
+        self.seen.clear()
+        w = self.w_sign * math.copysign(w_mag, bearing)
+        return abs(w_mag) * self.cfg["wheel_base_m"] / 2 * self.v_sign, w
+
+    def _forward_cmd(self, track, rng=None):
+        """(v, w) toward the track: a pivot beyond turn_first (at least the turn floor, at most the cruise level),
+        else forward at the range's speed (rng: _range_est) while steering on the bearing (+ bearing = left)."""
         b = math.radians(track.bearing_deg)
         caps = self.cfg["caps"]
         w = max(-caps["w_max_radps"], min(caps["w_max_radps"], self.gain * b))
         if abs(b) > self.turn_first:
             mag = min(max(abs(w), self.w_floor), max(self.w_cruise, self.w_floor))
-            return 0.0, self.w_sign * math.copysign(mag, b)
-        gap = (track.range_m if track.range_m is not None else self.target + self.slow_m) - self.target
+            return self._pivot(mag, b)
+        gap = (rng if rng is not None else self.target + self.slow_m) - self.target
         frac = max(0.0, min(1.0, gap / self.slow_m)) if self.slow_m > 0 else 1.0
         speed = self.v_floor + (self.v_cruise - self.v_floor) * frac
         return self.v_sign * speed, self.w_sign * w
@@ -719,9 +746,10 @@ class Approach:
         (t1, _, h1), (t2, _, h2) = self.hist[-2], self.hist[-1]
         return (h2 - h1) / (t2 - t1) if t2 > t1 else 0.0
 
-    def _face(self, now, track):
+    def _face(self, now, percept, track):
         """Within stop distance: STOP once the bearing predicted after the turn's coast is within half the bearing
-        tolerance (the verdict then has room), else turn in place toward it (at least the floor, at most cruise)."""
+        tolerance (the verdict then has room), else pivot toward it (at least the floor, at most cruise); the pivot
+        creeps forward, so the bumper watches it."""
         b = math.radians(track.bearing_deg)
         lag = self.w_coast_s + max(0.0, now - track.recv)
         b_pred = b - self._heading_rate() * lag   # turning left (+ heading) moves the object right (- bearing)
@@ -729,7 +757,18 @@ class Approach:
             self._stop(now, None)
             return STOP
         mag = min(max(self.gain * abs(b), self.w_floor), max(self.w_cruise, self.w_floor))
-        return 0.0, self.w_sign * math.copysign(mag, b)
+        return self._guarded(now, percept, self._pivot(mag, b))
+
+    def _guarded(self, now, percept, cmd):
+        """cmd, or STOP when it moves forward and the bumper says so (as drive)."""
+        if cmd[0] * self.v_sign > 0:
+            hit = Behavior._bumper_check(self, now, percept, abs(self._rate()))
+            if hit:
+                self._stop(now, hit)
+                if hit == "bumper_blind":
+                    self._finish(FAILED, "bumper_blind")
+                return STOP
+        return cmd
 
     def _step_cruise(self, now, percept, track):
         problem = _track_problem(track, now, self.stale_s)
@@ -744,19 +783,12 @@ class Approach:
             return STOP
         self.last_track = track
         rate = abs(self._rate())
-        if track.range_m is not None:
-            rest = self._range_now(track) - rate * (self.coast_s + (now - self.last_vo_recv))
+        rng = self._range_est(track)
+        if rng is not None:
+            rest = rng - rate * (self.coast_s + (now - self.last_vo_recv))
             if rest <= self.target:
-                return self._face(now, track)
-        v, w = self._forward_cmd(track)
-        if v * self.v_sign > 0:
-            hit = Behavior._bumper_check(self, now, percept, rate)
-            if hit:
-                self._stop(now, hit)
-                if hit == "bumper_blind":
-                    self._finish(FAILED, "bumper_blind")
-                return STOP
-        return v, w
+                return self._face(now, percept, track)
+        return self._guarded(now, percept, self._forward_cmd(track, rng))
 
     def _step_stopped(self, now, track):
         if self.stop_sent < 2:
@@ -830,7 +862,7 @@ def start_approach(stop_m, query, cfg, now, vo, percept, track, guard_mode, iden
     bumper_stop = cfg["bumper"]["margin_m"] + slf["cruise"]["v_achieved_mps"] * slf["response"]["v_coast_s"]
     if stop_m < bumper_stop:
         raise Refused("bad_target", f"stop_m {stop_m:g} is inside the depth bumper's stop {bumper_stop:.3f} m "
-                                    "(depth_bumper.margin_m, policy, + the self-measured coast)")
+                                    "(behavior.margin_m, policy, + the self-measured coast)")
     if guard_mode is None:
         raise Refused("guard_absent", "no /hive/guard_state: the cmd guard is not running")
     if guard_mode in GUARD_BLOCKING:

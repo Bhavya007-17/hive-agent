@@ -26,8 +26,9 @@ class Robot2D:
     """Achieved speeds follow gain x command with a first-order lag; a turn command below the floor moves only while
     the robot drives (each wheel above its own floor then)."""
 
-    def __init__(self, obj, gain_v=0.65, gain_w=0.48, tau=0.15, v_floor=0.13, w_floor=1.2, latency=0.06):
-        self.obj = obj
+    def __init__(self, obj, gain_v=0.65, gain_w=0.48, tau=0.15, v_floor=0.13, w_floor=1.2, latency=0.06,
+                 min_range=0.0):
+        self.obj, self.min_range = obj, min_range   # min_range: the depth returns nothing closer (real D4xx ~0.18 m)
         self.x = self.y = self.yaw = self.v = self.w = 0.0
         self.cmd = (0.0, 0.0)
         self.gv, self.gw, self.tau, self.vf, self.wf, self.latency = gain_v, gain_w, tau, v_floor, w_floor, latency
@@ -69,13 +70,15 @@ class Robot2D:
     def track(self, frame_t, recv):
         s = self.at(frame_t)
         lost = any(a <= frame_t < b for a, b in self.hidden)
+        rng = None if lost or self.range(s) < self.min_range else round(self.range(s), 4)
         return core.Track(recv, "lost" if lost else "tracking", None if lost else round(self.bearing(s), 3),
-                          None if lost else round(self.range(s), 4), frame_t, "d1-0")
+                          rng, frame_t, "d1-0")
 
     def percept(self, frame_t, recv):
         s = self.at(frame_t)
         b = self.bearing(s)
-        clear = self.range(s) * math.cos(math.radians(b)) if abs(b) < 12 else 3.0
+        near = self.range(s) * math.cos(math.radians(b))
+        clear = near if abs(b) < 12 and self.range(s) >= self.min_range else 3.0   # under min range: sees past it
         return core.Percept(recv, frame_t, 0.1, clear, "view", True)
 
 
@@ -197,3 +200,21 @@ def test_a_redetect_that_reseeds_the_track_carries_on_to_the_stop():
 def test_lost_odometry_stops_it():
     beh, robot, _ = run(Robot2D((2.0, 0.0)), vo_lost_at=2.5)
     assert beh.status == core.FAILED and beh.reason == "vo_lost" and robot.cmd == (0.0, 0.0)
+
+
+def test_a_stop_under_the_depths_minimum_range_rests_on_the_last_range_and_vo():
+    c = cfg()
+    c["bumper"] = {**c["bumper"], "margin_m": 0.05}   # the policy's 5 cm (B4)
+    robot = Robot2D((1.2, 0.1), min_range=0.18)
+    beh, robot, _ = run(robot, c, stop_m=0.15)
+    assert robot.closest < 0.18 and robot.closest >= 0.15 - 0.03, robot.closest   # under min range, not into it
+    assert beh.last_range is not None and robot.range() <= 0.15 + 0.03
+    assert beh.reason.startswith("tolerance: range None")   # no range to judge there: never a success
+
+
+def test_a_pivot_creeps_forward_and_clears_the_bumpers_memory():
+    robot = Robot2D((0.3, 1.0))          # 73 deg to the left: it pivots first
+    beh, robot, _ = run(robot, cfg(), until=1.6)
+    assert beh is not None and beh.phase == core.CRUISE
+    v, w = robot.cmd
+    assert w > 0 and v == pytest.approx(abs(w) * cfg()["wheel_base_m"] / 2) and len(beh.seen) <= 1
