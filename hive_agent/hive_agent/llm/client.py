@@ -1,6 +1,7 @@
-"""The agent's LLM client: provider-neutral (an OpenAI-compatible /chat/completions endpoint), one bounded use.
+"""The agent's LLM client: provider-neutral (an OpenAI-compatible /chat/completions endpoint), two bounded uses.
 
     choose(options, context, fallback_id) -> Choice{option_id, rationale, source: llm | fallback, ...}
+    call_tools(messages, tools) -> ToolCall{name, args, source: llm | invalid | unconfigured, ...}  (B4, see there)
 
 The options are generated and validated by our code; the model only picks one. Its answer is constrained by a JSON
 schema whose option_id is an enum of exactly those ids, then validated with pydantic (unknown keys refused). One
@@ -15,6 +16,7 @@ HIVE_AGENT_LLM_EXTRA_BODY (optional JSON object merged into each request; it may
 import hashlib
 import http.client
 import json
+import math
 import re
 import time
 import urllib.error
@@ -28,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError, c
 
 BASE_VAR, MODEL_VAR = "HIVE_AGENT_LLM_BASE_URL", "HIVE_AGENT_LLM_MODEL"
 KEY_VAR, EXTRA_VAR = "HIVE_AGENT_LLM_API_KEY", "HIVE_AGENT_LLM_EXTRA_BODY"
-OWNED_KEYS = ("model", "messages", "response_format", "stream")
+OWNED_KEYS = ("model", "messages", "response_format", "stream", "tools", "tool_choice", "parallel_tool_calls")
 BEARER_TOKEN = re.compile(r"[A-Za-z0-9\-._~+/]+=*")
 DEFAULT_TIMEOUT_S = 30.0
 MAX_TOKENS = 300
@@ -303,3 +305,197 @@ class LlmClient:
     def _fallback(self, fallback_id, attempts, errors, model_id, prompt_sha, latency, usage):
         return Choice(fallback_id, f"deterministic fallback ({errors[-1] if errors else 'no valid answer'})"[:400],
                       "fallback", attempts, model_id, prompt_sha, latency, usage, tuple(errors))
+
+    # -------------------------------------------------------------- call_tools (B4)
+    def call_tools(self, messages, tools, attempts=2):
+        """One tool call of the model (B4: the agent loop): OpenAI-compatible tool calling, temperature 0, exactly one
+        call of one of `tools` ({name, description, parameters: a JSON object schema}), its arguments validated
+        against that tool's schema (tool_schema_problem). One repair (the validation error is sent back), then
+        ToolCall(source invalid). The caller decides what an invalid reply means (the loop: two invalid replies, then
+        the deterministic policy, labelled fallback). No configuration: ToolCall(source unconfigured), no request.
+        attempts: replies asked for in all (the first and its repairs; the loop passes agent.invalid_replies).
+        timeout_s bounds the call: the repair attempt gets only the time the first attempt left."""
+        tools = [_checked_tool(t) for t in tools]
+        names = [t["name"] for t in tools]
+        if not names or len(set(names)) != len(names):
+            raise ValueError(f"tools must be distinct and non-empty, got {names}")
+        if not isinstance(messages, list) or not messages:
+            raise ValueError("messages must be a non-empty list of chat messages")
+        if self.config is None:
+            return ToolCall(None, None, "unconfigured", 0,
+                            errors=(f"LLM not configured ({BASE_VAR} / {MODEL_VAR} empty)",))
+        secret = self.config.api_key
+        by_name = {t["name"]: t for t in tools}
+        wire_tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
+                                                        "parameters": t["parameters"]}} for t in tools]
+        prompt_sha = hashlib.sha256(json.dumps({"messages": messages, "tools": wire_tools},
+                                               sort_keys=True).encode("utf-8")).hexdigest()
+        errors, model_id, usage, latency = [], None, None, None
+        deadline = self._clock() + self._timeout
+        if not isinstance(attempts, int) or attempts < 1:
+            raise ValueError(f"attempts must be a positive int, got {attempts!r}")
+        for attempt in range(1, attempts + 1):
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                errors.append(f"the call's {self._timeout:g} s ran out before attempt {attempt}")
+                break
+            body = {"model": self.config.model, "temperature": 0, "max_tokens": TOOL_MAX_TOKENS, "stream": False,
+                    "messages": messages, "tools": wire_tools, "tool_choice": "required",
+                    "parallel_tool_calls": False, **self.config.extra_body}
+            started = time.perf_counter()
+            try:
+                reply = self._transport(self.config, "/chat/completions", body, remaining)
+            except LlmError as exc:
+                errors.append(redact(f"attempt {attempt}: {exc}", secret))
+                self._record_tool(attempt, prompt_sha, None, None,
+                                  round((time.perf_counter() - started) * 1000, 1), None, errors[-1])
+                continue
+            latency = round((time.perf_counter() - started) * 1000, 1)
+            model_id = reply.get("model") if isinstance(reply, dict) else None
+            usage = reply.get("usage") if isinstance(reply, dict) else None
+            shown = None
+            try:
+                name, args, shown = _one_tool_call(reply)
+                tool = by_name.get(name)
+                if tool is None:
+                    raise ValueError(f"{name!r} is not one of the tools {names}")
+                problem = tool_schema_problem(tool["parameters"], args)
+                if problem:
+                    raise ValueError(f"{name} arguments: {problem}")
+            except ValueError as exc:
+                text = redact(f"attempt {attempt}: invalid reply: {' '.join(str(exc).split())[:300]}", secret)
+                errors.append(text)
+                self._record_tool(attempt, prompt_sha, model_id, usage, latency, None, text)
+                messages = messages + [{"role": "assistant", "content": redact(shown or "(no tool call)", secret)},
+                                       {"role": "user", "content": f"Your reply was invalid: {text}. Call exactly one "
+                                                                   f"of the tools {names} with arguments that match "
+                                                                   f"its schema."}]
+                continue
+            self._record_tool(attempt, prompt_sha, model_id, usage, latency, name, None)
+            return ToolCall(name, args, "llm", attempt, model_id, prompt_sha, latency, usage, tuple(errors))
+        return ToolCall(None, None, "invalid", attempts, model_id, prompt_sha, latency, usage, tuple(errors))
+
+    def _record_tool(self, attempt, prompt_sha, model_id, usage, latency, tool, error):
+        self._log({"kind": "llm_call", "prompt_version": TOOLS_PROMPT_VERSION, "attempt": attempt,
+                   "endpoint_model": self.config.model if self.config else None, "model": model_id,
+                   "prompt_sha256": prompt_sha, "latency_ms": latency, "usage": usage, "tool": tool,
+                   "error": error})
+
+
+# ------------------------------------------------------------------ tool calling (B4)
+
+TOOLS_PROMPT_VERSION = "hive-agent-tools-v1"
+TOOL_MAX_TOKENS = 2000   # a reasoning model (gpt-oss) spends completion tokens on reasoning before its one call
+TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
+_JSON_TYPES = {"number": (int, float), "integer": (int,), "string": (str,), "boolean": (bool,)}
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """One tool call of the model: name and args (validated against the tool's schema) when source is llm; None
+    when the reply was invalid twice (invalid) or no model is configured (unconfigured)."""
+
+    name: object
+    args: object
+    source: str  # llm | invalid | unconfigured
+    attempts: int
+    model: object = None
+    prompt_sha256: object = None
+    latency_ms: object = None
+    usage: object = None
+    errors: tuple = ()
+
+    @property
+    def ok(self):
+        return self.source == "llm"
+
+    def as_dict(self):
+        return {"name": self.name, "args": self.args, "source": self.source, "attempts": self.attempts,
+                "model": self.model, "prompt_sha256": self.prompt_sha256, "latency_ms": self.latency_ms,
+                "usage": self.usage, "errors": list(self.errors)}
+
+
+def _checked_tool(tool):
+    """A tool definition {name, description, parameters} as call_tools sends it; ValueError for a malformed one."""
+    if not isinstance(tool, dict) or set(tool) != {"name", "description", "parameters"}:
+        raise ValueError(f"a tool is exactly {{name, description, parameters}}, got {tool!r}"[:200])
+    if not isinstance(tool["name"], str) or not TOOL_NAME.fullmatch(tool["name"]):
+        raise ValueError(f"tool name {tool['name']!r} does not match {TOOL_NAME.pattern}")
+    if not isinstance(tool["description"], str) or not tool["description"].strip():
+        raise ValueError(f"tool {tool['name']} needs a description")
+    params = tool["parameters"]
+    if not isinstance(params, dict) or params.get("type") != "object" or params.get("additionalProperties") is not False \
+            or not isinstance(params.get("properties"), dict):
+        raise ValueError(f"tool {tool['name']}: parameters must be an object schema with properties and "
+                         f"additionalProperties false")
+    return tool
+
+
+def tool_schema_problem(schema, args):
+    """None when args satisfy schema (the subset the agent's tools use: an object with typed properties, required,
+    additionalProperties false; number / integer minimum / maximum, string minLength / maxLength / enum), else the
+    problem. A bool is never a number; a number must be finite."""
+    if not isinstance(args, dict):
+        return f"arguments must be a JSON object, got {type(args).__name__}"
+    props = schema.get("properties", {})
+    extra = sorted(set(args) - set(props))
+    if extra:
+        return f"unknown argument {extra[0]!r} (arguments are {sorted(props) or 'none'})"
+    missing = [name for name in schema.get("required", ()) if name not in args]
+    if missing:
+        return f"missing argument {missing[0]!r}"
+    for name, value in args.items():
+        spec = props[name]
+        kind = spec.get("type")
+        types = _JSON_TYPES.get(kind)
+        if types is None:
+            return f"{name}: schema type {kind!r} is not supported"
+        if (isinstance(value, bool) and kind != "boolean") or not isinstance(value, types):
+            return f"{name} must be a {kind}, got {value!r}"[:160]
+        if kind in ("number", "integer"):
+            if not math.isfinite(value):
+                return f"{name} must be finite, got {value!r}"
+            if "minimum" in spec and value < spec["minimum"]:
+                return f"{name} {value!r} is below its minimum {spec['minimum']}"
+            if "maximum" in spec and value > spec["maximum"]:
+                return f"{name} {value!r} is above its maximum {spec['maximum']}"
+        if kind == "string":
+            if len(value) < spec.get("minLength", 0):
+                return f"{name} must hold at least {spec['minLength']} characters"
+            if "maxLength" in spec and len(value) > spec["maxLength"]:
+                return f"{name} holds more than {spec['maxLength']} characters"
+            if "enum" in spec and value not in spec["enum"]:
+                return f"{name} {value!r} is not one of {spec['enum']}"[:160]
+    return None
+
+
+def _one_tool_call(reply):
+    """(name, args, shown text) of the reply's one tool call; ValueError for none, several, or unparsable args."""
+    choices = reply.get("choices") if isinstance(reply, dict) else None
+    message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) \
+        else None
+    if not isinstance(message, dict):
+        raise ValueError("the reply has no choices[0].message")
+    calls = message.get("tool_calls") or []
+    if not isinstance(calls, list) or not calls:
+        content = message.get("content")
+        raise ValueError(f"no tool call (text {str(content)[:160]!r}): one tool per reply")
+    if len(calls) != 1:
+        raise ValueError(f"{len(calls)} tool calls: exactly one tool per reply")
+    function = calls[0].get("function") if isinstance(calls[0], dict) else None
+    if not isinstance(function, dict) or not isinstance(function.get("name"), str):
+        raise ValueError("the tool call has no function name")
+    raw = function.get("arguments")
+    shown = f"called {function['name']} with {str(raw)[:300]}"
+    if isinstance(raw, dict):
+        args = raw
+    elif raw is None or (isinstance(raw, str) and not raw.strip()):
+        args = {}
+    elif isinstance(raw, str):
+        try:
+            args = json.loads(raw)
+        except ValueError:
+            raise ValueError(f"{function['name']} arguments are not JSON: {raw[:160]!r}") from None
+    else:
+        raise ValueError(f"{function['name']} arguments are a {type(raw).__name__}, not a JSON object")
+    return function["name"], args, shown
