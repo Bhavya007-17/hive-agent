@@ -26,7 +26,7 @@ VO lost (a lost reading, or none within vo_stale_periods frame periods) during t
 No usable VO at the start: open loop, a timed move at the self-measured rate (cruise level x its gain, shortened by
 the coast), status unverified (nothing measured the result), labelled open_loop.
 Depth bumper (any forward drive, both modes): the newest perception state's clearance ahead (corridor or view basis),
-less the body's front offset and what the robot moved since that frame, must stay above depth_bumper.margin_m
+less the body's front offset and what the robot moved since that frame, must stay above behavior.margin_m
 (policy) + |rate| x the self-measured coast; else stop, status stopped, reason bumper. A missing, failed or stale
 state (bumper_stale_periods state periods) is a blind bumper: a forward drive is refused or stopped (bumper_blind).
 """
@@ -110,8 +110,9 @@ def _rotvec(rot):
 
 def _settled(values, threshold):
     """No drift over a rest window: the medians of its halves within threshold (one VO spike cannot move a median;
-    the real camera car's VO jitters +-1 cm and spikes after a move). 3+ readings. As hive_agent.calib.analysis."""
-    if len(values) < 3:
+    the real camera car's VO jitters +-1 cm and spikes after a move). 2+ readings (two: their difference; the
+    emulated camera's 5 Hz puts two in a 0.4 s window). As hive_agent.calib.analysis."""
+    if len(values) < 2:
         return False
     half = len(values) // 2
     return abs(float(np.median(values[:half])) - float(np.median(values[len(values) - half:]))) <= threshold

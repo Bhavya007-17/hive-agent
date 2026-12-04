@@ -4,7 +4,7 @@ calibration is used at once, and a due one refuses the start (calibration_due).
 
 Every number is labelled by where it comes from: self_measured (robots/<id>.self.yaml: floors, gains, coast, the
 camera's height / pitch / roll), declared / observed (wheel base, camera rate), the body's safety caps (= policy
-speed_caps, tested) and policy (behavior.*, calibration.*, depth_bumper.margin_m).
+speed_caps, tested) and policy (behavior.*, the bumper's margin behavior.margin_m, calibration.*).
 
 Turns are pivots on one wheel (calibrate.py measures them so): the slowest turn a robot makes, and it creeps forward
 (the depth bumper watches it). Behaviours cruise at the calibration's low level (its speed measured within the caps).
@@ -26,7 +26,7 @@ from . import overlay
 SCHEMA = "hive.behavior-config.v1"
 BEHAVIOR_POLICY = ("state_hz", "control_hz", "turn_tol_deg", "drive_tol_m", "heading_gain_per_s",
                    "vo_stale_periods", "bumper_stale_periods", "max_corrections", "timeout_factor", "rest_m",
-                   "rest_deg")
+                   "rest_deg", "margin_m")
 CALIBRATION_POLICY = ("rest_s", "settle_max_s", "max_age_h")
 
 
@@ -75,7 +75,7 @@ def behavior_config(root, robot_id: str, profile: str, now=None) -> dict:
         "calibrated": due is None, "due": due,
         "caps": caps, "wheel_base_m": value("drive.wheel_base_m"),
         "camera": {"rate_hz": value("camera.rate_hz"), "frame_id": value("camera.frame_id")},
-        "bumper": {"margin_m": policy.value("depth_bumper.margin_m"), "basis": "corridor" if width else "view",
+        "bumper": {"margin_m": policy.value("behavior.margin_m"), "basis": "corridor" if width else "view",
                    "width_m": width, "front_offset_m": front,
                    "reference": "body_front" if front is not None else "from_camera"},
         "policy": {**{f"behavior.{k}": policy.value(f"behavior.{k}") for k in BEHAVIOR_POLICY},

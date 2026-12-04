@@ -24,8 +24,8 @@ and waits for a line "go" on stdin; the laptop's emulated robot needs no request
     gains     one step at each of two levels (calibration.gain_lo_frac / gain_hi_frac of the way from the floor to the
               cap) per axis and direction: gain = rest-to-rest motion / (command x step); the motor lag tau of each
               step (first-order fit); the coast after the stop seen from the newest VO reading at the stop
-    bumper    a forward step needs the depth's clearance ahead >= depth_bumper.margin_m + the commanded step, and is
-              stopped (a timed zero) if the clearance falls under the margin during it
+    bumper    a forward step needs the depth's clearance ahead >= behavior.margin_m + twice its expected travel,
+              and is stopped (a timed zero) if the clearance falls under the margin during it
 A VO reading lost (or none within behavior.vo_stale_periods frame periods) during any dynamic step aborts: no overlay
 is written. Otherwise robots/<id>.self.yaml is written (hive_agent.calib.overlay: validated, body loads with it) and
 the raw data stays under runs/calib/<id>/<stamp>/.
@@ -278,7 +278,7 @@ class Calibration:
 
     def room(self, axis, cmd, name):
         """The duration of a forward step: calibration.step_s, cut so that the predicted travel (forward_speed x T)
-        and as much again for the coast stay within the depth bumper's clearance less depth_bumper.margin_m
+        and as much again for the coast stay within the depth bumper's clearance less behavior.margin_m
         (policy). Refused when that leaves under calibration.min_step_s (RoomRefused) or the bumper is blind."""
         margin = self.cfg["bumper"]["margin_m"]
         clear, basis, why = self.clearance()
@@ -288,7 +288,7 @@ class Calibration:
         T = min(self.p("calibration.step_s"), (clear - margin) / (2 * speed))
         if T < self.p("calibration.min_step_s"):
             raise RoomRefused(f"step {name}: {clear:.3f} m clear ({basis}) leaves no room for a forward step at "
-                              f"{speed:.3f} m/s expected: (clear - depth_bumper.margin_m {margin:g}) / (2 x speed) = "
+                              f"{speed:.3f} m/s expected: (clear - behavior.margin_m {margin:g}) / (2 x speed) = "
                               f"{max(T, 0):.2f} s < calibration.min_step_s {self.p('calibration.min_step_s'):g} s")
         return round(T, 3), clear
 

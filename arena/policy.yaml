@@ -38,6 +38,7 @@ policy:
     lag_fit_max_rel: {value: 0.1, why: "a step's lag fit counts when its residual is within 10 % of the step's motion; on the emulator a short or late pulse fitted at 22-36 % and pulled the median lag to 0.08 s against 0.15 (Phase B3)"}
     lag_window_s: {value: 0.5, why: "the lag fit searches the step's start within 0.5 s of the command (clock offsets, command delay) (Phase B3)"}
   behavior:   # B3: hive_car_stack/behavior_node.py (turn, drive) and its depth bumper
+    margin_m: {value: 0.05, why: "clearance the behaviours (turn, drive) and the calibration's steps keep to the nearest depth return ahead; the skills keep depth_bumper.margin_m. Set to 5 cm by the user at the real camera car, 2026-12-04, where 0.15 m left no room. Under the depth camera's minimum range (about 0.18 m seen on the real car) a return is invalid, so a stop under it rests on the prediction, not on a reading"}
     state_hz: {value: 10, why: "the phase's rate of /hive/behavior/state (Phase B3)"}
     control_hz: {value: 20, why: "control and nav stream rate: 8 commands per 0.4 s guard deadman (Phase B3)"}
     turn_tol_deg: {value: 4.0, why: "a turn succeeded when VO's settled yaw is within 4 deg of the target: one floor-speed correction (a guard nav tick at the floor rate) turns 3-4 deg on the emulator, so 3 deg oscillated; the gate allows 5 deg against truth (Phase B3)"}

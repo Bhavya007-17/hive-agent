@@ -260,4 +260,6 @@ def test_settled_ignores_a_spike_but_not_drift():
     assert analysis.settled(still, 0.005)
     drifting = [0.050, 0.055, 0.060, 0.065, 0.070, 0.075]         # still creeping 5 mm a reading
     assert not analysis.settled(drifting, 0.005)
-    assert not analysis.settled([0.05, 0.05], 0.005)              # too few readings
+    assert not analysis.settled([0.05], 0.005)                    # too few readings
+    assert analysis.settled([0.050, 0.053], 0.005)                # two (the emulated 5 Hz): their difference
+    assert not analysis.settled([0.050, 0.060], 0.005)

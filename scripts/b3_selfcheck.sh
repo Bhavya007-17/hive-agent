@@ -177,7 +177,7 @@ run bash "$HERE/perception_down.sh" "$CAMERA" | tail -1
 run bash "$HERE/perception_up.sh" "$CAMERA" 2>&1 | tail -1 | grep -q "PERCEPTION: UP" || ok=0
 mission e_wall drive:2.0
 run "$PY" "$HERE/b3_checks.py" truth --out "$OUT/e_after.json"
-MARGIN="$("$PY" -c "import sys; sys.path.insert(0, 'hive_agent'); from hive_agent.policy import load_policy; print(load_policy('arena/policy.yaml').value('depth_bumper.margin_m'))")"
+MARGIN="$("$PY" -c "import sys; sys.path.insert(0, 'hive_agent'); from hive_agent.policy import load_policy; print(load_policy('arena/policy.yaml').value('behavior.margin_m'))")"
 expect_fail "judge-wall on a bad report" "$PY" "$HERE/b3_checks.py" judge-wall --after "$OUT/e_after.json" \
   --mission "$OUT/e_wall/mission.json" --step 0 --margin "$MARGIN" --front-x 9.0 || ok=0
 run "$PY" "$HERE/b3_checks.py" judge-wall --after "$OUT/e_after.json" --mission "$OUT/e_wall/mission.json" --step 0 \
