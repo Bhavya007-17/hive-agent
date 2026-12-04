@@ -2,7 +2,7 @@
 
 camera_01 has a camera and a guarded base, but no pose (localization none), no gripper and no lidar. A13 adds two
 skills that steer by the camera alone (search_object and approach_object). It also adds the camera pose epoch, which
-invalidates post-relative camera teach once the car has moved. Finally, an operator console (scripts/agent_console.py)
+invalidates post-relative camera teach once the car has moved. Finally, an operator console (scripts/a13_console.py)
 maps a typed request to one option from a closed list. The Executive is not involved: Hive's catalog has neither
 skill, and its fleet_report.py drops unknown skills. This note was written before the code, as the phase asks.
 

@@ -1,4 +1,4 @@
-"""scripts/agent_console.py (Phase A13): the option table, the deterministic parser, and the rules that keep a request
+"""scripts/a13_console.py (Phase A13; scripts/agent_console.py is B4's): the option table, the deterministic parser, and the rules that keep a request
 from reaching the instance unless it is one ready option of the table. Bad cases first."""
 import dataclasses
 import json
@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import agent_console as ac  # noqa: E402
+import a13_console as ac  # noqa: E402
 import timeouts_check as tc  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]

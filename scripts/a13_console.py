@@ -3,7 +3,7 @@
 one option of a closed list, and each step of that option is one goal straight to the robot's instance. The Executive
 and its planner are not involved.
 
-    python3 scripts/agent_console.py <robot_id> [--no-llm]
+    python3 scripts/a13_console.py <robot_id> [--no-llm]
 
 Each turn reads the robot's fleet report (/<robot_id>/agent/control status: ready / code / reason per skill and the
 areas list) and the arena's labels (perception.inspect_area.labels), then builds the options:
@@ -506,7 +506,7 @@ def goal_runner(robot_id, say):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="agent_console.py", description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(prog="a13_console.py", description=__doc__.splitlines()[0])
     parser.add_argument("robot_id")
     parser.add_argument("--no-llm", action="store_true", help="the deterministic parser only, even with an LLM set")
     args = parser.parse_args(argv)
@@ -515,7 +515,7 @@ def main(argv=None):
         env = tc.env_of(ROOT, profile, args.robot_id)
         config = None if args.no_llm else lc.load_config(os.environ, ROOT / ".env")
     except (fleet.FleetError, lc.LlmError, ValueError, OSError) as exc:
-        print(f"agent_console.py: {exc}", file=sys.stderr)
+        print(f"a13_console.py: {exc}", file=sys.stderr)
         return 2
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     log_path = ROOT / "runs" / "console" / f"{stamp}.jsonl"

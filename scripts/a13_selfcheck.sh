@@ -173,9 +173,9 @@ feed() {  # requests_file: its lines, PACE_S seconds apart when PACE_S is set (t
 }
 console() {  # tag requests_file [console args...]: one console session on piped requests; its log copied to OUT/tag.jsonl
   local tag=$1 requests=$2 rc log; shift 2
-  echo "\$ python3 scripts/agent_console.py $CAMERA $* < ${requests#"$ROOT"/}${PACE_S:+ (one request every $PACE_S s)}"
+  echo "\$ python3 scripts/a13_console.py $CAMERA $* < ${requests#"$ROOT"/}${PACE_S:+ (one request every $PACE_S s)}"
   sed 's/^/  request: /' "$requests"
-  feed "$requests" | ROS_DOMAIN_ID=$HIVE_DOMAIN timeout 1500 "$PY" "$HERE/agent_console.py" "$CAMERA" "$@" >"$OUT/$tag.txt" 2>&1
+  feed "$requests" | ROS_DOMAIN_ID=$HIVE_DOMAIN timeout 1500 "$PY" "$HERE/a13_console.py" "$CAMERA" "$@" >"$OUT/$tag.txt" 2>&1
   rc=${PIPESTATUS[1]}
   cut -c1-300 "$OUT/$tag.txt"
   log="$(sed -n 's/.*; log \(.*\.jsonl\)$/\1/p' "$OUT/$tag.txt" | head -1)"
@@ -227,19 +227,19 @@ run "$PY" -m pytest -v -p no:cacheprovider \
   hive_agent/test/test_pickplace.py::test_a_place_through_a_moved_camera_is_unverifiable \
   hive_agent/test/test_pickplace.py::test_a_camera_moved_after_the_close_leaves_the_grasp_uncertain \
   hive_agent/test/test_pickplace.py::test_a_camera_moved_after_the_open_leaves_the_release_uncertain \
-  scripts/tests/test_agent_console.py::test_bad_an_llm_choice_outside_the_option_list_never_reaches_the_instance \
-  scripts/tests/test_agent_console.py::test_bad_the_real_client_refuses_an_id_outside_the_list_and_falls_back \
-  scripts/tests/test_agent_console.py::test_the_parser_never_names_an_option_the_table_does_not_hold \
-  scripts/tests/test_agent_console.py::test_bad_an_unready_option_stays_listed_and_sends_nothing \
-  scripts/tests/test_agent_console.py::test_bad_none_sends_nothing_and_prints_the_body_fact \
-  scripts/tests/test_agent_console.py::test_bad_none_with_no_keyword_prints_every_missing_fact \
+  scripts/tests/test_a13_console.py::test_bad_an_llm_choice_outside_the_option_list_never_reaches_the_instance \
+  scripts/tests/test_a13_console.py::test_bad_the_real_client_refuses_an_id_outside_the_list_and_falls_back \
+  scripts/tests/test_a13_console.py::test_the_parser_never_names_an_option_the_table_does_not_hold \
+  scripts/tests/test_a13_console.py::test_bad_an_unready_option_stays_listed_and_sends_nothing \
+  scripts/tests/test_a13_console.py::test_bad_none_sends_nothing_and_prints_the_body_fact \
+  scripts/tests/test_a13_console.py::test_bad_none_with_no_keyword_prints_every_missing_fact \
   2>&1 | grep -E 'PASSED|FAILED|ERROR|passed|failed' | sed 's/^.*::/  /' | cut -c1-160
 named=${PIPESTATUS[0]}
 run "$PY" -m pytest -q -p no:cacheprovider \
   hive_agent/test/test_seek.py hive_agent/test/test_camera_pose.py hive_agent/test/test_pickplace.py \
   hive_agent/test/test_skills.py hive_agent/test/test_fleet_report.py hive_agent/test/test_teach_cli.py \
   hive_agent/test/test_teach_model.py hive_agent/test/test_teach_store.py hive_agent/test/test_llm_client.py \
-  scripts/tests/test_agent_console.py scripts/tests/test_camera_home.py scripts/tests/test_a13_checks.py \
+  scripts/tests/test_a13_console.py scripts/tests/test_camera_home.py scripts/tests/test_a13_checks.py \
   scripts/tests/test_operator_tools.py scripts/tests/test_timeouts_check.py scripts/tests/test_skill_goal.py \
   2>&1 | tail -3
 whole=${PIPESTATUS[0]}

@@ -281,7 +281,7 @@ SEARCH, APPROACH, INSPECT, CAPTURE = "search_object", "approach_object", "inspec
 
 
 def _option_steps(option_ids):
-    """option id -> its steps, derived (independently of scripts/agent_console.py) from the ids of one turn: the
+    """option id -> its steps, derived (independently of scripts/a13_console.py) from the ids of one turn: the
     labels from search_/approach_/find_approach_, the areas from capture_."""
     labels = set()
     for oid in option_ids:
@@ -564,7 +564,7 @@ def cmd_judge(args):
 
 def cmd_report(args):
     """Item g: Hive's fleet_report.parse_capabilities on the agent's live report of the robot."""
-    import agent_console
+    import a13_console as agent_console
 
     hive = os.environ.get("HIVE")
     if not hive:
