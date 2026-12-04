@@ -54,7 +54,8 @@ class Limits:
     scan_step_min_deg: float   # 2 x behavior.turn_tol_deg (policy)
     scan_step_max_deg: float   # camera.hfov_deg (declared / observed), so consecutive looks overlap
     stop_m_default: float      # policy approach.stop_distance_m
-    stop_m_min: float          # policy depth_bumper.margin_m + the self-measured coast at cruise: the bumper's stop
+    stop_m_min: float          # policy max(depth_bumper.margin_m, behavior.margin_m) + the self-measured coast
+                               # at cruise: the behaviour node's bumper stop
     stop_m_max: float          # policy vantage.max_m
     range_tol_m: float         # policy approach.range_tol_m
     bearing_tol_deg: float     # policy approach.bearing_tol_deg
@@ -87,6 +88,9 @@ def limits_of(cfg: dict, policy, hfov_deg) -> Limits:
     slf, bumper = cfg["self"], cfg["bumper"]
     coast = slf["cruise"]["v_achieved_mps"] * slf["response"]["v_coast_s"]
     p = policy.value
+    # the skills' margin plans every forward move; the behaviour node keeps its own (behavior.margin_m) and refuses an
+    # approach whose stop_m is inside it, so stop_m starts above the larger of the two
+    margin = p("depth_bumper.margin_m")
     turn_tol = p("behavior.turn_tol_deg")
     scan_max = float(hfov_deg) if hfov_deg else p("scan.step_deg")
     return Limits(
@@ -94,15 +98,16 @@ def limits_of(cfg: dict, policy, hfov_deg) -> Limits:
         time_budget_s=p("mission.time_budget_s"), max_steps=int(p("agent.max_steps")),
         explore_max_m=p("agent.explore_max_m"), min_drive_m=p("behavior.drive_tol_m"), turn_tol_deg=turn_tol,
         scan_step_deg=min(p("scan.step_deg"), scan_max), scan_step_min_deg=2 * turn_tol, scan_step_max_deg=scan_max,
-        stop_m_default=p("approach.stop_distance_m"), stop_m_min=round(bumper["margin_m"] + coast, 3),
+        stop_m_default=p("approach.stop_distance_m"), stop_m_min=round(max(margin, bumper["margin_m"]) + coast, 3),
         stop_m_max=p("vantage.max_m"), range_tol_m=p("approach.range_tol_m"),
-        bearing_tol_deg=p("approach.bearing_tol_deg"), margin_m=bumper["margin_m"],
+        bearing_tol_deg=p("approach.bearing_tol_deg"), margin_m=margin,
         front_offset_m=bumper["front_offset_m"] or 0.0, coast_m=round(coast, 4),
         perception_stale_s=p("behavior.bumper_stale_periods") / p("perception.state_hz"), basis=bumper["basis"],
         hfov_deg=scan_max, cell_m=p("agent.visited_cell_m"), history_steps=int(p("agent.history_steps")),
         invalid_replies=int(p("agent.invalid_replies")),
         sources=(("policy", "mission.*, agent.*, approach.*, behavior.drive_tol_m / turn_tol_deg, scan.step_deg, "
-                            "vantage.max_m, depth_bumper.margin_m"),
+                            "vantage.max_m, depth_bumper.margin_m (the skills' margin), behavior.margin_m (the "
+                            "behaviour node's, in stop_m_min)"),
                  ("self_measured", "coast_m = cruise v_achieved_mps x response.v_coast_s"),
                  ("declared/observed", "camera.hfov_deg, body.length_m / camera.mount_x_m (front offset)")))
 

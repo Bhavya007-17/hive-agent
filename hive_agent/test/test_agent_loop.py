@@ -60,7 +60,9 @@ def test_a_forward_move_into_a_blocked_corridor_is_refused_then_one_that_fits_is
     loop, rt, log = make_loop(sim, model)
     asyncio.run(loop.run())
     s = steps(log)
-    assert s[0]["result"]["refused"] == "blocked" and "room for 0.40 m" in s[0]["result"]["message"]
+    from agent_fakes import limits
+    room = limits().forward_room(0.6)                     # 0.6 m less the skills' margin and the coast
+    assert s[0]["result"]["refused"] == "blocked" and f"room for {room:.2f} m" in s[0]["result"]["message"]
     assert rt.moves[0] == ("drive", 0.3) and s[1]["result"]["status"] == "succeeded"
     assert ("drive", 1.0) not in rt.moves and sim.x == pytest.approx(0.3)
 

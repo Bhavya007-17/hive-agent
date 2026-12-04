@@ -80,8 +80,11 @@ def test_radius_and_path_budget():
 
 
 def test_explore_toward_an_obstacle_inside_the_view_is_blocked_and_outside_it_is_left_to_the_explore():
-    assert code(check("explore", {"heading_deg": 0.0, "max_m": 1.0}, snapshot(clear_m=0.2))) == "blocked"
-    assert check("explore", {"heading_deg": 180.0, "max_m": 1.0}, snapshot(clear_m=0.2)) is None
+    from agent_fakes import limits
+    lim = limits()
+    tight = lim.front_offset_m + lim.margin_m + lim.coast_m + lim.min_drive_m / 2   # less room than a judged drive
+    assert code(check("explore", {"heading_deg": 0.0, "max_m": 1.0}, snapshot(clear_m=tight))) == "blocked"
+    assert check("explore", {"heading_deg": 180.0, "max_m": 1.0}, snapshot(clear_m=tight)) is None
     assert check("explore", {"heading_deg": 0.0, "max_m": 1.0}, snapshot(clear_m=2.0)) is None
 
 
@@ -111,3 +114,18 @@ def test_a_goal_query_is_the_goals_own_words():
     kw = {"tools": goal_tools, "goal": "is the red box behind the sofa?"}
     assert code(check("look", {"query": "blue ball"}, **kw)) == "query_not_in_goal"
     assert check("look", {"query": "red box"}, **kw) is None
+
+
+def test_moves_plan_with_the_skills_margin_and_stop_m_starts_above_the_behaviours():
+    from hive_agent.agent import safety
+    from hive_agent.policy import load_policy, policy_path
+
+    from agent_fakes import CFG, ROOT
+    pol = load_policy(policy_path(ROOT))
+    coast = CFG["self"]["cruise"]["v_achieved_mps"] * CFG["self"]["response"]["v_coast_s"]
+    for behaviour_margin in (0.01, 0.30):        # below and above the skills' margin
+        cfg = {**CFG, "bumper": {**CFG["bumper"], "margin_m": behaviour_margin}}
+        lim = safety.limits_of(cfg, pol, 69.0)
+        assert lim.margin_m == pol.value("depth_bumper.margin_m")
+        assert lim.stop_m_min == round(max(pol.value("depth_bumper.margin_m"), behaviour_margin) + coast, 3)
+
