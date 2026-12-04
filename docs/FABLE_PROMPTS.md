@@ -1277,3 +1277,63 @@ GATE (paste):
 
 NEVER: move a car; change anything on a car beyond a runtime parameter; ask me to measure anything.
 ```
+
+## Phase B2 — Perception: find anything by name, range and free space from depth (id pasted)
+
+```text
+PHASE B2 — Perception: find anything by name, range and free space from depth
+
+TASK: A perception node per camera robot, on the agent machine in the car's domain, turns color + depth into:
+- detections for any text query, each with its range and bearing;
+- free space ahead;
+- a tracker that follows one detection at frame rate.
+No colour tables and no taught regions.
+
+LOAD FIRST: B1's DECISIONS lines (topics, throughput fix, depth registration path, GPU);
+hive_agent/hive_agent/skills/{vision.py,camera.py,seek.py} (what this replaces);
+hive_car_emulator/hive_car_emulator/camera.py (render() already keeps a depth buffer); scripts/{nav_up.sh,
+nav_params.py} (the pattern for agent-machine nodes in a car's domain); hive_agent/hive_agent/act/agenticros.py
+(ros2_service_call allowlist and ros2_subscribe_once: the instance's way in).
+
+BUILD:
+1. hive_agent/hive_agent/perception/ (pure, no ROS):
+   - detector.py: open-vocabulary detector; the backend is chosen in step 5.
+   - color.py: generic colour naming of a region (dominant named colour and its share). The same table serves every
+     robot and arena.
+   - depth.py: the median depth of the box's inner 50 %; bearing and xyz in the camera frame from camera_info; the
+     floor plane by RANSAC on the depth points.
+   - freespace.py: points above floor + 0.03 m and below camera height + 0.05 m give the nearest obstacle per 5° sector,
+     plus a corridor clearance for the robot's width.
+   - track.py: an OpenCV CSRT or KCF tracker seeded by a detection and re-seeded by the detector every policy seconds.
+2. hive_car_stack/perception_node.py, with scripts/perception_up.sh <id> and perception_down.sh:
+   - subscribes color, depth (registered per B1) and camera_info; best effort, newest frame only;
+   - re-applies B1's runtime parameters at start, logged;
+   - publishes /hive/perception/state at 5 Hz as JSON: stamp, fps, frame age, floor fit, sectors, corridor_clear_m;
+   - service /hive/perception/detect: query → detections, each with id, label, score, bbox, colour name and share,
+     range_m, bearing_deg, xyz_cam, frame stamp, and an image saved under runs/perception/;
+   - service /hive/perception/track: start or stop following a detection id; the state then carries its bbox, range
+     and bearing at frame rate.
+3. Queries:
+   - with a colour word ("red box"): the detector runs on the noun phrase, then the colour check runs on each
+     detection. A detection passes when its dominant colour matches with a share ≥ policy.
+   - without a colour word: the detector alone.
+4. Emulator: publish the render's depth (16UC1 mm, on the RealSense topic names) and a depth camera_info. On the laptop
+   profile the detector may use backend `emulated_color` (HSV on the emulator's flat colours, labelled emulated in
+   every result). The desktop profile refuses it.
+5. Detector choice, by measurement:
+   - Capture 30+ real frame pairs with B1's path while I move the box and two decoys between frames. You never ask me
+     where they are.
+   - Run YOLO-World v2, YOLOE and Grounding DINO tiny on "box" (+ the colour check) and on "red box". Record hits,
+     false hits and latency on this GPU.
+   - Pick by hits, then latency. Write a DECISIONS line with the table.
+   - Show me one contact sheet PNG (every frame with its boxes drawn). My yes/no on it is the only labelling.
+6. Depth sanity, automatic: the depth of the floor at the bottom rows agrees with the floor-plane fit within 2 %.
+
+GATE:
+- laptop: unit tests: colour naming on synthetic patches; the depth median ignores holes; free space on a synthetic
+  floor + box; the tracker follows a moving synthetic box. Emulator: the node finds the red block with `emulated_color`,
+  and its range matches the depth buffer.
+- desktop: the benchmark table; the contact sheet with my yes/no; node fps ≥ 8 and detect latency ≤ 300 ms.
+
+NEVER: per-arena thresholds; a mission reading taught regions; the emulated detector on the desktop.
+```
