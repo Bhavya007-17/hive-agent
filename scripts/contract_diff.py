@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The frozen Hive contracts between two Hive trees, and every other contract change with its verdict (Phase A9).
 
-    scripts/contract_diff.py OLD NEW [--repo HIVE] [--decisions DECISIONS.md]
+    scripts/contract_diff.py OLD NEW [--repo HIVE] [--decisions DECISIONS.md] [--phase A9|B7]
 
 OLD and NEW are each a directory (a copy of a Hive tree) or a commit in --repo (default $HIVE, else
 ~/hive_ws/src/hive). Read-only: files are read with `git show`, nothing is checked out.
@@ -9,13 +9,19 @@ OLD and NEW are each a directory (a copy of a Hive tree) or a commit in --repo (
 Frozen (any difference FAILs):
   1. ros/hive_interfaces/action/ExecuteSkill.action and srv/FleetControl.srv byte-identical;
   2. the envelope and event models in backend/hive_exec/contracts.py (Strict, TaskEnvelope, TaskStatus,
-     TERMINAL_STATUSES, TaskError, TaskEvent and their schema ids) identical, and SkillKind only gains map_area;
-  3. per original skill in FakeWorld.execute, the set of (status, result keys, observation kinds and keys) of
+     TERMINAL_STATUSES, TaskError, TaskEvent and their schema ids) identical, and SkillKind only gains the
+     phase's skills;
+  3. per frozen skill in FakeWorld.execute, the set of (status, result keys, observation kinds and keys) of
      every Outcome(...) it returns identical.
 
-Everything else that changed in contracts.py and catalog.py must be claimed by an item below; an unclaimed change
-FAILs. Each detected item prints its evidence and its verdict, which is read from the DECISIONS.md line
-`A9: contract <item>: <verdict>`; a detected item without that line FAILs.
+--phase (default A9) names the change being reviewed:
+  A9  OLD before A8 (b46e325): SkillKind may gain map_area; the six original skills' outcomes are frozen.
+  B7  OLD at A8 or later (035fbe6): SkillKind may gain find_object, watch_robot, locate_self, observe_object and
+      fetch_object; the original six and map_area are frozen; the new skills' branches are listed, not compared.
+
+Everything else that changed in contracts.py and catalog.py must be claimed by an item of the phase; an unclaimed
+change FAILs. Each detected item prints its evidence and its verdict, which is read from the DECISIONS.md line
+`<phase>: contract <item>: <verdict>`; a detected item without that line FAILs.
 
 Exit 0 PASS, 1 FAIL, 2 a source that is neither a directory nor a commit.
 """
@@ -45,9 +51,24 @@ FROZEN_FILES = (ACTION_FILE, SRV_FILE)
 FROZEN_NAMES = ("Strict", "TASK_ENVELOPE_SCHEMA", "TaskEnvelope", "TaskStatus", "TERMINAL_STATUSES", "TaskError",
                 "TASK_EVENT_SCHEMA", "TaskEvent")
 ORIGINAL_SKILLS = ("navigate_to", "inspect_area", "capture_image", "scan_route", "pick_object", "place_object")
-SKILLKIND_ADDED = frozenset({"map_area"})
+SKILLKIND_ADDED = frozenset({"map_area"})  # A9
+B7_SKILLS = ("find_object", "watch_robot", "locate_self", "observe_object", "fetch_object")
 OUTCOME_FIELDS = ("status", "result", "error", "observations", "energy_used_pct")
 SHORT = 200
+
+
+@dataclasses.dataclass(frozen=True)
+class Phase:
+    id: str  # also the DECISIONS.md verdict prefix
+    skillkind_added: frozenset  # SkillKind values this phase may add
+    frozen_skills: tuple  # fake-world skills whose Outcome signatures must stay identical
+    new_skills_item: str  # the item that lists the new skills' fake-world branches
+
+
+PHASES = {
+    "A9": Phase("A9", SKILLKIND_ADDED, ORIGINAL_SKILLS, "map_area"),
+    "B7": Phase("B7", frozenset(B7_SKILLS), ORIGINAL_SKILLS + ("map_area",), "autonomy"),
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -56,6 +77,7 @@ class Item:
     title: str
     names: dict  # file -> frozenset of top-level names this item explains
     files: tuple = ()  # files whose any change this item explains
+    phases: tuple = ("A9", "B7")  # the phases this item reviews
 
 
 ITEMS = (
@@ -67,7 +89,7 @@ ITEMS = (
     Item("map_area", "map_area and area_mapped",
          {CONTRACTS: frozenset({"SkillKind", "MapArea", "MapAreaId", "Action", "AreaMappedGoal", "Goal",
                                 "Observation"}),
-          CATALOG: frozenset({"MAP_AREAS"})}),
+          CATALOG: frozenset({"MAP_AREAS"})}, phases=("A9",)),
     Item("object_held", "the object_held goal", {CONTRACTS: frozenset({"ObjectHeldGoal", "Goal"})}),
     Item("reset_world_seed", "reset world/seed through the bridge", {}),
     Item("fleet_report", "the fleet report", {}, (FLEET_REPORT,)),
@@ -81,6 +103,11 @@ ITEMS = (
          (PLAN_SCHEMA,)),
     Item("envelope_schema", "the published task-envelope JSON schema",
          {CONTRACTS: frozenset({"task_envelope_json_schema"})}, (ENVELOPE_SCHEMA,)),
+    Item("autonomy", "the B7 skills find_object, watch_robot, locate_self, observe_object and fetch_object",
+         {CONTRACTS: frozenset({"SkillKind", "Action", "FindObject", "WatchRobot", "LocateSelf", "ObserveObject",
+                                "FetchObject", "ObjectPhrase", "PHRASE_PATTERN"}),
+          CATALOG: frozenset({"AUTONOMY_SKILLS", "normalize_phrase", "phrase_label", "found_object_id"})},
+         phases=("B7",)),
 )
 
 
@@ -431,8 +458,8 @@ def fleet_schema_lines(src):
     return [line.strip() for line in (src or "").splitlines() if "fleet-report" in line][:3]
 
 
-def decision_verdict(decisions_text, item_id):
-    match = re.search(rf"A9: contract {re.escape(item_id)}:\s*(.+)", decisions_text or "")
+def decision_verdict(decisions_text, item_id, phase="A9"):
+    match = re.search(rf"{re.escape(phase)}: contract {re.escape(item_id)}:\s*(.+)", decisions_text or "")
     return match.group(1).strip() if match else None
 
 
@@ -466,7 +493,7 @@ def _frozen_files(old, new, report):
             report.say(f"FROZEN  {rel} identical (sha256 {hashlib.sha256(a).hexdigest()[:16]}, {len(a)} bytes)")
 
 
-def _envelope(old_c, new_c, report):
+def _envelope(old_c, new_c, report, phase):
     old_top, new_top = top_level(old_c), top_level(new_c)
     for name in FROZEN_NAMES:
         a, b = old_top.get(name), new_top.get(name)
@@ -485,19 +512,19 @@ def _envelope(old_c, new_c, report):
     added, removed = sorted(set(new_k) - set(old_k)), sorted(set(old_k) - set(new_k))
     if removed:
         report.fail(f"SkillKind removed {removed}")
-    unexpected = [s for s in added if s not in SKILLKIND_ADDED]
+    unexpected = [s for s in added if s not in phase.skillkind_added]
     if unexpected:
         report.fail(f"SkillKind added {unexpected}")
     if not removed and not unexpected:
         report.say(f"ENVELOPE SkillKind += {', '.join(added)}" if added else "ENVELOPE SkillKind unchanged")
 
 
-def _outcomes(old_w, new_w, report):
+def _outcomes(old_w, new_w, report, phase):
     old_s, new_s = outcome_signatures(old_w), outcome_signatures(new_w)
     if old_s is None or new_s is None:
         report.fail(f"no FakeWorld.execute in the {'old' if old_s is None else 'new'} fake world")
         return None, None
-    for skill in ORIGINAL_SKILLS:
+    for skill in phase.frozen_skills:
         a, b = old_s.get(skill), new_s.get(skill)
         if not a or not b:
             report.fail(f"{skill}: no Outcome(...) in the {'old' if not a else 'new'} fake world")
@@ -515,7 +542,7 @@ def _outcomes(old_w, new_w, report):
     return old_s, new_s
 
 
-def _evidence(item, old, new, changes, sigs, report):
+def _evidence(item, old, new, changes, sigs, report, phase):
     """Lines that show what changed for one item, and any problem with it. Returns (detected, lines)."""
     lines, detected = [], False
     for rel, names in item.names.items():
@@ -546,9 +573,9 @@ def _evidence(item, old, new, changes, sigs, report):
             detected = True
             lines.append(f"  {rel} {'added' if a is None else 'removed' if b is None else 'changed'}")
     old_s, new_s = sigs
-    if item.id == "map_area" and new_s is not None:
+    if item.id == phase.new_skills_item and new_s is not None:
         for skill in sorted(set(new_s) - set(old_s or {})):
-            if skill in SKILLKIND_ADDED:
+            if skill in phase.skillkind_added:
                 detected = True
                 lines.append(f"  fake world {skill} (new skill):")
                 lines.extend(f"    {fmt_outcome(sig)}" for sig in sorted(new_s[skill], key=fmt_outcome))
@@ -596,37 +623,41 @@ def _check_envelope_schema(new, report, lines):
                      f"({len(kinds)})")
 
 
-def compare(old, new, decisions_text):
+def compare(old, new, decisions_text, phase="A9"):
+    phase = PHASES[phase]
+    items = [i for i in ITEMS if phase.id in i.phases]
     report = Report([], [])
+    report.say(f"PHASE {phase.id}: SkillKind may gain {sorted(phase.skillkind_added)}; frozen outcomes "
+               f"{', '.join(phase.frozen_skills)}")
     _frozen_files(old, new, report)
     old_c, new_c = old.read(CONTRACTS), new.read(CONTRACTS)
     if old_c is None or new_c is None:
         report.fail(f"{CONTRACTS} missing in {'old' if old_c is None else 'new'}")
     else:
-        _envelope(old_c, new_c, report)
-    sigs = _outcomes(old.read(FAKE_WORLD), new.read(FAKE_WORLD), report)
+        _envelope(old_c, new_c, report, phase)
+    sigs = _outcomes(old.read(FAKE_WORLD), new.read(FAKE_WORLD), report, phase)
 
     changes = {rel: {n: how for n, how in name_changes(old.read(rel), new.read(rel)).items()
                      if not (rel == CONTRACTS and n in FROZEN_NAMES)}
                for rel in (CONTRACTS, CATALOG)}
-    claimed = {rel: set().union(*(i.names.get(rel, frozenset()) for i in ITEMS)) for rel in changes}
+    claimed = {rel: set().union(*(i.names.get(rel, frozenset()) for i in items)) for rel in changes}
     for rel, names in changes.items():
         for name, how in names.items():
             if name not in claimed[rel]:
                 report.fail(f"unreviewed change in {rel}: {name} ({how})")
     if sigs[1] is not None:
-        for skill in sorted(set(sigs[1]) - set(sigs[0] or {}) - set(ORIGINAL_SKILLS) - SKILLKIND_ADDED):
+        for skill in sorted(set(sigs[1]) - set(sigs[0] or {}) - set(phase.frozen_skills) - phase.skillkind_added):
             report.fail(f"unreviewed new skill branch in {FAKE_WORLD}: {skill}")
 
-    for item in ITEMS:
-        detected, lines = _evidence(item, old, new, changes, sigs, report)
+    for item in items:
+        detected, lines = _evidence(item, old, new, changes, sigs, report, phase)
         if not detected:
             continue
         report.say(f"CHANGE {item.id}: {item.title}")
         report.lines.extend(lines)
-        verdict = decision_verdict(decisions_text, item.id)
+        verdict = decision_verdict(decisions_text, item.id, phase.id)
         if verdict is None:
-            report.fail(f"{item.id}: no DECISIONS.md line 'A9: contract {item.id}:'")
+            report.fail(f"{item.id}: no DECISIONS.md line '{phase.id}: contract {item.id}:'")
         else:
             report.say(f"  DECISIONS: {verdict}")
     report.say(f"CONTRACT_DIFF: {'PASS' if report.ok else 'FAIL'}"
@@ -641,6 +672,7 @@ def main(argv=None):
     parser.add_argument("new")
     parser.add_argument("--repo", default=os.environ.get("HIVE") or str(Path.home() / "hive_ws/src/hive"))
     parser.add_argument("--decisions", default=str(here / "DECISIONS.md"))
+    parser.add_argument("--phase", choices=sorted(PHASES), default="A9")
     args = parser.parse_args(argv)
     try:
         old, new = Source(args.old, args.repo), Source(args.new, args.repo)
@@ -648,8 +680,8 @@ def main(argv=None):
         print(f"CONTRACT_DIFF: ERROR {exc}")
         return 2
     decisions = Path(args.decisions).read_text() if Path(args.decisions).is_file() else ""
-    print(f"contract_diff: old={old.label} new={new.label} decisions={args.decisions}")
-    report = compare(old, new, decisions)
+    print(f"contract_diff: old={old.label} new={new.label} decisions={args.decisions} phase={args.phase}")
+    report = compare(old, new, decisions, args.phase)
     print("\n".join(report.lines))
     return 0 if report.ok else 1
 
