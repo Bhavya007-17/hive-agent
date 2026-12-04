@@ -143,10 +143,13 @@ say "===== d. the overlay made due (another body_digest): the mission recalibrat
 ok=1
 sed -i 's/^body_digest: .*/body_digest: "another-body-b3-gate"/' "$SELF"   # a string (a bare 000... reads as 0)
 run "$PY" "$HERE/b3_checks.py" pose "${START[@]}" >/dev/null
+mission d_recal turn:45
+grep -q "calibration due" "$OUT/d_recal.log" && grep -q "CALIBRATION: WRITTEN" "$OUT/d_recal.log" \
+  && say "the due calibration ran inside the mission, by itself" || { ok=0; say "d: no recalibration inside the mission"; }
+# each turn is judged from truth taken right before it (the calibration's own steps leave the robot turned a little)
+run "$PY" "$HERE/b3_checks.py" pose "${START[@]}" >/dev/null
 run "$PY" "$HERE/b3_checks.py" truth --out "$OUT/d_before.json"
 mission d_turns turn:90
-grep -q "calibration due" "$OUT/d_turns.log" && grep -q "CALIBRATION: WRITTEN" "$OUT/d_turns.log" \
-  && say "the due calibration ran inside the mission, by itself" || { ok=0; say "d: no recalibration inside the mission"; }
 run "$PY" "$HERE/b3_checks.py" truth --out "$OUT/d_after1.json"
 mission d_turn2 turn:-90
 run "$PY" "$HERE/b3_checks.py" truth --out "$OUT/d_after2.json"

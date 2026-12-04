@@ -141,11 +141,11 @@ def judge_wall(after, mission, n, margin, front_x):
 
 def judge_vo_lost(mission, n, after, after2):
     s = step_of(mission, n)
-    ok = say(s["status"] == "failed" and s["reason"] == "vo_lost", "g status", f"{s['step']}: {s['status']} "
+    ok = say(s["status"] == "failed" and s["reason"] == "vo_lost", "f status", f"{s['step']}: {s['status']} "
              f"({s['reason']}), VO had {s['achieved']}")
     still = max(abs(after["v_left"]), abs(after["v_right"])) < STOPPED_SPEED and \
         abs(after2["yaw"] - after["yaw"]) < math.radians(0.5)
-    ok &= say(still, "g stopped", f"wheels {after['v_left']:+.4f}/{after['v_right']:+.4f} m/s, then "
+    ok &= say(still, "f stopped", f"wheels {after['v_left']:+.4f}/{after['v_right']:+.4f} m/s, then "
               f"{math.degrees(after2['yaw'] - after['yaw']):+.2f} deg more (truth)")
     return ok
 
@@ -153,9 +153,9 @@ def judge_vo_lost(mission, n, after, after2):
 def judge_open_loop(before, after, mission, n):
     s = step_of(mission, n)
     true = dyaw_deg(before, after)
-    ok = say(s["mode"] == "open_loop" and s["status"] == "unverified" and s["achieved"] is None, "h label",
+    ok = say(s["mode"] == "open_loop" and s["status"] == "unverified" and s["achieved"] is None, "g label",
              f"{s['step']}: mode {s['mode']}, status {s['status']}, achieved {s['achieved']} (nothing measured it)")
-    say(True, "h truth", f"{s['step']}: the open-loop turn turned {true:+.2f} deg (truth; reported, not judged)")
+    say(True, "g truth", f"{s['step']}: the open-loop turn turned {true:+.2f} deg (truth; reported, not judged)")
     return ok
 
 
