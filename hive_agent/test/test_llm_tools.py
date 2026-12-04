@@ -111,3 +111,94 @@ def test_schema_problem_checks():
     assert lc.tool_schema_problem(schema, {"deg": 90}) is None
     assert lc.tool_schema_problem(schema, {}) and lc.tool_schema_problem(schema, {"deg": float("nan")})
     assert lc.tool_schema_problem(schema, {"deg": -361}) and lc.tool_schema_problem(schema, [])
+
+
+# ------------------------------------------------------------------ B4 laptop gate: Groq's tokens-per-minute 429
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+        self.slept = []
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.slept.append(s)
+        self.t += s
+
+
+def limited(wait):
+    return lc.RateLimited("POST /chat/completions returned HTTP 429: Rate limit reached ... tokens per minute", wait)
+
+
+def timed_call(fake, attempts=2, timeout_s=30.0):
+    log, clock = [], Clock()
+    out = lc.LlmClient(CFG, transport=fake, log=log.append, timeout_s=timeout_s, clock=clock,
+                       sleep=clock.sleep).call_tools(MESSAGES, TOOLS, attempts)
+    return out, log, clock
+
+
+def test_a_rate_limit_that_names_its_wait_is_waited_out_without_spending_an_attempt():
+    out, log, clock = timed_call(Fake(limited(7.66), limited(2.0), tool_reply("look", {})))
+    assert out.ok and out.source == "llm" and out.name == "look" and out.attempts == 1
+    assert clock.slept == [7.66, 2.0]
+    waits = [r["error"] for r in log if r.get("error")]
+    assert len(waits) == 2 and all("rate limited; waiting" in w for w in waits)
+
+
+def test_a_rate_limit_without_a_wait_or_past_the_calls_time_is_a_transport_error():
+    out, _, clock = timed_call(Fake(limited(None), limited(None)))
+    assert out.source == "invalid" and clock.slept == []
+    out, _, clock = timed_call(Fake(limited(45.0), limited(45.0)))        # the call's 30 s would run out
+    assert out.source == "invalid" and clock.slept == []
+
+
+def test_rate_limit_waits_are_bounded_per_call():
+    out, _, clock = timed_call(Fake(*[limited(0.0)] * (lc.RATE_WAITS_MAX + 2)), attempts=1, timeout_s=300.0)
+    assert out.source == "invalid" and len(clock.slept) == lc.RATE_WAITS_MAX
+    assert all(s >= lc.RATE_WAIT_MIN_S for s in clock.slept)             # a zero wait never hammers the endpoint
+
+
+def test_choose_waits_out_a_rate_limit_too():
+    clock = Clock()
+    answer = {"model": "test-model", "choices": [{"message": {"content": json.dumps(
+        {"option_id": "a", "rationale": "ok"})}, "finish_reason": "stop"}]}
+    options = [{"option_id": "a", "description": "first"}, {"option_id": "b", "description": "second"}]
+    choice = lc.LlmClient(CFG, transport=Fake(limited(3.0), answer), clock=clock, sleep=clock.sleep).choose(
+        options, {"x": 1}, fallback_id="b")
+    assert choice.source == "llm" and choice.option_id == "a" and clock.slept == [3.0]
+
+
+@pytest.mark.parametrize("headers, text, wait", [
+    ({"Retry-After": "7"}, "", 7.0),
+    ({}, "Rate limit reached ... Please try again in 7.66s. Need more tokens?", 7.66),
+    ({}, "Please try again in 1m2.5s.", 62.5),
+    ({}, "Please try again in 450ms.", 0.45),
+    ({"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}, "try again in 2s", 2.0),
+    ({}, "Rate limit reached", None),
+])
+def test_the_wait_comes_from_retry_after_or_the_message(headers, text, wait):
+    got = lc.retry_after_s(headers, text)
+    assert got == (None if wait is None else pytest.approx(wait))
+
+
+def test_http_json_raises_rate_limited_with_the_wait_and_without_the_key(monkeypatch):
+    import email.message
+    import io
+    import urllib.error
+    import urllib.request
+
+    class Opener:
+        def open(self, request, timeout):
+            hdrs = email.message.Message()
+            hdrs["Retry-After"] = "3"
+            raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", hdrs,
+                                         io.BytesIO(b'{"error": {"message": "limit for sk-secret-123"}}'))
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Opener())
+    with pytest.raises(lc.RateLimited) as caught:
+        lc.http_json(CFG, "/chat/completions", {"x": 1}, 5.0)
+    assert caught.value.retry_after_s == 3.0 and "sk-secret-123" not in str(caught.value)
+    assert isinstance(caught.value, lc.LlmError)
+

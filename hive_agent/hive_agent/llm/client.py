@@ -7,7 +7,8 @@ The options are generated and validated by our code; the model only picks one. I
 schema whose option_id is an enum of exactly those ids, then validated with pydantic (unknown keys refused). One
 repair attempt (the validation error is sent back), then the deterministic fallback the caller names. A transport
 error, a missing configuration or a second invalid answer all end in the fallback, labelled `fallback`, never as
-an LLM choice. Logged per call: model id (as the endpoint reports it), sha256 of the request messages, latency,
+an LLM choice. B4: an HTTP 429 that names its wait (Retry-After, or "try again in 7.66s" in its message) is waited
+out and sent again within the call's time, at most RATE_WAITS_MAX times; it spends no attempt. Logged per call: model id (as the endpoint reports it), sha256 of the request messages, latency,
 token counts. The API key is sent only in the Authorization header and redacted from every logged text.
 
 Config (process environment first, then <repo>/.env): HIVE_AGENT_LLM_BASE_URL, HIVE_AGENT_LLM_MODEL (both needed,
@@ -66,6 +67,35 @@ PROMPTS = {"choose": (PROMPT_VERSION, SYSTEM_PROMPT), "explore": ("hive-agent-ex
 
 class LlmError(Exception):
     """A configuration or transport problem (its text never holds the key)."""
+
+
+class RateLimited(LlmError):
+    """HTTP 429. retry_after_s: the wait the endpoint named (Retry-After or its message), None when it named none."""
+
+    def __init__(self, message, retry_after_s=None):
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+
+
+RATE_WAITS_MAX = 4      # B4: 429 waits per call (Groq's free tier: 8000 tokens per minute, ~2.3k per agent decision)
+RATE_WAIT_MIN_S = 1.0   # a 429 that asks for no wait is still not sent again at once
+_TRY_AGAIN = re.compile(r"try again in (?:(\d+)m)?(\d+(?:\.\d+)?)(ms|s)\b")
+
+
+def retry_after_s(headers, text):
+    """Seconds a 429 asks to wait: its Retry-After header (delta seconds), else "try again in [1m]2.5s|450ms" in
+    its body; None when it names none."""
+    value = headers.get("Retry-After") if headers is not None else None
+    if value is not None:
+        try:
+            return max(0.0, float(value))
+        except ValueError:
+            pass   # an HTTP date: the message may still name the wait
+    m = _TRY_AGAIN.search(text or "")
+    if m is None:
+        return None
+    amount = float(m.group(2))
+    return int(m.group(1) or 0) * 60 + (amount / 1000 if m.group(3) == "ms" else amount)
 
 
 @dataclass(frozen=True)
@@ -174,9 +204,9 @@ def http_json(cfg, path, payload, timeout):
                                      headers=headers, method="POST")
     try:
         with urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout) as resp:
-            status, raw = resp.status, resp.read()
+            status, raw, resp_headers = resp.status, resp.read(), resp.headers
     except urllib.error.HTTPError as exc:
-        status = exc.code
+        status, resp_headers = exc.code, exc.headers
         try:
             raw = exc.read()
         except (OSError, http.client.HTTPException):
@@ -185,6 +215,9 @@ def http_json(cfg, path, payload, timeout):
         reason = getattr(exc, "reason", exc)
         raise LlmError(redact(f"POST {path}: {type(exc).__name__}: {reason}", cfg.api_key)) from None
     text = raw.decode("utf-8", errors="replace")
+    if status == 429:
+        raise RateLimited(redact(f"POST {path} returned HTTP 429: {text[:200]}", cfg.api_key),
+                          retry_after_s(resp_headers, text))
     if status != 200:
         raise LlmError(redact(f"POST {path} returned HTTP {status}: {text[:200]}", cfg.api_key))
     try:
@@ -218,13 +251,34 @@ def _content(reply):
 
 
 class LlmClient:
-    def __init__(self, config, *, transport=http_json, timeout_s=DEFAULT_TIMEOUT_S, log=None, clock=time.monotonic):
+    def __init__(self, config, *, transport=http_json, timeout_s=DEFAULT_TIMEOUT_S, log=None, clock=time.monotonic,
+                 sleep=time.sleep):
         """timeout_s bounds one choice: its repair attempt gets only the time the first attempt left."""
         self.config = config
         self._transport = transport
         self._timeout = timeout_s
         self._log = log or (lambda record: None)
         self._clock = clock
+        self._sleep = sleep
+
+    def _send(self, body, deadline, note):
+        """The endpoint's reply to body. A 429 naming its wait is waited out (at least RATE_WAIT_MIN_S) and sent
+        again while the deadline leaves room, at most RATE_WAITS_MAX times, note(text) logging each wait; any other
+        LlmError, a 429 naming no wait or a wait past the deadline raises."""
+        waits = 0
+        while True:
+            try:
+                return self._transport(self.config, "/chat/completions", body, deadline - self._clock())
+            except RateLimited as exc:
+                if exc.retry_after_s is None or waits >= RATE_WAITS_MAX:
+                    raise
+                wait = max(exc.retry_after_s, RATE_WAIT_MIN_S)
+                if self._clock() + wait + RATE_WAIT_MIN_S >= deadline:
+                    raise
+                waits += 1
+                note(f"rate limited; waiting {wait:.2f} s as the endpoint asked ({waits} of {RATE_WAITS_MAX}): "
+                     f"{exc}")
+                self._sleep(wait)
 
     @property
     def configured(self):
@@ -268,7 +322,8 @@ class LlmClient:
                     **self.config.extra_body}
             started = time.perf_counter()
             try:
-                reply = self._transport(self.config, "/chat/completions", body, remaining)
+                reply = self._send(body, deadline, lambda text: self._record(
+                    version, attempt, prompt_sha, None, None, None, None, redact(f"attempt {attempt}: {text}", secret)))
             except LlmError as exc:
                 errors.append(redact(str(exc), secret))
                 self._record(version, attempt, prompt_sha, None, None,
@@ -344,7 +399,8 @@ class LlmClient:
                     "parallel_tool_calls": False, **self.config.extra_body}
             started = time.perf_counter()
             try:
-                reply = self._transport(self.config, "/chat/completions", body, remaining)
+                reply = self._send(body, deadline, lambda text: self._record_tool(
+                    attempt, prompt_sha, None, None, None, None, redact(f"attempt {attempt}: {text}", secret)))
             except LlmError as exc:
                 errors.append(redact(f"attempt {attempt}: {exc}", secret))
                 self._record_tool(attempt, prompt_sha, None, None,
