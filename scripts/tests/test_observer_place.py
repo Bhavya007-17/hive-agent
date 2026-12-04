@@ -165,7 +165,7 @@ def refused(**kw):
 
 
 def test_an_unknown_footprint_is_refused_not_ready():
-    assert "not_ready" in refused(profile="desktop")  # robots/gripper_01.yaml: body.length_m unknown
+    assert "not_ready" in refused(profile="desktop")  # the desktop still lacks the observer's measured values
 
 
 @pytest.mark.parametrize("kw,text", [
@@ -207,7 +207,9 @@ def test_the_laptop_observer_parks_in_work_area_not_at_lidar_post():
     assert any(p[1] > 2.0 for p in rows["lidar_post"]["hidden_at"])  # the pickup approach
     assert doc["best"]["ends_visible"] and not rows["lidar_post"]["ends_visible"]
     assert doc["coast_m"] == pytest.approx(5 / 7.2 * 0.8 * 0.3)  # coast_scans / lidar rate * RPP cruise
-    assert doc["route_clearance_m"] == pytest.approx(math.hypot(0.13, 0.11) * 2 + op.ROUTE_MARGIN_M)
+    # the tracked gripper's and the observer's half-diagonals (URDF footprints, 0.2785 and 0.2635 x 0.167)
+    assert doc["route_clearance_m"] == pytest.approx(math.hypot(0.2785 / 2, 0.167 / 2) + math.hypot(0.2635 / 2, 0.167 / 2)
+                                                     + op.ROUTE_MARGIN_M)
 
 
 def test_the_cli_prints_the_ranking_best_first(capsys, tmp_path):

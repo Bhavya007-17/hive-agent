@@ -23,11 +23,6 @@ facts:
     evidence:
       class: emulated
       note: "ASSUMED: the emulator publishes none; the real bridge publishes /ros_data and /esp_data (robots/gripper_01.measured.yaml)"
-  body.length_m:
-    value: 0.26
-    evidence: {class: emulated, note: "ASSUMED: footprint length, centred on the axle midpoint"}
-  body.width_m: {value: 0.22, evidence: {class: emulated, note: "ASSUMED: footprint width"}}
-  body.height_m: {value: 0.11, evidence: {class: emulated, note: "ASSUMED: body height"}}
   body.color_rgb: {value: [90, 50, 50], evidence: {class: emulated, note: "ASSUMED: dark red in other cars' images"}}
   gripper.node: {value: gripper_node, evidence: {class: emulated, note: "ASSUMED: node name of the gripper driver"}}
   gripper.starts_open: {value: true, evidence: {class: emulated, note: "ASSUMED: jaws open at power-up"}}

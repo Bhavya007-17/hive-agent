@@ -238,9 +238,19 @@ def test_precheck_refuses_an_area_that_is_not_set_up(root):
     assert problem[0] == "not_ready" and "yard is not in perception.map_area.areas (arena)" in problem[1], problem
 
 
-def test_precheck_refuses_an_unknown_footprint(root):
-    """The desktop body (no emulated overlay) has no footprint until measured: never a default number."""
-    problem = precheck(env_of(root, profile="desktop"))
+def test_precheck_refuses_an_unknown_footprint(root, tmp_path):
+    """A body without a footprint is refused: never a default number. (B3: the real cars' footprints come from their
+    URDFs; this copy of robots/ leaves lidar_01's length unknown.)"""
+    import yaml
+    robots = tmp_path / "robots"
+    shutil.copytree(REPO / "robots", robots)
+    path = robots / f"{LIDAR}.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["body"] = {**data["body"], "length_m": {"value": None, "evidence": {"class": "unknown"}}}
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    env = base.SkillEnv(robot_id=LIDAR, body=load_body(robots, LIDAR, "desktop"), profile="desktop", root=root,
+                        llm_config=None, llm_transport=None)
+    problem = precheck(env)
     assert problem[0] == "not_ready" and "body.length_m" in problem[1] and "unknown" in problem[1], problem
 
 

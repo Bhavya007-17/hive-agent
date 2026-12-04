@@ -1195,8 +1195,17 @@ def test_car_params_finds_the_floor_fact_unknown_then_reads_its_value(tmp_path):
 
 DRIVE_BODY_UNKNOWN = (
     "drive.pwm_start", "drive.pwm_dead", "drive.top_speed_mps", "drive.left_gain", "drive.right_gain",
-    "drive.motor_time_constant_s", "body.length_m", "body.width_m", "body.height_m", "body.color_rgb",
+    "drive.motor_time_constant_s", "body.color_rgb",
 )
+# B3 2026-12-04: the footprints inferred from the user's final-design URDFs (hive_description/urdf/)
+URDF_BODY = {
+    "camera_01": {"body.length_m": ("inferred", 0.2104), "body.width_m": ("inferred", 0.167),
+                  "body.height_m": ("inferred", 0.0855)},
+    "lidar_01": {"body.length_m": ("inferred", 0.2635), "body.width_m": ("inferred", 0.167),
+                 "body.height_m": ("inferred", 0.0955)},
+    "gripper_01": {"body.length_m": ("inferred", 0.2785), "body.width_m": ("inferred", 0.167),
+                   "body.height_m": ("inferred", 0.0855)},
+}
 TWIST = {"drive.cmd_topic": "/cmd_vel", "drive.cmd_type": "geometry_msgs/msg/Twist"}
 # B1: read in each car's own repo (cam-bot-ws, gripper-bot-ws), the same bridge as lid-bot-ws's
 CAR_BRIDGE_DECLARED = {
@@ -1261,6 +1270,8 @@ SPEC_BODY = {
 # The phase text (A2): what each body offers and its skills' requirements. A4: the camera skills run check_fresh
 # first. rate_hz (the freshness bound) is not a requirement: on the desktop only the emulated overlay knows it, and
 # a desktop body needing an emulated value does not load; the skill precheck rejects not_ready while it is unknown.
+SPEC_BODY = {rid: {**spec, **URDF_BODY.get(rid, {})} for rid, spec in SPEC_BODY.items()}
+
 SPEC_GROUPS = {
     "camera_01": (["camera", "depth"], ["drive"],
                   ["read", "check_fresh", "snapshot", "timed_move", "stop", "wait", "behavior"],  # B3: + behavior
@@ -1290,18 +1301,18 @@ SPEC_GROUPS = {
 }
 
 
-def drive_overlay(pwm_start, pwm_dead, top, left, right, tau, height, rgb):
+def drive_overlay(pwm_start, pwm_dead, top, left, right, tau, rgb):
+    # B3: no footprint here any more: the body files carry the URDFs' (an overlay may only fill an unknown fact)
     return {
         "drive.pwm_start": pwm_start, "drive.pwm_dead": pwm_dead, "drive.top_speed_mps": top, "drive.left_gain": left,
-        "drive.right_gain": right, "drive.motor_time_constant_s": tau, "body.length_m": 0.26, "body.width_m": 0.22,
-        "body.height_m": height, "body.color_rgb": rgb,
+        "drive.right_gain": right, "drive.motor_time_constant_s": tau, "body.color_rgb": rgb,
     }
 
 
 # TASK_config.md section 4, "Emulated overlays": robot -> {key: value}.
 SPEC_EMULATED = {
     "camera_01": {
-        **drive_overlay(62, 38, 0.46, 0.97, 1.0, 0.15, 0.11, [60, 60, 65]), "drive.debug_topics": [],
+        **drive_overlay(62, 38, 0.46, 0.97, 1.0, 0.15, [60, 60, 65]), "drive.debug_topics": [],
         "camera.node": "camera_node", "camera.frame_id": "camera", "camera.qos_depth": 10, "camera.width": 640,
         "camera.height": 480, "camera.encoding": "rgb8", "camera.rate_hz": 5.0, "camera.hfov_deg": 69.0,
         "camera.mount_x_m": 0.10, "camera.mount_z_m": 0.12, "camera.pitch_down_deg": 12.0, "camera.roll_deg": 0.0,
@@ -1315,12 +1326,12 @@ SPEC_EMULATED = {
         "depth.registered_info_topic": "/camera/camera/depth/camera_info",
     },
     "lidar_01": {
-        **drive_overlay(60, 40, 0.45, 1.0, 0.98, 0.15, 0.14, [50, 55, 90]),
+        **drive_overlay(60, 40, 0.45, 1.0, 0.98, 0.15, [50, 55, 90]),
         "lidar.rate_hz": 7.2, "lidar.sample_rate_hz": 2000.0, "lidar.min_detect_m": 0.15, "lidar.noise_sigma_m": 0.015,
         "lidar.dropout_prob": 0.01, "lidar.mount_x_m": 0.0, "lidar.mount_y_m": 0.0, "lidar.mount_yaw_rad": math.pi,
     },
     "gripper_01": {
-        **drive_overlay(58, 36, 0.44, 1.0, 0.97, 0.18, 0.11, [90, 50, 50]), "drive.debug_topics": [],
+        **drive_overlay(58, 36, 0.44, 1.0, 0.97, 0.18, [90, 50, 50]), "drive.debug_topics": [],
         "gripper.node": "gripper_node", "gripper.starts_open": True,  # B1: gripper.qos_depth is declared
         "gripper.actuation_s": 0.4, "gripper.jaw_x_min_m": 0.13, "gripper.jaw_x_max_m": 0.21,
         "gripper.jaw_half_width_m": 0.045,

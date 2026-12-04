@@ -1,0 +1,255 @@
+<?xml version='1.0' encoding='utf-8'?>
+<robot name="hive_gripper_car">
+  <!--Provisional drivetrain placement from shared bracket CAD and installed TT motor photo. Confirm shaft centers and wheel dimensions on hardware.-->
+  <link name="base_link">
+    <visual>
+      <geometry>
+        <mesh filename="package://hive_description/meshes/gripper_chassis.stl" />
+      </geometry>
+      <material name="gripper_chassis">
+        <color rgba="0.44 0.51 0.55 1" />
+      </material>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="package://hive_description/meshes/gripper_chassis.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="gripper_base_link">
+    <visual>
+      <geometry>
+        <mesh filename="package://hive_description/meshes/gripper_base.stl" />
+      </geometry>
+      <material name="gripper_base">
+        <color rgba="0.16 0.54 0.56 1" />
+      </material>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="package://hive_description/meshes/gripper_base.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="gripper_base_link_joint" type="fixed">
+    <parent link="base_link" />
+    <child link="gripper_base_link" />
+    <origin xyz="0.076 0 -0.005" rpy="0 0 0" />
+  </joint>
+  <link name="gripper_jaw_a_link">
+    <visual>
+      <geometry>
+        <mesh filename="package://hive_description/meshes/gripper_jaw_a.stl" />
+      </geometry>
+      <material name="gripper_jaw_a">
+        <color rgba="0.86 0.45 0.18 1" />
+      </material>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="package://hive_description/meshes/gripper_jaw_a.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="gripper_jaw_a_link_joint" type="fixed">
+    <parent link="gripper_base_link" />
+    <child link="gripper_jaw_a_link" />
+    <origin xyz="0 0 0" rpy="0 0 0" />
+  </joint>
+  <link name="gripper_jaw_b_link">
+    <visual>
+      <geometry>
+        <mesh filename="package://hive_description/meshes/gripper_jaw_b.stl" />
+      </geometry>
+      <material name="gripper_jaw_b">
+        <color rgba="0.86 0.45 0.18 1" />
+      </material>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="package://hive_description/meshes/gripper_jaw_b.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="gripper_jaw_b_link_joint" type="fixed">
+    <parent link="gripper_base_link" />
+    <child link="gripper_jaw_b_link" />
+    <origin xyz="0 0 0" rpy="0 0 0" />
+  </joint>
+  <link name="gripper_pinion_link">
+    <visual>
+      <geometry>
+        <mesh filename="package://hive_description/meshes/gripper_pinion.stl" />
+      </geometry>
+      <material name="gripper_pinion">
+        <color rgba="0.14 0.16 0.19 1" />
+      </material>
+    </visual>
+    <collision>
+      <geometry>
+        <mesh filename="package://hive_description/meshes/gripper_pinion.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="gripper_pinion_link_joint" type="fixed">
+    <parent link="gripper_base_link" />
+    <child link="gripper_pinion_link" />
+    <origin xyz="-0.004 0 0" rpy="0 0 0" />
+  </joint>
+  <link name="left_motor_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <box size="0.045 0.020 0.022" />
+      </geometry>
+      <material name="left_motor_link_1">
+        <color rgba="0.96 0.72 0.04 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <box size="0.045 0.020 0.022" />
+      </geometry>
+    </collision>
+    <visual>
+      <origin xyz="0.0345 0 0" rpy="0 1.57079633 0" />
+      <geometry>
+        <cylinder radius="0.010" length="0.025" />
+      </geometry>
+      <material name="left_motor_link_3">
+        <color rgba="0.63 0.66 0.68 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0.0345 0 0" rpy="0 1.57079633 0" />
+      <geometry>
+        <cylinder radius="0.010" length="0.025" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_motor_link_joint" type="fixed">
+    <parent link="base_link" />
+    <child link="left_motor_link" />
+    <origin xyz="-0.114 0.045 -0.023" rpy="0 0 0" />
+  </joint>
+  <link name="left_wheel_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="1.57079633 0 0" />
+      <geometry>
+        <cylinder radius="0.0325" length="0.026" />
+      </geometry>
+      <material name="left_wheel_link_1">
+        <color rgba="0.12 0.14 0.16 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="1.57079633 0 0" />
+      <geometry>
+        <cylinder radius="0.0325" length="0.026" />
+      </geometry>
+    </collision>
+    <visual>
+      <origin xyz="0 -0.013 0" rpy="1.57079633 0 0" />
+      <geometry>
+        <cylinder radius="0.024" length="0.001" />
+      </geometry>
+      <material name="left_wheel_link_3">
+        <color rgba="0.96 0.72 0.04 1" />
+      </material>
+    </visual>
+    <visual>
+      <origin xyz="0 0.013 0" rpy="1.57079633 0 0" />
+      <geometry>
+        <cylinder radius="0.024" length="0.001" />
+      </geometry>
+      <material name="left_wheel_link_4">
+        <color rgba="0.96 0.72 0.04 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="left_wheel_link_joint" type="continuous">
+    <parent link="left_motor_link" />
+    <child link="left_wheel_link" />
+    <origin xyz="-0.011 0.025 0" rpy="0 0 0" />
+    <axis xyz="0 1 0" />
+  </joint>
+  <link name="right_motor_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <box size="0.045 0.020 0.022" />
+      </geometry>
+      <material name="right_motor_link_1">
+        <color rgba="0.96 0.72 0.04 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <box size="0.045 0.020 0.022" />
+      </geometry>
+    </collision>
+    <visual>
+      <origin xyz="0.0345 0 0" rpy="0 1.57079633 0" />
+      <geometry>
+        <cylinder radius="0.010" length="0.025" />
+      </geometry>
+      <material name="right_motor_link_3">
+        <color rgba="0.63 0.66 0.68 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0.0345 0 0" rpy="0 1.57079633 0" />
+      <geometry>
+        <cylinder radius="0.010" length="0.025" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_motor_link_joint" type="fixed">
+    <parent link="base_link" />
+    <child link="right_motor_link" />
+    <origin xyz="-0.114 -0.045 -0.023" rpy="0 0 0" />
+  </joint>
+  <link name="right_wheel_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="1.57079633 0 0" />
+      <geometry>
+        <cylinder radius="0.0325" length="0.026" />
+      </geometry>
+      <material name="right_wheel_link_1">
+        <color rgba="0.12 0.14 0.16 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="1.57079633 0 0" />
+      <geometry>
+        <cylinder radius="0.0325" length="0.026" />
+      </geometry>
+    </collision>
+    <visual>
+      <origin xyz="0 -0.013 0" rpy="1.57079633 0 0" />
+      <geometry>
+        <cylinder radius="0.024" length="0.001" />
+      </geometry>
+      <material name="right_wheel_link_3">
+        <color rgba="0.96 0.72 0.04 1" />
+      </material>
+    </visual>
+    <visual>
+      <origin xyz="0 0.013 0" rpy="1.57079633 0 0" />
+      <geometry>
+        <cylinder radius="0.024" length="0.001" />
+      </geometry>
+      <material name="right_wheel_link_4">
+        <color rgba="0.96 0.72 0.04 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="right_wheel_link_joint" type="continuous">
+    <parent link="right_motor_link" />
+    <child link="right_wheel_link" />
+    <origin xyz="-0.011 -0.025 0" rpy="0 0 0" />
+    <axis xyz="0 1 0" />
+  </joint>
+</robot>

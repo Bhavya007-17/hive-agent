@@ -207,7 +207,7 @@ def test_behavior_config_due_then_calibrated(repo):
     assert cfg["calibrated"] and cfg["self"]["floor"]["w_radps"] == 1.2
     assert cfg["self"]["cruise"]["v_mps"] == 0.19 and cfg["self"]["cruise"]["w_radps"] == 1.46   # the low levels
     assert cfg["bumper"]["basis"] == "corridor"          # the emulated footprint is known on the laptop
-    assert cfg["bumper"]["front_offset_m"] == pytest.approx(0.26 / 2 - 0.10)
+    assert cfg["bumper"]["front_offset_m"] == pytest.approx(0.2104 / 2 - 0.10)   # the URDF's length, emulated mount
 
 
 def test_behavior_config_refuses_a_body_without_depth():

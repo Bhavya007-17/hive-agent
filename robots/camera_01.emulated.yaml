@@ -23,11 +23,6 @@ facts:
     evidence:
       class: emulated
       note: "ASSUMED: the emulator publishes none; the real bridge publishes /ros_data and /esp_data (robots/camera_01.measured.yaml)"
-  body.length_m:
-    value: 0.26
-    evidence: {class: emulated, note: "ASSUMED: footprint length, centred on the axle midpoint"}
-  body.width_m: {value: 0.22, evidence: {class: emulated, note: "ASSUMED: footprint width"}}
-  body.height_m: {value: 0.11, evidence: {class: emulated, note: "ASSUMED: body height"}}
   body.color_rgb: {value: [60, 60, 65], evidence: {class: emulated, note: "ASSUMED: dark grey in other cars' images"}}
   camera.node: {value: camera_node, evidence: {class: emulated, note: "ASSUMED: node name of the camera driver"}}
   camera.frame_id: {value: camera, evidence: {class: emulated, note: "ASSUMED: header.frame_id of the images"}}

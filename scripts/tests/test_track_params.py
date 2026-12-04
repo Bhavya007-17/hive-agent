@@ -69,13 +69,21 @@ def test_an_observer_without_slam_is_refused(tmp_path):
 ])
 def test_an_unknown_fact_the_tracker_needs_is_refused_not_ready(tmp_path, robot, key):
     root = copy_root(tmp_path)
-    edit_yaml(root / "robots" / f"{robot}.emulated.yaml", drop_fact(key))
+    if key.startswith("body."):   # B3: the footprints are the URDFs' (the body file), not the emulator's
+        name = key.split(".", 1)[1]
+        edit_yaml(root / "robots" / f"{robot}.yaml",
+                  lambda d: {**d, "body": {**d["body"], name: {"value": None, "evidence": {"class": "unknown"}}}})
+    else:
+        edit_yaml(root / "robots" / f"{robot}.emulated.yaml", drop_fact(key))
     text = refused(root)
     assert f"{robot}: {key} is unknown" in text and "not_ready" in text
 
 
-def test_the_desktop_gripper_without_a_measured_footprint_is_refused():
-    assert "gripper_01: body.length_m is unknown" in refused(REPO, profile="desktop")
+def test_the_desktop_gripper_footprint_is_the_urdfs_and_is_not_what_is_refused():
+    """B3: the real gripper car's footprint is inferred from its final-design URDF; what the desktop still lacks is
+    the observer's LiDAR noise."""
+    text = refused(REPO, profile="desktop")
+    assert "gripper_01: body.length_m" not in text and "lidar_01: lidar.noise_sigma_m is unknown" in text
 
 
 def test_an_arena_without_a_tracked_navigate_to_policy_is_refused(tmp_path):
@@ -109,7 +117,7 @@ def test_the_laptop_gripper_builds_and_its_localizer_accepts_it():
     assert doc["observer"]["id"] == "lidar_01" and doc["observer"]["domain_id"] == 43
     assert doc["observer"]["scan_topic"] == "/scan" and doc["observer"]["base_frame"] == "base_footprint"
     assert doc["observer"]["lidar_frame"] == "laser"
-    assert doc["tracked_box"] == {"length_m": 0.26, "width_m": 0.22}
+    assert doc["tracked_box"] == {"length_m": 0.2785, "width_m": 0.167}
     assert doc["boundary"] == {"x_min": 0.0, "y_min": 0.0, "x_max": 4.0, "y_max": 3.0}
     t = doc["tracking"]
     assert (t["scan_rate_hz"], t["noise_sigma_m"], t["coast_scans"], t["sigma_max_m"]) == (7.2, 0.015, 5, 0.08)
@@ -120,7 +128,7 @@ def test_the_laptop_gripper_builds_and_its_localizer_accepts_it():
     # (cited from the car repo), the base frames inferred (frames of ours)
     assert {v["evidence"] for v in doc["inputs"].values()} == {"emulated", "inferred", "declared"}
     assert doc["inputs"]["lidar_01.lidar.frame_id"]["evidence"] == "declared"
-    assert doc["inputs"]["gripper_01.body.length_m"] == {"value": 0.26, "evidence": "emulated"}
+    assert doc["inputs"]["gripper_01.body.length_m"] == {"value": 0.2785, "evidence": "inferred"}
     p = localizer_core.params_from_dict(doc)
     assert p.tracked_id == "gripper_01" and p.observer_id == "lidar_01"
     assert p.track.coast_s == pytest.approx(5 / 7.2) and p.strip_m == pytest.approx(1.5 * 0.25 * 0.3)

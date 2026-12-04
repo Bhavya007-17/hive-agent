@@ -6,3 +6,8 @@ This repository includes third-party code under its own license:
   ros2_ws/src/synapse_explore/synapse_explore/frontiers.py, commit 6f7b7840e2b3345f66412a0fb800f294cb94667c),
   Copyright 2025 PlaiPin, licensed under the Apache License, Version 2.0
   (http://www.apache.org/licenses/LICENSE-2.0). Modified: a license header added; the code is unchanged.
+
+- hive_description/meshes/gripper_*.stl (the rack-and-pinion gripper of the gripper car's URDF): based on PapaBravo's
+  "Rack & Pinion Robotic Gripper / Jaw" (https://www.printables.com/model/403482-rack-pinion-robotic-gripper-jaw),
+  licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Modified: exported from the Hive
+  assembly, repositioned into URDF link frames and rescaled to metres (hive_description/README.md).

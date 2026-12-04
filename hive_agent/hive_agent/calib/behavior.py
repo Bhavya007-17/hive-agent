@@ -68,7 +68,13 @@ def behavior_config(root, robot_id: str, profile: str, now=None) -> dict:
         return None if fact is None else fact.value
 
     caps = {"v_max_mps": float(body.safety["v_max_mps"]), "w_max_radps": float(body.safety["w_max_radps"])}
-    width, length, mount_x = value("body.width_m"), value("body.length_m"), value("camera.mount_x_m")
+    width, length = value("body.width_m"), value("body.length_m")
+    # the body's front ahead of the camera, for the emulator's footprint only: centred on the axle midpoint with an
+    # emulated camera mount (length / 2 - mount_x). The real cars' URDFs put the axle near the rear (0.18-0.25 m
+    # behind the front) and calibrate's camera.mount_x_m is the pivot geometry's effective offset, not the mount;
+    # with no such mount in the body (base) the bumper keeps the camera as the front (from_camera; on the camera
+    # car's URDF the D435 sits on the frontmost face)
+    mount_x = base.facts["camera.mount_x_m"].value if "camera.mount_x_m" in base.facts else None
     front = None if length is None or mount_x is None else round(length / 2 - mount_x, 4)
     cfg = {
         "schema": SCHEMA, "robot_id": robot_id, "profile": profile, "body_digest": base.digest,

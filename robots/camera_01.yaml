@@ -13,9 +13,29 @@ sources:
 identity: {robot_id: camera_01, name: camera RC car}
 morphology: wheeled_ground
 body:
-  length_m: {value: null, evidence: {class: unknown}}
-  width_m: {value: null, evidence: {class: unknown}}
-  height_m: {value: null, evidence: {class: unknown}}
+  # 2026-12-04: the final-design URDF (hive_description/urdf/hive_camera_car.urdf, the user's; they confirmed it is the final design), its meshes
+  # and wheel cylinders in base_link (+x forward, +y left, +z up); the axle midpoint is at x -0.125, near the rear
+  length_m:
+    value: 0.2104
+    evidence:
+      class: inferred
+      note: >-
+        the x extent of hive_description/urdf/hive_camera_car.urdf: the 65 mm wheels' rear at -0.1575 m to the camera crossplate's forward face at 0.0529 m in
+        base_link; the D435 on that face is not in the model and adds to the front
+  width_m:
+    value: 0.167
+    evidence:
+      class: inferred
+      note: >-
+        the y extent of hive_description/urdf/hive_camera_car.urdf: the tyres' outer faces at +-0.0835 m (wheel centres +-0.070 m, the 140 mm
+        track; tyres 26 mm wide); the printed parts span +-0.060 m
+  height_m:
+    value: 0.0855
+    evidence:
+      class: inferred
+      note: >-
+        the top of the printed brackets in hive_description/urdf/hive_camera_car.urdf (0.03 m in base_link) above the wheels' bottom (-0.0555 m: wheel centres
+        at -0.023 m, radius 0.0325 m), the floor when the car stands on its wheels; the D435 on that face is not in the model and adds to the front
   color_rgb: {value: null, evidence: {class: unknown}}
 sensors:
   - id: camera

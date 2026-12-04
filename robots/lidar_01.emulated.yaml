@@ -18,11 +18,6 @@ facts:
   drive.motor_time_constant_s:
     value: 0.15
     evidence: {class: emulated, note: "ASSUMED: first-order lag of wheel speed"}
-  body.length_m:
-    value: 0.26
-    evidence: {class: emulated, note: "ASSUMED: footprint length, centred on the axle midpoint"}
-  body.width_m: {value: 0.22, evidence: {class: emulated, note: "ASSUMED: footprint width"}}
-  body.height_m: {value: 0.14, evidence: {class: emulated, note: "ASSUMED: body height including the lidar"}}
   body.color_rgb: {value: [50, 55, 90], evidence: {class: emulated, note: "ASSUMED: dark blue in other cars' images"}}
   lidar.rate_hz: {value: 7.2, evidence: {class: emulated, note: "ASSUMED: scans per second (plan A0E: about 7 Hz)"}}
   lidar.sample_rate_hz:

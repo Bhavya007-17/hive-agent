@@ -46,6 +46,19 @@ def unknown_fact(key):
     return lambda d: {**d, "facts": {k: v for k, v in d["facts"].items() if k != key}}
 
 
+def unknown_body(key):
+    """A change of a body file that leaves its body.<name> fact unknown (B3: the footprints come from the URDFs)."""
+    name = key.split(".", 1)[1]
+    return lambda d: {**d, "body": {**d["body"], name: {"value": None, "evidence": {"class": "unknown"}}}}
+
+
+def make_unknown(root, robot, key):
+    if key.startswith("body."):
+        edit_yaml(root / "robots" / f"{robot}.yaml", unknown_body(key))
+    else:
+        edit_yaml(root / "robots" / f"{robot}.emulated.yaml", unknown_fact(key))
+
+
 # ---------------------------------------------------------------- refusals first
 
 UNKNOWN = ["lidar.mount_x_m", "lidar.mount_yaw_rad", "body.length_m", "body.width_m", "lidar.rate_hz",
@@ -56,7 +69,7 @@ UNKNOWN = ["lidar.mount_x_m", "lidar.mount_yaw_rad", "body.length_m", "body.widt
 @pytest.mark.parametrize("key", UNKNOWN)
 def test_an_unknown_fact_the_stack_needs_is_refused(tmp_path, key):
     root = copy_root(tmp_path)
-    edit_yaml(root / "robots" / "lidar_01.emulated.yaml", unknown_fact(key))
+    make_unknown(root, "lidar_01", key)
     with pytest.raises(nav_params.NavParamsError) as info:
         nav_params.build(root, "lidar_01", "laptop")
     print("REJECTED: " + str(info.value))
@@ -205,7 +218,7 @@ def test_planner_allows_unknown_and_costmaps_use_the_body_footprint(built):
     for name in ("local_costmap", "global_costmap"):
         cm = nav[name][name]["ros__parameters"]
         assert cm["robot_base_frame"] == "base_footprint" and "robot_radius" not in cm
-        assert json.loads(cm["footprint"]) == [[0.13, 0.11], [0.13, -0.11], [-0.13, -0.11], [-0.13, 0.11]]
+        assert json.loads(cm["footprint"]) == [[0.13175, 0.0835], [0.13175, -0.0835], [-0.13175, -0.0835], [-0.13175, 0.0835]]
     assert nav["global_costmap"]["global_costmap"]["ros__parameters"]["track_unknown_space"] is True
     vs = nav["velocity_smoother"]["ros__parameters"]
     assert vs["max_velocity"] == [0.3, 0.0, 2.0] and vs["feedback"] == "OPEN_LOOP"
@@ -305,7 +318,7 @@ def test_a_track_folder_that_is_not_this_cars_localizer_run_is_refused(tmp_path,
 @pytest.mark.parametrize("key", ["body.length_m", "body.width_m", "deadband.wheel_start_mps"])
 def test_an_unknown_fact_of_the_tracked_body_is_refused(tmp_path, key):
     root = copy_root(tmp_path)
-    edit_yaml(root / "robots" / "gripper_01.emulated.yaml", unknown_fact(key))
+    make_unknown(root, "gripper_01", key)
     text = tracked_refused(root, fake_track(tmp_path / "t"))
     assert key in text and "unknown" in text
 
@@ -339,7 +352,7 @@ def test_tracked_meta_names_the_localizers_map_lease_and_gate(tracked):
     assert doc["track"]["observer"] == "lidar_01"
     assert doc["cmd_vel_out"] == "/hive/track/cmd_vel_nav" and doc["guard_nav_in"] == "/hive/cmd_vel_nav"
     assert "start_pose" not in doc and "scan_topic" not in doc
-    assert doc["inputs"]["body.length_m"] == {"value": 0.26, "evidence": "emulated"}
+    assert doc["inputs"]["body.length_m"] == {"value": 0.2785, "evidence": "inferred"}
     assert files["map_server.yaml"]["map_server"]["ros__parameters"]["yaml_filename"] == \
         str((folder / "map.yaml").resolve())
 
@@ -352,7 +365,7 @@ def test_tracked_nav2_has_no_sensor_and_ends_on_the_localizers_gate(tracked):
         cm = nav[name][name]["ros__parameters"]
         assert cm["plugins"] == ["static_layer", "inflation_layer"] and "obstacle_layer" not in cm
         assert cm["static_layer"]["map_subscribe_transient_local"] is True
-        assert json.loads(cm["footprint"]) == [[0.13, 0.11], [0.13, -0.11], [-0.13, -0.11], [-0.13, 0.11]]
+        assert json.loads(cm["footprint"]) == [[0.13925, 0.0835], [0.13925, -0.0835], [-0.13925, -0.0835], [-0.13925, 0.0835]]
         # no TF until confirm_track: Nav2 must wait for its first tracked TF, not fail its bringup after 60 s
         assert cm["initial_transform_timeout"] >= 600
         assert cm["transform_tolerance"] == nav_params.TRACKED_TRANSFORM_TOLERANCE_S

@@ -109,7 +109,9 @@ def test_desktop_camera_01_reads_the_aligned_depth_and_sets_the_driver(root):
     assert doc["topics"]["info"] == "/camera/camera/aligned_depth_to_color/camera_info"
     assert doc["facts"]["depth.registered_topic"]["evidence"] == "observed"
     assert doc["backend"]["emulated"] is False and doc["backend"]["policy"] == ["perception.detect.yolo_world_min_score"]
-    assert doc["driver"]["node"] == "/camera/camera" and doc["driver"]["steps"][-1] == ["align_depth.enable", True]
+    assert doc["driver"]["node"] == "/camera/camera" and ["align_depth.enable", True] in doc["driver"]["steps"]
+    assert doc["driver"]["steps"][-3:] == [["rgb_camera.enable_auto_exposure", False], ["rgb_camera.exposure", 60],
+                                           ["rgb_camera.gain", 128]]   # B3: the short colour exposure
     assert doc["driver"]["settle_s"] == 8.0
     bare = pp.build(root, "camera_01", "desktop", with_detector=False)   # capture + bench tools
     assert bare["backend"] is None and bare["driver"] == doc["driver"]
