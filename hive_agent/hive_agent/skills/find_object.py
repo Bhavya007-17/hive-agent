@@ -18,14 +18,17 @@ failed unverified (rule 6: success = a verifier passed on fresh sensor data). Wi
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import math
 import re
 from collections.abc import Mapping
+from pathlib import Path
 
 from hive_agent.act.agenticros import AgenticRosError
 from hive_agent.agent import safety, tools
 from hive_agent.agent.loop import FOUND, NOT_FOUND, UNVERIFIED, AgentLoop
 from hive_agent.agent.runtime import CarRuntime
+from hive_agent.calib import overlay
 from hive_agent.calib.behavior import BehaviorConfigError, behavior_config
 from hive_agent.core.outcome import Outcome
 from hive_agent.llm import client as llm
@@ -73,13 +76,61 @@ def goal_params_problem(params):
     return None
 
 
-def goal_limits(env, stop_m=None):
+def goal_limits(env, stop_m=None, now=None):
     """(behaviour configuration, Limits) of this body now; ValueError when the calibration is due."""
-    cfg = behavior_config(env.root, env.robot_id, env.profile)
+    cfg = behavior_config(env.root, env.robot_id, env.profile, now=now)
     limits = safety.limits_of(cfg, load_policy(policy_path(env.root)), _hfov(env.body))
     if stop_m is not None:
         limits = dataclasses.replace(limits, stop_m_default=float(stop_m))
     return cfg, limits
+
+
+READY_CACHE_MAX = 16   # (root, robot, profile, hfov) entries: one per instance in a run, more only in tests
+_READY = {}
+
+
+def _inputs_digest(root):
+    """sha256 of what goal_limits reads: every robots/**/*.yaml (body, overlays, self) and the policy file."""
+    h = hashlib.sha256()
+    for path in sorted(root.joinpath("robots").rglob("*.yaml")) + [policy_path(root)]:
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            continue
+        h.update(f"{path.relative_to(root)}\0{len(data)}\0".encode() + data)
+    return h.hexdigest()
+
+
+def _age_check(env, cfg):
+    """now -> the reason a calibrated configuration is due at that time (its overlay aged out), else None."""
+    args = (overlay.read_self(env.root, env.robot_id), cfg["body_digest"], env.profile,
+            cfg["policy"]["calibration.max_age_h"])
+    return lambda now: overlay.calibration_due(*args, now)
+
+
+def ready_limits(env, now=None):
+    """The Limits of goal_limits(env) for the fleet report and the precheck (ValueError when the calibration is due),
+    built again only when robots/ or the policy changed or a calibrated configuration aged out: a status call judges
+    every skill within the supervisor's call timeout, and one build reads seven YAML files (~0.3 s on the laptop)."""
+    key = (str(env.root.resolve()), env.robot_id, env.profile, _hfov(env.body))
+    digest = _inputs_digest(env.root)
+    hit = _READY.get(key)
+    if hit is not None and hit[0] == digest and (hit[3] is None or hit[3](now) is None):
+        _, limits, due, _ = hit
+    else:
+        try:
+            cfg, limits = goal_limits(env, now=now)
+            due, recheck = None, _age_check(env, cfg)
+        except BehaviorConfigError:
+            raise
+        except ValueError as exc:
+            limits, due, recheck = None, str(exc), None
+        if len(_READY) >= READY_CACHE_MAX:
+            _READY.clear()
+        _READY[key] = (digest, limits, due, recheck)
+    if due is not None:
+        raise ValueError(due)
+    return limits
 
 
 class _AgentSkill(Skill):
@@ -94,7 +145,7 @@ class _AgentSkill(Skill):
         if not tools.camera_tools_possible(tools.capabilities(env.body), env.body.primitives):
             return "not_ready", f"{self.name} needs camera + depth + drive and the behaviour primitive"
         try:
-            _, limits = goal_limits(env)
+            limits = ready_limits(env)
         except BehaviorConfigError as exc:
             return "not_ready", str(exc)
         except ValueError as exc:

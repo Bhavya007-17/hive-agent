@@ -186,3 +186,84 @@ def test_the_runtime_waits_out_the_behaviour_nodes_pulses():
     expected = 1.0 / CFG["self"]["cruise"]["v_achieved_mps"]
     assert pulsed._timeout("drive", 1.0) - plain._timeout("drive", 1.0) == pytest.approx(
         math.ceil(expected / 0.3) * settle)
+
+
+# ------------------------------------------------------------------ the fleet report's limits: built once per change
+
+
+@pytest.fixture
+def calib_repo(tmp_path):
+    import shutil
+    shutil.copytree(ROOT / "robots", tmp_path / "robots", ignore=shutil.ignore_patterns("*.self.yaml"))
+    (tmp_path / "arena").mkdir()
+    shutil.copy2(ROOT / "arena" / "policy.yaml", tmp_path / "arena" / "policy.yaml")
+    return tmp_path
+
+
+def _calibrate(root, date=None):
+    from hive_agent.calib import overlay
+    from test_calib import good_facts
+    base_digest = load_body(root / "robots", "camera_01", "laptop", with_self=False).digest
+    overlay.write_self(root, "camera_01", overlay.build("camera_01", "laptop", base_digest, good_facts(date=date)))
+
+
+def _counted_builds(monkeypatch):
+    calls = []
+    real = find_object.behavior_config
+
+    def counted(*args, **kwargs):
+        calls.append(args)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(find_object, "behavior_config", counted)
+    return calls
+
+
+def _camera_env(root):
+    return base.SkillEnv(robot_id="camera_01", body=load_body(root / "robots", "camera_01", "laptop"),
+                         profile="laptop", root=root)
+
+
+def test_the_ready_limits_are_built_once_while_robots_and_the_policy_stay(calib_repo, monkeypatch):
+    calls = _counted_builds(monkeypatch)
+    env = _camera_env(calib_repo)
+    for _ in range(3):
+        with pytest.raises(ValueError, match="calibration_due"):
+            find_object.ready_limits(env)
+    assert len(calls) == 1                      # due: built once, refused from the cache after
+    _calibrate(calib_repo)                      # robots/<id>.self.yaml written: a file changed
+    first, again = find_object.ready_limits(env), find_object.ready_limits(env)
+    assert len(calls) == 2 and first == again == find_object.goal_limits(env)[1]
+    policy = calib_repo / "arena" / "policy.yaml"
+    policy.write_text(policy.read_text(encoding="utf-8") + "\n# edited\n", encoding="utf-8")
+    find_object.ready_limits(env)
+    assert len(calls) == 4                      # the goal_limits above, then the policy's change
+
+
+def test_a_calibration_that_ages_out_is_judged_again_without_a_file_change(calib_repo, monkeypatch):
+    import datetime as dt
+    from hive_agent.policy import load_policy, policy_path
+    max_age_h = load_policy(policy_path(calib_repo)).value("calibration.max_age_h")
+    now = dt.datetime.now(dt.timezone.utc)
+    _calibrate(calib_repo, date=(now - dt.timedelta(hours=max_age_h - 1)).isoformat())
+    calls = _counted_builds(monkeypatch)
+    env = _camera_env(calib_repo)
+    assert find_object.ready_limits(env, now=now) is not None
+    assert find_object.ready_limits(env, now=now + dt.timedelta(minutes=30)) is not None
+    assert len(calls) == 1
+    later = now + dt.timedelta(hours=2)         # older than calibration.max_age_h now
+    for _ in range(2):
+        with pytest.raises(ValueError, match="older than calibration.max_age_h"):
+            find_object.ready_limits(env, now=later)
+    assert len(calls) == 2
+
+
+def test_the_agent_skills_judge_their_readiness_on_the_cached_limits(calib_repo, monkeypatch):
+    calls = _counted_builds(monkeypatch)
+    env = _camera_env(calib_repo)
+    skills = registry.table(env)
+    for _ in range(3):
+        for name in ("find_object", "pursue_goal"):
+            code, message = skills[name][2]({}, None)          # the precheck: calibration first, no health read
+            assert code == "calibration_due" and "scripts/calibrate.py" in message
+    assert len(calls) == 1                      # both skills, three rounds: one build
+
