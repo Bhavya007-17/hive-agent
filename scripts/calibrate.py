@@ -68,6 +68,10 @@ class Refused(Exception):
     pass
 
 
+class RoomRefused(Refused):
+    """A forward step that would not fit the depth bumper's clearance (no motion was sent)."""
+
+
 def say(text):
     print(f"[calibrate] {text}", flush=True)
 
@@ -192,6 +196,7 @@ class Calibration:
         self.origin = None      # (R, p) of the first VO reading: the radius check
         self.t_start = time.monotonic()
         self.log = []
+        self.speeds = {"v": [], "w": []}   # (|command|, achieved |speed|) of every step that moved
 
     def save(self, name, data):
         path = self.out / name
@@ -247,25 +252,50 @@ class Calibration:
         return part["clear_m"] - (self.cfg["bumper"]["front_offset_m"] or 0.0), basis, None
 
     # --- one step
-    def step(self, axis, cmd, name):
-        """One timed step from rest: returns the step record (samples, displacement at rest, coast, lag fit)."""
+    def forward_speed(self, axis, cmd):
+        """The forward speed (m/s) a step of command cmd is expected at: the fastest measured step of the axis
+        scaled up through zero to |cmd| (from the largest measured command at or below it: overestimates for a
+        car with a minimum PWM, exact for a linear one); before any measured step at or below, the speed cap. A w
+        step (a pivot) creeps forward at its rate x b / 2."""
+        b = self.cfg["wheel_base_m"]
+        below = [(c, a) for c, a in self.speeds[axis] if c <= abs(cmd) + 1e-9]
+        if below:
+            speed = max(a * abs(cmd) / c for c, a in below)
+        else:
+            speed = self.cfg["caps"]["v_max_mps" if axis == "v" else "w_max_radps"]
+        return speed if axis == "v" else speed * b / 2
+
+    def room(self, axis, cmd, name):
+        """The duration of a forward step: calibration.step_s, cut so that the predicted travel (forward_speed x T)
+        and as much again for the coast stay within the depth bumper's clearance less depth_bumper.margin_m
+        (policy). Refused when that leaves under calibration.min_step_s (RoomRefused) or the bumper is blind."""
+        margin = self.cfg["bumper"]["margin_m"]
+        clear, basis, why = self.clearance()
+        if why:
+            raise Refused(f"step {name}: a forward step with the depth bumper blind: {why}")
+        speed = self.forward_speed(axis, cmd)
+        T = min(self.p("calibration.step_s"), (clear - margin) / (2 * speed))
+        if T < self.p("calibration.min_step_s"):
+            raise RoomRefused(f"step {name}: {clear:.3f} m clear ({basis}) leaves no room for a forward step at "
+                              f"{speed:.3f} m/s expected: (clear - depth_bumper.margin_m {margin:g}) / (2 x speed) = "
+                              f"{max(T, 0):.2f} s < calibration.min_step_s {self.p('calibration.min_step_s'):g} s")
+        return round(T, 3), clear
+
+    def step(self, axis, cmd, name, T=None):
+        """One timed step from rest: returns the step record (samples, displacement at rest, coast, lag fit). A
+        forward step's duration comes from room() unless given (a step back retraces the step before it)."""
         self.check_budget()
-        T = self.p("calibration.step_s")
         margin = self.cfg["bumper"]["margin_m"]
         ref = self.wait_vo()
         # a w step is a pivot on the right wheel alone (the left one stopped): the robot's slowest turn, half an
         # in-place turn's; positive turns counter-clockwise and creeps forward, negative retraces it
         v, w = (cmd, 0.0) if axis == "v" else pivot_twist(cmd, self.cfg["wheel_base_m"])
         forward = v * self.sign_guess("v") > 0
-        if forward:
-            clear, basis, why = self.clearance()
-            v_cap = self.cfg["caps"]["v_max_mps"]
-            need = margin + 2 * v_cap * T
-            if why or clear < need:
-                raise Refused(f"step {name}: a forward step needs the depth bumper's clearance >= {need:.3f} m "
-                              f"(depth_bumper.margin_m {margin:g}, policy, + a step at the speed cap v_max {v_cap:g} "
-                              f"and as much again after the stop; the real car moved 14 x its command): "
-                              f"{why or f'{clear:.3f} m ({basis})'}")
+        if forward and T is None:
+            T, clear = self.room(axis, cmd, name)
+            if T < self.p("calibration.step_s"):
+                say(f"  {name}: {clear:.3f} m clear: a {T:g} s step")
+        T = self.p("calibration.step_s") if T is None else T
         self.seq += 1
         seq = self.seq
         t_pub = time.monotonic()
@@ -296,6 +326,8 @@ class Calibration:
         d = rest["value"]
         received = [(r[1], self.scalar(ref, r, axis)) for r in good if r[1] >= ref[1]]
         coast = analysis.coast(d, received, t_stop)
+        if abs(d) > (self.p("behavior.rest_m") if axis == "v" else math.radians(self.p("behavior.rest_deg"))):
+            self.speeds[axis].append((abs(cmd), abs(d) / T))   # a step that moved: what forward_speed() scales
         record = {"name": name, "axis": axis, "cmd": cmd, "duration_s": T, "seq": seq, "wall_pub": wall_pub,
                   "t_stop_rel": t_stop - t_pub, "bumper_stop": stopped_by_bumper, "displacement": d,
                   "rest": rest, "coast": coast, "samples": samples,
@@ -399,7 +431,7 @@ class Calibration:
             say(f"  {axis}={rec['cmd']:g}: moved {rec['displacement']:+.4f} {'m' if axis == 'v' else 'rad'}"
                 f"{' (beyond noise)' if moved else ''}")
             if moved:
-                back = self.step(axis, -rec["cmd"], f"ramp_{axis}_{i}_back")
+                back = self.step(axis, -rec["cmd"], f"ramp_{axis}_{i}_back", T=rec["duration_s"])
                 records.append(back)
             found = analysis.ramp_floor(steps, noise, factor)
             if found is not None:
@@ -415,13 +447,15 @@ class Calibration:
         return found, data
 
     def measure_level(self, axis, cmd, label, records):
-        """One level: a step forward / counter-clockwise and its step back; (mean gain, achieved speed)."""
+        """One level: a step forward / counter-clockwise and its step back (the same duration); (mean gain,
+        achieved speed)."""
         sign = getattr(self, f"{axis}_sign")
-        T = self.p("calibration.step_s")
         per = []
+        T = None
         for direction in (1, -1):
             c = direction * sign * cmd          # direction +1: forward / counter-clockwise
-            rec = self.step(axis, c, f"gain_{axis}_{label}_{'pos' if direction > 0 else 'neg'}")
+            rec = self.step(axis, c, f"gain_{axis}_{label}_{'pos' if direction > 0 else 'neg'}", T=T)
+            T = rec["duration_s"]
             d = rec["displacement"]
             if (d > 0) != (direction > 0):
                 raise Refused(f"gain step {rec['name']}: moved {d:+.4f} against the measured sign")
@@ -445,8 +479,16 @@ class Calibration:
         cap = self.cfg["caps"]["v_max_mps" if axis == "v" else "w_max_radps"]
         records, levels = [], []
         cmd = floor
+        room_note = None
         while cmd is not None:
-            gain, achieved = self.measure_level(axis, cmd, f"l{len(levels)}", records)
+            try:
+                gain, achieved = self.measure_level(axis, cmd, f"l{len(levels)}", records)
+            except RoomRefused as exc:
+                if not levels:
+                    raise
+                room_note = f"levels stopped at {levels[-1]['cmd']:g}: {exc}"
+                say(f"  {room_note}")
+                break
             levels.append({"cmd": round(cmd, 4), "gain": round(gain, 4), "achieved": round(achieved, 4)})
             if len(levels) == 1 and achieved > cap:
                 raise Refused(f"{axis}: the slowest command ({cmd:g}) already moves the robot at {achieved:.3f}, above "
@@ -457,7 +499,7 @@ class Calibration:
             raise Refused(f"{axis}: one level only ({levels[0]}): no second level within the cap {cap:g}")
         lo, hi = analysis.pick_levels(levels, cap, self.p("calibration.gain_lo_frac"))
         out = {"lo": {"cmd": lo["cmd"], "gain": lo["gain"]}, "hi": {"cmd": hi["cmd"], "gain": hi["gain"]},
-               "levels": levels}
+               "levels": levels, "room": room_note}
         out["coast_s"] = round(sum(r["coast_s"] for r in records) / len(records), 4)
         if axis == "w":
             # a pivot on the right wheel turns about the left wheel, b / 2 to the left of the axle midpoint; a camera m

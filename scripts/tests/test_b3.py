@@ -254,3 +254,29 @@ def test_calibrate_waits_for_discovery_before_refusing():
     assert calibrate.wait_seen(lambda: None, 1.0, sleep=lambda s: clock.__setitem__(0, clock[0] + s),
                                clock=lambda: clock[0]) is None
     assert clock[0] >= 1.0
+
+
+def test_calibrate_fits_each_forward_step_into_the_room():
+    """B3, at the real car: a fixed step at the speed cap needed 0.45 m the field did not have. A forward step is
+    cut to fit the bumper's clearance at the speed measured so far (the cap before any), and refused under
+    calibration.min_step_s."""
+    import calibrate
+    from hive_agent.policy import load_policy, policy_path
+    cfg = {"camera": {"rate_hz": 15.0}, "caps": {"v_max_mps": 0.3, "w_max_radps": 2.0}, "wheel_base_m": 0.2032,
+           "bumper": {"margin_m": 0.15, "front_offset_m": None}}
+    cal = calibrate.Calibration(ROOT, CAM, "desktop", None, cfg, load_policy(policy_path(ROOT)), Path("/tmp"))
+    clear = [0.335]
+    cal.clearance = lambda: (clear[0], "view", None)
+    assert cal.forward_speed("v", 0.01) == 0.3                 # nothing measured: the speed cap
+    T, _ = cal.room("v", 0.01, "ramp_v_0")
+    assert T == pytest.approx((0.335 - 0.15) / (2 * 0.3), abs=1e-3)
+    cal.speeds["v"].append((0.01, 0.112))                     # the real car: 0.01 m/s moved it at 0.112 m/s
+    assert cal.forward_speed("v", 0.02) == pytest.approx(0.224)
+    assert cal.room("v", 0.01, "l0")[0] == 0.5                # room for a full step at the measured speed
+    assert cal.forward_speed("w", 0.05) == pytest.approx(2.0 * 0.2032 / 2)   # a pivot creeps at rate x b / 2
+    clear[0] = 0.2
+    with pytest.raises(calibrate.RoomRefused, match="no room for a forward step"):
+        cal.room("v", 0.02, "l1")
+    cal.clearance = lambda: (None, "view", "no perception state")
+    with pytest.raises(calibrate.Refused, match="bumper blind"):
+        cal.room("v", 0.01, "l0")
