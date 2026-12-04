@@ -108,6 +108,15 @@ def _rotvec(rot):
     return axis / s * angle
 
 
+def _settled(values, threshold):
+    """No drift over a rest window: the medians of its halves within threshold (one VO spike cannot move a median;
+    the real camera car's VO jitters +-1 cm and spikes after a move). 3+ readings. As hive_agent.calib.analysis."""
+    if len(values) < 3:
+        return False
+    half = len(values) // 2
+    return abs(float(np.median(values[:half])) - float(np.median(values[len(values) - half:]))) <= threshold
+
+
 def _vo_ok(vo, now, stale_s):
     return vo is not None and not vo.lost and now - vo.recv <= stale_s
 
@@ -230,7 +239,7 @@ class Behavior:
         prog = [h[1] for h in window]
         head = [h[2] for h in window]
         lim = math.radians(self.pol["behavior.rest_deg"]) if self.kind == TURN else self.pol["behavior.rest_m"]
-        return (max(prog) - min(prog) <= lim) and (max(head) - min(head) <= math.radians(self.pol["behavior.rest_deg"]))
+        return _settled(prog, lim) and _settled(head, math.radians(self.pol["behavior.rest_deg"]))
 
     # ------------------------------------------------------------------ outcomes
     def _finish(self, status, reason=None):

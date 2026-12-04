@@ -252,3 +252,12 @@ def test_the_motor_lag_is_optional_for_a_calibration():
     """B3: with no step fitting a first-order lag (the real camera car's VO) the lag is not written, and the
     calibration is still good for the behaviours."""
     assert "drive.motor_time_constant_s" not in overlay.REQUIRED_KEYS
+
+
+
+def test_settled_ignores_a_spike_but_not_drift():
+    still = [0.050, 0.051, 0.049, 0.099, 0.050, 0.052]            # one 5 cm VO spike, then back
+    assert analysis.settled(still, 0.005)
+    drifting = [0.050, 0.055, 0.060, 0.065, 0.070, 0.075]         # still creeping 5 mm a reading
+    assert not analysis.settled(drifting, 0.005)
+    assert not analysis.settled([0.05, 0.05], 0.005)              # too few readings

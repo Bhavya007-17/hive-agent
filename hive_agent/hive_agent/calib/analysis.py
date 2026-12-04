@@ -45,6 +45,18 @@ def still_noise(values) -> float:
     return noise
 
 
+def settled(values, threshold: float) -> bool:
+    """True when readings over a rest window show no drift: the medians of its first and second half differ by at
+    most threshold. A median ignores a single VO spike (the real camera car's VO jitters +-1 cm and spikes after a
+    move, so a max - min spread never settled); a robot still moving shows as the halves' difference. Needs 3+
+    readings."""
+    v = list(values)
+    if len(v) < 3:
+        return False
+    half = len(v) // 2
+    return abs(float(np.median(v[:half])) - float(np.median(v[len(v) - half:]))) <= threshold
+
+
 def moved(displacement: float, noise: float, factor: float) -> bool:
     """True when |displacement| is beyond factor x the standing-still noise."""
     return abs(displacement) > factor * noise

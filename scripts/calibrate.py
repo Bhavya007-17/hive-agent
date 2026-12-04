@@ -344,8 +344,8 @@ class Calibration:
         return getattr(self, f"{axis}_sign", 1)
 
     def wait_rest(self, ref, axis, t_stop, name):
-        """Wait until VO moved less than the rest threshold over calibration.rest_s (after the stop); the rest
-        value is the median of that window. The threshold is the larger of calibration.noise_factor x the
+        """Wait until VO shows no drift over calibration.rest_s after the stop (analysis.settled: the medians of
+        the window's halves within the threshold); the rest value is the median of that window. The threshold is the larger of calibration.noise_factor x the
         standing-still noise and the behaviours' rest (behavior.rest_m / rest_deg, policy): VO jitters more after a
         move than standing still at the start (seen: 3 x 0.0002 rad never reached after a fast turn)."""
         rest_s, limit = self.p("calibration.rest_s"), self.p("calibration.settle_max_s")
@@ -365,9 +365,9 @@ class Calibration:
             if len(window) < 2 or window[-1][0] - window[0][0] < rest_s * 0.5:
                 continue
             vals = [self.scalar(ref, r, axis) for r in window]
-            if max(vals) - min(vals) <= thresh:
-                vals.sort()
-                return {"value": vals[len(vals) // 2], "readings": len(vals), "after_stop_s":
+            if analysis.settled(vals, thresh):
+                ordered = sorted(vals)
+                return {"value": ordered[len(ordered) // 2], "readings": len(vals), "after_stop_s":
                         round(time.monotonic() - t_stop, 3), "spread": max(vals) - min(vals), "threshold": thresh}
         raise Refused(f"step {name}: not at rest within calibration.settle_max_s {limit:g} s after the stop")
 
