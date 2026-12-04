@@ -177,13 +177,14 @@ def fit_floor(pts: np.ndarray, *, tol_m: float, iterations: int, max_tilt_deg: f
 
 
 def floor_depth_check(depth_m: np.ndarray, k: Intrinsics, floor: Floor, *, rows_frac: float, rel_tol: float,
-                      stride: int) -> dict:
-    """The depth sanity check: over the valid pixels of the bottom rows_frac of the image, the median of
-    |z_measured - z_plane| / z_plane, where z_plane is where the pixel's ray meets the fitted floor. ok when it is
-    at most rel_tol. Rows whose rays do not meet the floor ahead are left out."""
+                      stride: int, min_row_valid: float) -> dict:
+    """The depth sanity check: over the valid pixels of the lowest rows that see the floor (a band rows_frac of the
+    image high), the median of |z_measured - z_plane| / z_plane, where z_plane is where the pixel's ray meets the
+    fitted floor. ok when it is at most rel_tol. The band ends at the lowest sampled row with depth on at least
+    min_row_valid of its pixels whose rays meet the floor ahead: rows below it are closer than the sensor's minimum
+    range (on camera_01 the bottom quarter has no depth, B2) and are reported as rows_skipped, not judged."""
     h = depth_m.shape[0]
-    first = int(math.floor(h * (1 - rows_frac)))
-    rows = np.arange(first, h, stride)
+    rows = np.arange(0, h, stride)
     cols = np.arange(0, depth_m.shape[1], stride)
     vv, uu = np.meshgrid(rows, cols, indexing="ij")
     z = depth_m[vv, uu]
@@ -191,11 +192,19 @@ def floor_depth_check(depth_m: np.ndarray, k: Intrinsics, floor: Floor, *, rows_
     denom = rays @ np.asarray(floor.normal)
     with np.errstate(divide="ignore", invalid="ignore"):
         z_plane = -floor.d / denom
-    ok = np.isfinite(z) & (z > 0) & np.isfinite(z_plane) & (z_plane > 0)
-    if not np.any(ok):
-        return {"ok": False, "median_rel_err": None, "pixels": 0, "rows_from": first,
-                "why": "no valid depth on the bottom rows where the floor lies ahead"}
+    ahead = np.isfinite(z_plane) & (z_plane > 0)
+    ok = np.isfinite(z) & (z > 0) & ahead
+    share = ok.sum(axis=1) / np.maximum(ahead.sum(axis=1), 1)
+    seen = np.nonzero((share >= min_row_valid) & (ahead.sum(axis=1) > 0))[0]
+    if seen.size == 0:
+        return {"ok": False, "median_rel_err": None, "pixels": 0, "rows_from": None, "rows_to": None,
+                "rows_skipped": None, "rel_tol": rel_tol,
+                "why": f"no row has depth on {min_row_valid:g} of its pixels where the floor lies ahead"}
+    last = int(rows[seen[-1]])
+    first = max(0, last - int(math.floor(h * rows_frac)) + 1)
+    band = (rows >= first) & (rows <= last)
+    ok = ok & band[:, None]
     rel = np.abs(z[ok] - z_plane[ok]) / z_plane[ok]
     med = float(np.median(rel))
     return {"ok": bool(med <= rel_tol), "median_rel_err": round(med, 5), "pixels": int(np.count_nonzero(ok)),
-            "rows_from": first, "rel_tol": rel_tol}
+            "rows_from": first, "rows_to": last, "rows_skipped": h - 1 - last, "rel_tol": rel_tol}

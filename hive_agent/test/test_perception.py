@@ -138,10 +138,31 @@ def test_depth_sanity_check_refuses_a_scaled_depth_then_passes_the_true_one():
     true = depth_image(k, height_m=0.15, pitch_deg=10.0)
     floor = depth.Floor(tuple(np.array([0, -math.cos(math.radians(10)), -math.sin(math.radians(10))])), 0.15,
                         1.0, 1, 10.0)
-    bad = depth.floor_depth_check(true * 1.05, k, floor, rows_frac=0.1, rel_tol=0.02, stride=2)
+    bad = depth.floor_depth_check(true * 1.05, k, floor, rows_frac=0.1, rel_tol=0.02, stride=2, min_row_valid=0.5)
     assert not bad["ok"] and bad["median_rel_err"] == pytest.approx(0.05, abs=1e-3)
-    good = depth.floor_depth_check(true, k, floor, rows_frac=0.1, rel_tol=0.02, stride=2)
-    assert good["ok"] and good["median_rel_err"] < 1e-3
+    good = depth.floor_depth_check(true, k, floor, rows_frac=0.1, rel_tol=0.02, stride=2, min_row_valid=0.5)
+    assert good["ok"] and good["median_rel_err"] < 1e-3 and good["rows_skipped"] <= 1
+
+
+def test_depth_sanity_check_skips_bottom_rows_nearer_than_the_sensor_reaches():
+    """B2 on camera_01: the bottom quarter of the image is closer than the RealSense's minimum range (no depth)."""
+    k = intrinsics()
+    true = depth_image(k, height_m=0.15, pitch_deg=10.0)
+    true[int(k.height * 0.75):] = 0.0
+    floor = depth.Floor(tuple(np.array([0, -math.cos(math.radians(10)), -math.sin(math.radians(10))])), 0.15,
+                        1.0, 1, 10.0)
+    check = lambda d, **kw: depth.floor_depth_check(d, k, floor, rows_frac=0.1, rel_tol=0.02, stride=2,  # noqa: E731
+                                                    **{"min_row_valid": 0.5, **kw})
+    bad = check(true * 1.05)
+    assert not bad["ok"] and bad["median_rel_err"] == pytest.approx(0.05, abs=1e-3)   # still judged, a band higher
+    good = check(true)
+    assert good["ok"] and good["rows_to"] < k.height * 0.75 and good["rows_skipped"] >= k.height * 0.25 - 2
+    assert good["rows_to"] - good["rows_from"] + 1 <= k.height * 0.1
+    none = check(np.zeros_like(true))
+    assert not none["ok"] and none["pixels"] == 0 and "no row has depth" in none["why"]
+    sparse = true.copy()
+    sparse[:, ::3] = 0.0                                    # every row has depth on 2/3 of its pixels
+    assert check(sparse, min_row_valid=0.7)["rows_from"] is None and check(sparse)["ok"]
 
 
 # --- free space ---------------------------------------------------------------------------------------------------
@@ -325,7 +346,7 @@ def two_blocks_scene():
 def config(width_m=0.22):
     return pipeline.Config(inner_frac=0.5, colour_share=0.5, stride_px=2, floor_tol_m=0.01, floor_iterations=200,
                            floor_max_tilt_deg=30.0, floor_min_inlier_share=0.2, floor_max_points=3000,
-                           sanity_rows_frac=0.1, sanity_rel_tol=0.02, sector_deg=5.0, floor_clear_m=0.03,
+                           sanity_rows_frac=0.1, sanity_rel_tol=0.02, sanity_min_row_valid=0.5, sector_deg=5.0, floor_clear_m=0.03,
                            head_clear_m=0.05, width_m=width_m)
 
 

@@ -40,7 +40,8 @@ policy:
       max_tilt_deg: {value: 30, why: "a floor plane is within 30 deg of the camera's level; the camera cars look ahead, a wall or a box face is about 90 deg off (Phase B2)"}
       min_inlier_share: {value: 0.15, why: "a fitted floor holds at least 15 % of the sampled points, so a small table top or box face is not called the floor (Phase B2)"}
       max_points: {value: 3000, why: "the floor fit samples at most 3000 points per frame, enough for a plane and bounded in time (Phase B2)"}
-      sanity_rows_frac: {value: 0.1, why: "the depth sanity check reads the bottom 10 % of rows, where the floor in front of the robot is (Phase B2)"}
+      sanity_rows_frac: {value: 0.1, why: "the depth sanity check reads a band 10 % of the image high: the lowest rows that see the floor in front of the robot (Phase B2)"}
+      sanity_min_row_valid: {value: 0.5, why: "a row sees the floor when half its pixels there have depth; rows nearer than the sensor's minimum range have none and are skipped (Phase B2, camera_01)"}
       sanity_rel_tol: {value: 0.02, why: "the phase's 2 %: the floor's measured depth at the bottom rows agrees with the fitted plane's (Phase B2)"}
     freespace:
       sector_deg: {value: 5, why: "the phase's 5 deg bearing sectors of the nearest obstacle (Phase B2)"}

@@ -51,6 +51,7 @@ POLICY = {   # Config field -> policy key
     "floor_iterations": "perception.floor.iterations", "floor_max_tilt_deg": "perception.floor.max_tilt_deg",
     "floor_min_inlier_share": "perception.floor.min_inlier_share", "floor_max_points": "perception.floor.max_points",
     "sanity_rows_frac": "perception.floor.sanity_rows_frac", "sanity_rel_tol": "perception.floor.sanity_rel_tol",
+    "sanity_min_row_valid": "perception.floor.sanity_min_row_valid",
     "sector_deg": "perception.freespace.sector_deg", "floor_clear_m": "perception.freespace.floor_clear_m",
     "head_clear_m": "perception.freespace.head_clear_m",
 }

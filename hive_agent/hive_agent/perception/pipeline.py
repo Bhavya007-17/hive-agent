@@ -36,6 +36,7 @@ class Config:
     floor_max_points: int
     sanity_rows_frac: float
     sanity_rel_tol: float
+    sanity_min_row_valid: float
     sector_deg: float
     floor_clear_m: float
     head_clear_m: float
@@ -81,7 +82,7 @@ def depth_state(depth_m: np.ndarray, k: Intrinsics, cfg: Config, rng: np.random.
                                               f"camera holds {cfg.floor_min_inlier_share:g} of {len(pts)} points"},
                 "sanity": None, "free": None}
     sanity = floor_depth_check(depth_m, k, floor, rows_frac=cfg.sanity_rows_frac, rel_tol=cfg.sanity_rel_tol,
-                               stride=cfg.stride_px)
+                               stride=cfg.stride_px, min_row_valid=cfg.sanity_min_row_valid)
     free = free_space(pts, floor, hfov_deg=k.hfov_deg, sector_deg=cfg.sector_deg, floor_clear_m=cfg.floor_clear_m,
                       head_clear_m=cfg.head_clear_m, floor_tol_m=cfg.floor_tol_m, width_m=cfg.width_m)
     return {"floor": {"ok": True, "normal": list(floor.normal), "camera_height_m": floor.camera_height_m,
