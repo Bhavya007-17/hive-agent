@@ -93,13 +93,16 @@ def _domains(config: dict) -> tuple:
 
 
 class _Domain:
-    """One rclpy context in one ROS domain and the executor that serves its nodes."""
+    """One rclpy context in one ROS domain and the executor that serves its nodes. B3: plus a second executor
+    for a car's camera node, so a frame being rendered never holds up the drive bridge's /cmd_vel callback (seen:
+    a 0.5 s guard move applied for 0.33-0.57 s while one executor served both)."""
 
     def __init__(self, name: str, domain_id: int):
         self.name, self.domain_id = name, domain_id
         self.context = Context()
         rclpy.init(context=self.context, domain_id=domain_id, args=[])
         self.executor = SingleThreadedExecutor(context=self.context)
+        self.camera_executor = SingleThreadedExecutor(context=self.context)
 
 
 class Emulator:
@@ -130,7 +133,8 @@ class Emulator:
             for index, (car, domain_id) in enumerate(self._car_domains.items()):
                 domain = self._open(car, domain_id)
                 rng = np.random.default_rng([self.world.seed, index])
-                interface = CarInterface(self.world, self.faults, car, domain.context, domain.executor, rng)
+                interface = CarInterface(self.world, self.faults, car, domain.context, domain.executor, rng,
+                                         camera_executor=domain.camera_executor)
                 self._interfaces = {**self._interfaces, car: interface}
             control_domain = self._open("control", self._control_domain)
             control_domain.executor.add_node(control.create_node(control_domain.context, self))
@@ -139,6 +143,8 @@ class Emulator:
             raise
         for domain in self._domains:
             self._spawn(domain.name, domain.executor.spin)
+            if domain.name in self._car_domains:
+                self._spawn(f"{domain.name}-camera", domain.camera_executor.spin)
         self._spawn("step", self._step_loop)
 
     def stop(self) -> None:

@@ -379,7 +379,9 @@ class _Gripper:
 class CarInterface:
     """Every node of one emulated car, served by the car's executor (one context = the car's domain)."""
 
-    def __init__(self, world, faults, car: str, context, executor, rng):
+    def __init__(self, world, faults, car: str, context, executor, rng, camera_executor=None):
+        """camera_executor (B3): the camera node's own executor (its render never delays the drive bridge); None
+        puts it on `executor` with the others."""
         self.car = car
         self._context, self._executor = context, executor
         self._bridge = _Bridge(world, faults, car, context)
@@ -389,7 +391,7 @@ class CarInterface:
         self._parts = tuple(p for p in (self._bridge, self._lidar, camera, gripper) if p is not None)
         self._manual = None
         for part in self._parts:
-            executor.add_node(part.node)
+            (camera_executor if part is camera and camera_executor is not None else executor).add_node(part.node)
 
     def served(self) -> list:
         return [entry for part in self._parts for entry in part.served()]

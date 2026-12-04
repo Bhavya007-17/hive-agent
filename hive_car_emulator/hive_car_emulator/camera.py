@@ -4,6 +4,10 @@ Everything here is emulated, and the frame is not meant to look real: it exists 
 region-of-interest pipeline. It shows a plain sky, a floor with a 0.5 m grid of darker lines (so the image
 changes when the car moves) and flat-coloured solids whose side faces are shaded by a fixed horizontal light.
 
+- B3: with the scene's texture (cell_m, shade) every cell of the floor, the walls and the obstacles (not blocks,
+  not cars) has its brightness scaled by a fixed pseudo-random factor in [1 - shade, 1 + shade] (seeded, anchored to
+  the arena: floor cells by (x, y), solid cells by (x, y, z) from the depth buffer), so a visual odometry finds
+  corners as on real surfaces; hue and saturation stay the surface's.
 - Pinhole: principal point ((width - 1) / 2, (height - 1) / 2), square pixels, no distortion. Camera axes:
   x right, y down, z along the optical axis, which is the heading `yaw` tilted down by `pitch_down_rad`.
 - Every pixel looks along the ray through its centre. A ray that reaches the floor plane z = 0 sees the floor,
@@ -35,6 +39,12 @@ LIGHT = np.array([0.6, 0.8])  # fixed horizontal light direction, unit length
 AMBIENT, DIFFUSE = 0.55, 0.45
 CYLINDER_SIDES = 16
 _SUBPIXEL_BITS = 8  # fractional bits of the vertex coordinates handed to cv2.fillConvexPoly
+TEXTURE_CELLS = 1024  # B3: the texture repeats every 1024 cells (51.2 m at 5 cm cells)
+TEXTURE_FINE = 4  # B3: the fine octave's cells are a quarter of cell_m
+TEXTURE_SHIFT = 0.37  # B3: the solids' lattice offset, in fine cells (see _texture_solids)
+TEXTURED_KINDS = ("wall", "obstacle")  # B3: the arena's own solids; blocks and cars stay flat-coloured
+TEXTURE_SEED = 20261203
+_TEXTURE = np.random.default_rng(TEXTURE_SEED).uniform(-1.0, 1.0, (TEXTURE_CELLS, TEXTURE_CELLS))
 
 
 def _is_number(value: Any) -> bool:
@@ -127,11 +137,30 @@ def render_with_depth(scene: Scene, pose: CameraPose, params: CameraParams,
     construction (the same pinhole)."""
     view = _view(pose, params)
     image, inv_depth = _floor_and_sky(scene, view)
-    for polygon, z0, z1, rgb in _solids(scene):
-        _draw_solid(view, polygon, z0, z1, rgb, image, inv_depth)
+    textured = np.zeros(inv_depth.shape, dtype=bool) if scene.texture is not None else None
+    for polygon, z0, z1, rgb, kind in _solids(scene):
+        _draw_solid(view, polygon, z0, z1, rgb, image, inv_depth, textured, kind in TEXTURED_KINDS)
     with np.errstate(divide="ignore"):
         depth = np.where(inv_depth > 0, 1.0 / inv_depth, 0.0).astype(np.float32)
+    if textured is not None and textured.any():
+        _texture_solids(view, image, depth, textured, *scene.texture)
     return _with_noise(image, params.noise_sigma, rng), depth
+
+
+def _texture_solids(view: _View, image: np.ndarray, depth: np.ndarray, textured: np.ndarray, cell_m: float,
+                    shade: float) -> None:
+    """B3: scale the textured solids' pixels by the texture factor of the arena point each one sees (from depth)."""
+    v, u = np.nonzero(textured)
+    z = depth[v, u].astype(float)
+    a, b = (u - view.cx) / view.focal, (v - view.cy) / view.focal
+    right, down, forward = view.axes
+    pts = view.centre + z[:, None] * (a[:, None] * right + b[:, None] * down + forward)
+    # the lattice is shifted off round coordinates: a wall face at x = 4.0 m lies on a cell boundary, where the
+    # depth's float error flipped the cell from pixel to pixel (a moire that changed every frame; VO lost it up close)
+    shift = TEXTURE_SHIFT * cell_m / TEXTURE_FINE
+    iz = np.floor(pts[:, 2] / cell_m + TEXTURE_SHIFT).astype(np.int64)
+    factor = _texture_factor(pts[:, 0] + shift + iz * 7 * cell_m, pts[:, 1] + shift + iz * 13 * cell_m, cell_m, shade)
+    image[v, u] = np.clip(np.rint(image[v, u] * factor[:, None]), 0, 255).astype(np.uint8)
 
 
 def depth_mm(depth_m: np.ndarray) -> np.ndarray:
@@ -172,9 +201,24 @@ def _floor_and_sky(scene: Scene, view: _View) -> tuple[np.ndarray, np.ndarray]:
     ground_y = view.centre[1] + depth * (lead[:, 1:2] + col * right[1])
     on_line = _on_grid_line(ground_x) | _on_grid_line(ground_y)
     floor_rgb = np.array(scene.floor_rgb, dtype=float)
-    shades = np.array([floor_rgb, np.rint(floor_rgb * GRID_LINE_SHADE)], dtype=np.uint8)
-    image[floor] = shades[on_line.astype(np.intp)]
+    if scene.texture is None:
+        shades = np.array([floor_rgb, np.rint(floor_rgb * GRID_LINE_SHADE)], dtype=np.uint8)
+        image[floor] = shades[on_line.astype(np.intp)]
+        return image, inv_depth
+    factor = _texture_factor(ground_x, ground_y, *scene.texture) * np.where(on_line, GRID_LINE_SHADE, 1.0)
+    image[floor] = np.clip(np.rint(factor[..., None] * floor_rgb), 0, 255).astype(np.uint8)
     return image, inv_depth
+
+
+def _texture_factor(x: np.ndarray, y: np.ndarray, cell_m: float, shade: float) -> np.ndarray:
+    """B3: the texture's brightness factor at arena points (x, y), in [1 - shade, 1 + shade]: two octaves anchored to
+    the arena frame, cells of cell_m (weight 0.6) and of cell_m / TEXTURE_FINE (0.4), so a camera finds corners both
+    far away and up close (one octave of 5 cm cells left too few at 0.3 m from a wall)."""
+    def octave(cell, offset):
+        ix = (np.floor(x / cell).astype(np.int64) + offset) % TEXTURE_CELLS
+        iy = (np.floor(y / cell).astype(np.int64) + offset) % TEXTURE_CELLS
+        return _TEXTURE[ix, iy]
+    return 1.0 + shade * (0.6 * octave(cell_m, 0) + 0.4 * octave(cell_m / TEXTURE_FINE, TEXTURE_CELLS // 2))
 
 
 def _on_grid_line(coord: np.ndarray) -> np.ndarray:
@@ -183,13 +227,14 @@ def _on_grid_line(coord: np.ndarray) -> np.ndarray:
 
 
 def _solids(scene: Scene):
-    """(counter-clockwise footprint (k, 2), z0, z1, rgb) of every solid; cylinders become 16-gons."""
+    """(counter-clockwise footprint (k, 2), z0, z1, rgb, kind) of every solid; cylinders become 16-gons."""
     for prism in scene.prisms:
-        yield _checked_polygon(prism), prism.z0, prism.z1, prism.rgb
+        yield _checked_polygon(prism), prism.z0, prism.z1, prism.rgb, prism.kind
     angles = np.arange(CYLINDER_SIDES) * (2 * math.pi / CYLINDER_SIDES)
     ring = np.column_stack([np.cos(angles), np.sin(angles)])
     for cylinder in scene.cylinders:
-        yield np.asarray(cylinder.center, dtype=float) + cylinder.radius * ring, cylinder.z0, cylinder.z1, cylinder.rgb
+        yield (np.asarray(cylinder.center, dtype=float) + cylinder.radius * ring, cylinder.z0, cylinder.z1,
+               cylinder.rgb, cylinder.kind)
 
 
 def _checked_polygon(prism: Prism) -> np.ndarray:
@@ -206,7 +251,7 @@ def _checked_polygon(prism: Prism) -> np.ndarray:
 
 
 def _draw_solid(view: _View, polygon: np.ndarray, z0: float, z1: float, rgb, image: np.ndarray,
-                inv_depth: np.ndarray) -> None:
+                inv_depth: np.ndarray, textured: np.ndarray | None = None, is_textured: bool = False) -> None:
     """Draw the side faces turned to the camera and, seen from above, the top face of one solid."""
     edges = np.roll(polygon, -1, axis=0) - polygon
     lengths = np.hypot(edges[:, 0], edges[:, 1])
@@ -220,9 +265,10 @@ def _draw_solid(view: _View, polygon: np.ndarray, z0: float, z1: float, rgb, ima
     for i in np.flatnonzero(facing):
         j = (i + 1) % count
         normal = view.axes @ np.array([normals[i, 0], normals[i, 1], 0.0])
-        _fill(view, np.array([bottom[i], bottom[j], top[j], top[i]]), normal, shaded[i], image, inv_depth)
+        _fill(view, np.array([bottom[i], bottom[j], top[j], top[i]]), normal, shaded[i], image, inv_depth, textured,
+              is_textured)
     if view.centre[2] > z1:
-        _fill(view, top, view.axes[:, 2], colour.astype(np.uint8), image, inv_depth)
+        _fill(view, top, view.axes[:, 2], colour.astype(np.uint8), image, inv_depth, textured, is_textured)
 
 
 def _to_camera(view: _View, polygon: np.ndarray, z: float) -> np.ndarray:
@@ -231,7 +277,7 @@ def _to_camera(view: _View, polygon: np.ndarray, z: float) -> np.ndarray:
 
 
 def _fill(view: _View, face: np.ndarray, normal: np.ndarray, colour: np.ndarray, image: np.ndarray,
-          inv_depth: np.ndarray) -> None:
+          inv_depth: np.ndarray, textured: np.ndarray | None = None, is_textured: bool = False) -> None:
     """Draw one planar convex face (camera coordinates, `normal` outward) where it is nearer than the buffer."""
     face = _clip(face, 2, NEAR_M, keep_above=True)
     if len(face) < 3:
@@ -260,6 +306,8 @@ def _fill(view: _View, face: np.ndarray, normal: np.ndarray, colour: np.ndarray,
     nearer = mask.astype(bool) & (w > depth)
     np.copyto(depth, w, where=nearer)
     np.copyto(image[v0:v1 + 1, u0:u1 + 1], colour, where=nearer[..., None])
+    if textured is not None:
+        textured[v0:v1 + 1, u0:u1 + 1][nearer] = is_textured
 
 
 def _clip(polygon: np.ndarray, axis: int, bound: float, keep_above: bool) -> np.ndarray:

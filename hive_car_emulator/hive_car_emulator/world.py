@@ -404,6 +404,20 @@ class _Arena:
     walls: Tuple[_Solid, ...]
     obstacles: Tuple[_Solid, ...]
     blocks: Tuple[_Block, ...]
+    texture: Optional[Tuple[float, float]] = None  # B3: (cell_m, shade), scene.py Scene.texture
+
+
+def _texture(spec) -> Optional[Tuple[float, float]]:
+    """B3: arena.surfaces.texture {cell_m, shade} -> (cell_m, shade); absent or null -> None (plain floor)."""
+    if spec is None:
+        return None
+    if not isinstance(spec, dict) or set(spec) != {"cell_m", "shade"}:
+        raise ValueError(f"arena.surfaces.texture must be a mapping with exactly cell_m and shade, got {spec!r}")
+    cell = _positive(spec["cell_m"], "arena.surfaces.texture.cell_m")
+    shade = _positive(spec["shade"], "arena.surfaces.texture.shade")
+    if not shade < 1:
+        raise ValueError(f"arena.surfaces.texture.shade must be < 1, got {shade!r}")
+    return cell, shade
 
 
 def _require(mapping, key: str, where: str):
@@ -437,6 +451,7 @@ def _parse_arena(arena) -> _Arena:
         rgbs = {k: _rgb(surfaces.get(k), f"arena.surfaces.{k}") for k in ("floor_rgb", "background_rgb", "wall_rgb",
                                                                            "obstacle_rgb")}
         colors = {name: _rgb(value, f"arena.colors.{name}") for name, value in raw_colors.items()}
+        texture = _texture(surfaces.get("texture"))
     except (ValueError, AttributeError) as exc:
         raise ConfigError(f"arena: {exc}") from exc
     if not (box[2] > box[0] and box[3] > box[1]):
@@ -445,7 +460,7 @@ def _parse_arena(arena) -> _Arena:
     obstacles = _items(arena, "obstacles", lambda spec: _parse_obstacle(spec, rgbs["obstacle_rgb"]))
     blocks = _items(arena, "blocks", lambda spec: _parse_block(spec, colors))
     return _Arena(box, wall_height, rgbs["floor_rgb"], rgbs["background_rgb"], rgbs["wall_rgb"], rgbs["obstacle_rgb"],
-                  colors, walls, obstacles, blocks)
+                  colors, walls, obstacles, blocks, texture)
 
 
 def _boundary_prisms(arena: _Arena) -> Tuple[Prism, ...]:
@@ -797,6 +812,7 @@ class World:
             cylinders=tuple(o for o in obstacles if isinstance(o, Cylinder)),
             floor_rgb=self._arena.floor_rgb,
             background_rgb=self._arena.background_rgb,
+            texture=self._arena.texture,
         )
 
     @_locked

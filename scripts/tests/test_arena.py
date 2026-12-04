@@ -29,6 +29,7 @@ def laptop_arena():
                   "angles": "rad"},
         "boundary": {"x_min": 0.0, "y_min": 0.0, "x_max": 4.0, "y_max": 3.0, "wall_height_m": 0.30},
         "surfaces": {"floor_rgb": [120, 120, 118], "background_rgb": [200, 205, 210], "wall_rgb": [235, 235, 230],
+                     "texture": {"cell_m": 0.05, "shade": 0.25},  # B3: the emulator's surface texture
                      "obstacle_rgb": [150, 110, 70]},
         "colors": {"red": [215, 30, 35], "green": [40, 170, 70], "blue": [35, 70, 210], "yellow": [235, 205, 40]},
         "walls": [{"id": "divider", "from": [1.2, 2.1], "to": [1.2, 3.0], "thickness_m": 0.04, "height_m": 0.30}],

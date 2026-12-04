@@ -9,7 +9,7 @@ A Scene is emulator truth. It never leaves the emulator process except as sensor
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Tuple
+from typing import Optional, Tuple
 
 Point = Tuple[float, float]
 Rgb = Tuple[int, int, int]
@@ -76,6 +76,11 @@ class Scene:
     cylinders: Tuple[Cylinder, ...]
     floor_rgb: Rgb
     background_rgb: Rgb
+    # B3: (cell_m, shade) of the arena's world-anchored texture, or None (plain surfaces): on the floor, the walls and
+    # the obstacles (not on blocks or cars) each cell of cell_m is its colour times a fixed pseudo-random factor in
+    # [1 - shade, 1 + shade] (camera.py), so a visual odometry finds corners as on real surfaces. Hue and saturation
+    # are unchanged.
+    texture: Optional[Tuple[float, float]] = None
 
     def without(self, ident: str) -> "Scene":
         """The same scene without the solids named `ident` (a sensor does not see its own car)."""

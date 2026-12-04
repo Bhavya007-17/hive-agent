@@ -35,6 +35,7 @@ AGENT_KEYS = ("perception", "teach")
 FRAME = {"name": "arena", "origin": "south-west corner", "x": "east", "y": "north", "units": "m", "angles": "rad"}
 BOUNDARY_KEYS = ("x_min", "y_min", "x_max", "y_max", "wall_height_m")
 SURFACE_KEYS = ("floor_rgb", "background_rgb", "wall_rgb", "obstacle_rgb")
+SURFACE_OPTIONAL = ("texture",)  # B3: the emulator's texture of the floor, walls and obstacles (cell_m, shade)
 SECTIONS = ("walls", "obstacles", "blocks", "zones", "routes")
 ITEM_KEYS = {
     "walls": ("id", "from", "to", "thickness_m", "height_m"),
@@ -187,9 +188,22 @@ def _boundary(boundary):
 def _surface_problems(surfaces):
     if not isinstance(surfaces, dict):
         return [f"surfaces must be a mapping with {', '.join(SURFACE_KEYS)}, got {_type_name(surfaces)}"]
-    return _key_problems("surfaces", surfaces, SURFACE_KEYS) + [
+    return _key_problems("surfaces", surfaces, SURFACE_KEYS, SURFACE_OPTIONAL) + [
         f"surfaces.{k} must be an rgb triple (3 integers 0..255), got {surfaces[k]!r}"
-        for k in SURFACE_KEYS if k in surfaces and not _is_rgb(surfaces[k])]
+        for k in SURFACE_KEYS if k in surfaces and not _is_rgb(surfaces[k])] + _texture_problems(
+        surfaces.get("texture"))
+
+
+def _texture_problems(texture):
+    """B3: surfaces.texture, optional: {cell_m > 0, 0 < shade < 1} (the emulator's surface texture)."""
+    if texture is None:
+        return []
+    if not isinstance(texture, dict) or set(texture) != {"cell_m", "shade"}:
+        return [f"surfaces.texture must be a mapping with exactly cell_m and shade, got {texture!r}"]
+    problems = _positive("surfaces.texture", texture, ("cell_m", "shade"))
+    if _is_number(texture["shade"]) and not texture["shade"] < 1:
+        problems.append(f"surfaces.texture: shade must be < 1, got {texture['shade']!r}")
+    return problems
 
 
 def _colors(colors):

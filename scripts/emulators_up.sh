@@ -157,6 +157,11 @@ for row in "${CARS[@]}"; do
     # shellcheck source=scripts/ros_env.sh
     source "$HERE/ros_env.sh" "$car" || exit 1
     [ "$ROS_DOMAIN_ID" = "$domain" ] || { echo "ros_env.sh gave $car domain $ROS_DOMAIN_ID, the config $domain"; exit 1; }
+    # B3: then the workspace install, as car_bridges_up.sh on the desktop: the bridge must know the agent machine's
+    # service types (hive_interfaces/srv/FleetControl of /hive/behavior/start)
+    if [ -f "${HIVE_WS:-$HOME/hive_ws}/install/setup.bash" ]; then
+      set +u; source "${HIVE_WS:-$HOME/hive_ws}/install/setup.bash"; set -u
+    fi
     export PATH="$ROOT/.venv/bin:$PATH"  # the bridge's #!/usr/bin/env python3: the venv's, as fleet_up.sh
     exec setsid ros2 launch rosbridge_server rosbridge_websocket_launch.xml "port:=$port" address:=127.0.0.1
   ) >"$RUN_DIR/rosbridge_$car.log" 2>&1 &
