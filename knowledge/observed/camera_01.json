@@ -4,7 +4,7 @@
   "evidence": "observed",
   "profile": "desktop",
   "domain_id": 42,
-  "captured_at": "2026-12-03T23:18:23Z",
+  "captured_at": "2026-12-04T03:07:59Z",
   "capture": {
     "tool": "scripts/interface_manifest.py",
     "seconds": 8.0,
@@ -22,6 +22,42 @@
   ],
   "topics": [
     {
+      "name": "/camera/camera/aligned_depth_to_color/camera_info",
+      "type": "sensor_msgs/msg/CameraInfo",
+      "publishers": [
+        {
+          "node": "/camera/camera",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": 6.8,
+      "frame_id": "camera_color_optical_frame",
+      "sample": {}
+    },
+    {
+      "name": "/camera/camera/aligned_depth_to_color/image_raw",
+      "type": "sensor_msgs/msg/Image",
+      "publishers": [
+        {
+          "node": "/camera/camera",
+          "reliability": "reliable",
+          "durability": "transient_local"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": 6.8,
+      "frame_id": "camera_color_optical_frame",
+      "sample": {
+        "width": 424,
+        "height": 240,
+        "encoding": "16UC1",
+        "step": 848,
+        "is_bigendian": 0
+      }
+    },
+    {
       "name": "/camera/camera/color/camera_info",
       "type": "sensor_msgs/msg/CameraInfo",
       "publishers": [
@@ -32,7 +68,7 @@
         }
       ],
       "subscribers": [],
-      "rate_hz": 13.8,
+      "rate_hz": 6.8,
       "frame_id": "camera_color_optical_frame",
       "sample": {}
     },
@@ -47,7 +83,7 @@
         }
       ],
       "subscribers": [],
-      "rate_hz": 13.9,
+      "rate_hz": 6.8,
       "frame_id": "camera_color_optical_frame",
       "sample": {
         "width": 424,
@@ -68,7 +104,7 @@
         }
       ],
       "subscribers": [],
-      "rate_hz": 13.8,
+      "rate_hz": 6.8,
       "frame_id": "camera_color_optical_frame",
       "sample": {}
     },
@@ -83,7 +119,7 @@
         }
       ],
       "subscribers": [],
-      "rate_hz": 15.0,
+      "rate_hz": 28.3,
       "frame_id": "camera_depth_optical_frame",
       "sample": {}
     },
@@ -98,7 +134,7 @@
         }
       ],
       "subscribers": [],
-      "rate_hz": 15.0,
+      "rate_hz": 28.1,
       "frame_id": "camera_depth_optical_frame",
       "sample": {
         "width": 480,
@@ -119,7 +155,7 @@
         }
       ],
       "subscribers": [],
-      "rate_hz": 15.0,
+      "rate_hz": 28.3,
       "frame_id": "camera_depth_optical_frame",
       "sample": {}
     },
