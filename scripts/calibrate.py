@@ -314,6 +314,11 @@ class Calibration:
         end = t_stop + limit
         while time.monotonic() < end:
             time.sleep(0.05)
+            newest = self.probe.latest_vo()
+            if newest is None or newest[4] or time.monotonic() - newest[1] > self.vo_stale_s:
+                raise Refused(f"step {name}: VO dropout while waiting for rest (newest reading "
+                              f"{'none' if newest is None else ('lost' if newest[4] else f'{time.monotonic() - newest[1]:.2f} s old')}"
+                              f", stale after {self.vo_stale_s:.2f} s): no overlay is written")
             if time.monotonic() < t_stop + rest_s:
                 continue
             window = [r for r in self.probe.vo_since(time.monotonic() - rest_s) if not r[4]]

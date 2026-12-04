@@ -219,3 +219,21 @@ def test_wall_distance_reads_the_central_band():
     none = crosscheck.wall_distance(np.zeros((240, 320)), k, up, 0.12, band_frac=0.2, floor_clear_m=0.03,
                                     min_points=20)
     assert none.distance_m is None and "no depth" in none.why
+
+
+def test_calibrate_names_a_vo_dropout_while_it_waits_for_rest():
+    import time as _time
+    import calibrate
+    from hive_agent.policy import load_policy, policy_path
+
+    class Silent:
+        def latest_vo(self):
+            return (0.0, _time.monotonic() - 5.0, None, (0, 0, 0), False)   # the newest reading is 5 s old
+
+        def vo_since(self, t):
+            return []
+    cal = calibrate.Calibration(ROOT, CAM, "laptop", Silent(), {"camera": {"rate_hz": 5.0}},
+                                load_policy(policy_path(ROOT)), Path("/tmp"))
+    cal.noise = {"v": 0.001, "w": 0.001}
+    with pytest.raises(calibrate.Refused, match="VO dropout while waiting for rest"):
+        cal.wait_rest(None, "v", _time.monotonic(), "ramp_v_7")
