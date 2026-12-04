@@ -47,12 +47,21 @@ def test_pick_is_by_hits_then_latency_on_the_production_strategy():
     assert bench.pick(rows)["candidate"] == "fast"
 
 
+def test_no_pick_when_no_candidate_finds_the_target_on_the_production_strategy():
+    row = {"false_hits": 0, "misses": 20, "latency_p90_ms": 9}
+    rows = [{**row, "candidate": "m", "strategy": "A noun+colour", "hits": 0, "latency_median_ms": 5},
+            {**row, "candidate": "n", "strategy": "A noun+colour", "hits": 0, "latency_median_ms": 9},
+            {**row, "candidate": "m", "strategy": "B phrase", "hits": 20, "latency_median_ms": 5}]
+    assert bench.pick(rows) is None
+    assert "pick: NONE" in bench.markdown(rows, [None], None, "red toy car", [])
+
+
 def test_colour_table_reads_the_centre_half_and_the_whole_box():
     rgb = np.full((60, 80, 3), 120, np.uint8)
     rgb[10:50, 10:50] = (230, 120, 20)       # an orange body ...
     rgb[20:40, 20:40] = (240, 240, 240)      # ... with a white window in its centre
     rows = bench.colour_table([{"name": "000", "rgb": rgb}, {"name": "001", "rgb": rgb}],
-                              [[10, 10, 50, 50], None], "orange", 0.5)
+                              [[10, 10, 50, 50], None], "orange")
     assert len(rows) == 1
     assert rows[0]["inner"]["name"] == "white" and not rows[0]["inner"]["passes"]
     assert rows[0]["whole"]["name"] == "orange" and rows[0]["whole"]["passes"]
@@ -69,8 +78,8 @@ def test_table_and_contact_sheet(tmp_path):
     path = tmp_path / "sheet.png"
     bench.contact_sheet(frames, refs, per, path)
     assert cv2.imread(str(path)).shape == (120, 480, 3)   # 2 rows of 6 tiles, the last row padded
-    text = bench.markdown(rows, refs, bench.pick(rows), "orange toy car", [], 0.5)
-    assert "pick (hits, then latency, strategy A): m" in text and "'orange toy car'" in text
+    text = bench.markdown(rows, refs, bench.pick(rows), "red toy car", [])
+    assert "pick (hits, then latency, strategy A): m" in text and "'red toy car'" in text
 
 
 def test_a_target_without_a_colour_word_is_refused(tmp_path, capsys):

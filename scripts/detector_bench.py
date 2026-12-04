@@ -4,10 +4,10 @@
     detector_bench.py --capture DIR --out DIR [--target "red box"] [--candidates backend:weights ...] [--device cuda]
 
 --target is the object the person moved among the decoys, as a query with a colour word (the phase's "red box"; B2's
-arena had no box, so the run used "orange toy car" with a blue and a yellow toy car as decoys, DECISIONS B2). On
+arena had no box, so the run used "red toy car": a red-orange toy car among a blue and a yellow one, DECISIONS B2). On
 every frame pair of a perception_capture.py run, each candidate runs two ways:
     A  noun + colour check    the production query path (pipeline.run_query of the target: the detector on the noun
-                              phrase, then the colour check, policy vision.colour_name_share)
+                              phrase, then the colour check: the colour is the box centre's dominant name)
     B  the whole phrase       the detector alone on the target text (the model's own idea of the colour)
 Latency is the wall time of each call on this machine's GPU after WARMUP calls (A: the whole query with colour check
 and depth; B: the detector call).
@@ -18,13 +18,14 @@ else the frame has no REF. Per run:
     hits        frames where its top box matches REF (what a mission would take)
     false hits  its boxes that match no REF (a decoy, the background, a second box on one object)
     misses      frames with a REF where its top box is absent or elsewhere
-The pick is by hits, then latency (median), on strategy A (the path the node runs). The colour table shows, on the
-REF boxes, how the colour check names them (the centre half the node uses, and the whole box): whether the target's
-colour word would pass. The contact sheet draws every frame with REF (thick green) and the picked candidate's A
+The pick is by hits, then latency (median), on strategy A (the path the node runs); no candidate with a hit on A is
+no pick (exit 2). The colour table shows, on the REF boxes, how the colour check names them (the centre half the node
+uses, and the whole box): whether the target's colour word would pass. The contact sheet draws every frame with REF (thick green) and the picked candidate's A
 boxes (thin yellow, red when false): the person's yes/no on it is the only labelling (they are never asked where
 anything is).
 
-Writes bench.json, table.md and contact_sheet.png into --out; prints the table and the pick. Exit 0, 1 on no frames.
+Writes bench.json, table.md and contact_sheet.png into --out; prints the table and the pick. Exit 0; 1 on no frames;
+2 when no candidate found the target on strategy A (no pick; the files are still written, the sheet without A boxes).
 """
 import argparse
 import json
@@ -142,11 +143,12 @@ def table(results, refs):
 
 
 def pick(rows):
-    a = [r for r in rows if r["strategy"].startswith("A")]
-    return sorted(a, key=lambda r: (-r["hits"], r["latency_median_ms"]))[0]
+    """The best strategy-A row by hits, then latency; None when no candidate has a hit on A."""
+    a = sorted((r for r in rows if r["strategy"].startswith("A")), key=lambda r: (-r["hits"], r["latency_median_ms"]))
+    return a[0] if a and a[0]["hits"] > 0 else None
 
 
-def colour_table(frames, refs, wanted, min_share):
+def colour_table(frames, refs, wanted):
     """On every REF box: the colour name and the wanted colour's share at the centre half (the node's check) and over
     the whole box."""
     rows = []
@@ -157,19 +159,20 @@ def colour_table(frames, refs, wanted, min_share):
         for tag, frac in (("inner", 0.5), ("whole", 1.0)):
             c = color.box_colour(f["rgb"], ref, frac)
             row[tag] = {"name": c.name, "share": c.share, "wanted_share": round(c.shares.get(wanted, 0.0), 3),
-                        "passes": color.colour_passes(c, wanted, min_share)}
+                        "passes": color.colour_passes(c, wanted)}
         rows.append(row)
     return rows
 
 
-def markdown(rows, refs, chosen, target, colours, min_share):
+def markdown(rows, refs, chosen, target, colours):
     n_ref = sum(r is not None for r in refs)
     lines = [f"target {target!r}; frames {len(refs)}, with a REF {n_ref}", "",
              "| candidate | strategy | hits | false hits | misses | latency median ms | p90 ms |",
              "|---|---|---|---|---|---|---|"]
     lines += [f"| {r['candidate']} | {r['strategy']} | {r['hits']} | {r['false_hits']} | {r['misses']} | "
               f"{r['latency_median_ms']} | {r['latency_p90_ms']} |" for r in rows]
-    lines += ["", f"pick (hits, then latency, strategy A): {chosen['candidate']}"]
+    lines += ["", f"pick (hits, then latency, strategy A): {chosen['candidate']}" if chosen else
+              "pick: NONE, no candidate found the target on strategy A"]
     if colours:
         wanted = color.parse_query(target).colour
         for tag in ("inner", "whole"):
@@ -178,8 +181,8 @@ def markdown(rows, refs, chosen, target, colours, min_share):
             names = {}
             for c in colours:
                 names[c[tag]["name"]] = names.get(c[tag]["name"], 0) + 1
-            lines.append(f"colour check on the REF boxes ({tag}): {wanted} passes {passes}/{len(colours)} at share "
-                         f">= {min_share}; {wanted} share median {statistics.median(shares):.2f}; dominant names "
+            lines.append(f"colour check on the REF boxes ({tag}): {wanted} dominant on {passes}/{len(colours)}; "
+                         f"{wanted} share median {statistics.median(shares):.2f}; dominant names "
                          f"{dict(sorted(names.items(), key=lambda kv: -kv[1]))}")
     return "\n".join(lines)
 
@@ -245,9 +248,10 @@ def main(argv=None):
     refs = reference(results, len(frames))
     rows = table(results, refs)
     chosen = pick(rows)
-    colours = colour_table(frames, refs, query.colour, cfg.colour_share)
-    text = markdown(rows, refs, chosen, args.target, colours, cfg.colour_share)
-    contact_sheet(frames, refs, results[chosen["candidate"]], out / "contact_sheet.png")
+    colours = colour_table(frames, refs, query.colour)
+    text = markdown(rows, refs, chosen, args.target, colours)
+    sheet = results[chosen["candidate"]] if chosen else [{"A": []} for _ in frames]
+    contact_sheet(frames, refs, sheet, out / "contact_sheet.png")
     (out / "table.md").write_text(text + "\n")
     (out / "bench.json").write_text(json.dumps({"capture": str(args.capture), "target": args.target,
                                                 "frames": len(frames), "candidates": args.candidates,
@@ -257,7 +261,7 @@ def main(argv=None):
                                                indent=1) + "\n")
     print(text)
     print(f"contact sheet: {out / 'contact_sheet.png'}")
-    return 0
+    return 0 if chosen else 2
 
 
 if __name__ == "__main__":
