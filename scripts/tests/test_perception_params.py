@@ -51,8 +51,8 @@ def test_the_emulated_detector_is_refused_off_the_laptop(root):
         pp.build(root, "camera_01", "desktop", "emulated_color")
 
 
-@pytest.mark.skipif(pp.DESKTOP_BACKEND is not None, reason="the desktop detector is chosen")
-def test_a_desktop_without_a_chosen_detector_is_refused(root):
+def test_a_desktop_without_a_chosen_detector_is_refused(root, monkeypatch):
+    monkeypatch.setattr(pp, "DESKTOP_BACKEND", None)   # as before B2's bench chose one
     with pytest.raises(pp.PerceptionParamsError, match="no detector chosen for the desktop"):
         pp.build(root, "camera_01", "desktop")
 
@@ -113,3 +113,9 @@ def test_desktop_camera_01_reads_the_aligned_depth_and_sets_the_driver(root):
     assert doc["driver"]["settle_s"] == 8.0
     bare = pp.build(root, "camera_01", "desktop", with_detector=False)   # capture + bench tools
     assert bare["backend"] is None and bare["driver"] == doc["driver"]
+
+
+def test_desktop_without_a_backend_runs_the_detector_the_bench_chose(root):
+    doc = pp.build(root, "camera_01", "desktop")
+    assert (doc["backend"]["name"], doc["backend"]["weights"]) == ("yolo_world", "yolov8s-worldv2.pt")
+    assert doc["backend"]["emulated"] is False

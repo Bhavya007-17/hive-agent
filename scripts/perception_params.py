@@ -41,8 +41,9 @@ TRACK_SERVICE = "/hive/perception/track"
 SERVICE_TYPE = "hive_interfaces/srv/FleetControl"   # command + args_json -> ok + result_json (DECISIONS B2)
 TRACKER_KIND = "csrt"                                # KCF lost a 3 px/frame box in test_perception (DECISIONS B2)
 DEPTH_ENCODINGS = ("16UC1", "32FC1")
-# The desktop's detector, chosen by measurement (scripts/detector_bench.py, DECISIONS B2): None until chosen.
-DESKTOP_BACKEND = None
+# The desktop's detector, chosen by measurement (scripts/detector_bench.py, DECISIONS B2): on 32 real frame pairs
+# YOLO-World v2 s had the most strategy-A hits (20, tied with yoloe-11s) at the lowest latency (7.2 ms).
+DESKTOP_BACKEND = {"backend": "yolo_world", "weights": "yolov8s-worldv2.pt"}
 NEEDED = ("camera.topic", "camera.type", "camera.frame_id", "camera.width", "camera.height", "camera.encoding",
           "camera.rate_hz", "depth.registered_topic", "depth.registered_info_topic", "depth.encoding")
 POLICY = {   # Config field -> policy key
