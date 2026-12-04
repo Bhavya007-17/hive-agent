@@ -7,7 +7,8 @@ floor track of the optical axis for a v step, radians counter-clockwise about th
     still_noise(values)                    the largest deviation from the median while standing still
     moved(d, noise, factor)                VO moved beyond its noise: |d| > factor * noise
     ramp_floor(steps, noise, factor)       the first command that moved, confirmed by the next step
-    levels(floor, cap, lo_frac, hi_frac)   the two gain levels between the floor and the cap
+    levels(floor, cap, lo_frac, hi_frac)   the two gain levels between the floor and the cap (commands)
+    next_level / pick_levels               B3: gain levels by measured speed, never past the policy cap
     gain(d, cmd, T)                        achieved / commanded, rest to rest: |d| / (|cmd| T)
     fit_lag(t, s, t_cmd, T, d_rest, ...)   first-order motor lag tau of one step (the pulse response)
     coast(rest, received, t_stop)          what the robot still moved after the stop, seen from the newest reading
@@ -77,6 +78,33 @@ def levels(floor: float, cap: float, lo_frac: float, hi_frac: float) -> tuple[fl
         raise CalibrationError(f"need 0 < lo_frac < hi_frac <= 1, got {lo_frac:g}, {hi_frac:g}")
     span = cap - floor
     return round(floor + span * lo_frac, 4), round(floor + span * hi_frac, 4)
+
+
+def next_level(levels, cap: float, target: float, factor: float):
+    """The next gain level's command, None when done. levels: [{cmd, achieved}] measured so far (rising). Done once
+    the last one reached the target speed or the command cap; else the command `factor` x the last, never beyond the
+    one the response measured so far predicts at the target (the local slope through the last two levels, or through
+    zero with one) nor beyond the cap, and None when that is under 5 % above the last command."""
+    last = levels[-1]
+    if last["achieved"] >= target or last["cmd"] >= cap - 1e-9:
+        return None
+    if len(levels) >= 2 and last["cmd"] > levels[-2]["cmd"] and last["achieved"] > levels[-2]["achieved"]:
+        slope = (last["achieved"] - levels[-2]["achieved"]) / (last["cmd"] - levels[-2]["cmd"])
+    else:
+        slope = last["achieved"] / last["cmd"]
+    if not slope > 0:
+        return None
+    nxt = min(last["cmd"] * factor, last["cmd"] + (target - last["achieved"]) / slope, cap)
+    return round(nxt, 4) if nxt > last["cmd"] * 1.05 else None
+
+
+def pick_levels(levels, cap: float, lo_frac: float):
+    """(lo, hi) of the measured levels: hi the last, lo the one (other than hi) nearest lo_frac of the way from the
+    floor level's speed to the cap."""
+    floor = levels[0]["achieved"]
+    target = floor + (cap - floor) * lo_frac
+    lo = min(levels[:-1], key=lambda l: abs(l["achieved"] - target))
+    return lo, levels[-1]
 
 
 def gain(displacement: float, command: float, duration_s: float) -> float:

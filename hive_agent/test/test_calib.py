@@ -205,7 +205,7 @@ def test_behavior_config_due_then_calibrated(repo):
     overlay.write_self(repo, ROBOT, overlay.build(ROBOT, "laptop", base.digest, good_facts()))
     cfg = behavior.behavior_config(repo, ROBOT, "laptop")
     assert cfg["calibrated"] and cfg["self"]["floor"]["w_radps"] == 1.2
-    assert cfg["self"]["cruise"]["v_mps"] == pytest.approx(0.13 + (0.30 - 0.13) * 0.33, abs=1e-4)
+    assert cfg["self"]["cruise"]["v_mps"] == 0.19 and cfg["self"]["cruise"]["w_radps"] == 1.46   # the low levels
     assert cfg["bumper"]["basis"] == "corridor"          # the emulated footprint is known on the laptop
     assert cfg["bumper"]["front_offset_m"] == pytest.approx(0.26 / 2 - 0.10)
 
@@ -219,3 +219,29 @@ def test_achieved_is_the_line_through_both_levels():
     assert behavior.achieved(0.19, 0.19, 0.6, 0.3, 0.8) == pytest.approx(0.114)
     assert behavior.achieved(0.3, 0.19, 0.6, 0.3, 0.8) == pytest.approx(0.24)
     assert behavior.achieved(0.13, 0.19, 0.6, 0.3, 0.8) == pytest.approx(0.114 - 0.06 * (0.24 - 0.114) / 0.11)
+
+
+
+def test_next_level_never_predicts_past_the_speed_cap():
+    # a steep car (the real camera car: 0.01 m/s moved it at 0.136 m/s): levels stay under the 0.3 m/s cap
+    levels = [{"cmd": 0.01, "achieved": 0.136}]
+    nxt = analysis.next_level(levels, 0.3, 0.3, 2.0)
+    assert nxt == pytest.approx(0.02)                          # doubled; the slope through zero allows 0.022
+    levels.append({"cmd": 0.02, "achieved": 0.21})
+    nxt = analysis.next_level(levels, 0.3, 0.3, 2.0)
+    assert nxt == pytest.approx(0.02 + 0.09 / 7.4, abs=1e-3)  # the slope through the last two levels
+    levels.append({"cmd": nxt, "achieved": 0.301})
+    assert analysis.next_level(levels, 0.3, 0.3, 2.0) is None  # reached the cap's speed
+    # a lid-bot-like car (the emulator): doubles, then stops at the command cap
+    emu = [{"cmd": 0.13, "achieved": 0.067}]
+    assert analysis.next_level(emu, 0.3, 0.3, 2.0) == pytest.approx(0.26)
+    emu.append({"cmd": 0.26, "achieved": 0.134})
+    assert analysis.next_level(emu, 0.3, 0.3, 2.0) == pytest.approx(0.3)
+    emu.append({"cmd": 0.3, "achieved": 0.155})
+    assert analysis.next_level(emu, 0.3, 0.3, 2.0) is None
+
+
+def test_pick_levels():
+    levels = [{"cmd": 0.01, "achieved": 0.136}, {"cmd": 0.02, "achieved": 0.21}, {"cmd": 0.032, "achieved": 0.29}]
+    lo, hi = analysis.pick_levels(levels, 0.3, 0.33)
+    assert lo["cmd"] == 0.02 and hi["cmd"] == 0.032

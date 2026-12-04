@@ -6,6 +6,9 @@ Every number is labelled by where it comes from: self_measured (robots/<id>.self
 camera's height / pitch / roll), declared / observed (wheel base, camera rate), the body's safety caps (= policy
 speed_caps, tested) and policy (behavior.*, calibration.*, depth_bumper.margin_m).
 
+Turns are pivots on one wheel (calibrate.py measures them so): the slowest turn a robot makes, and it creeps forward
+(the depth bumper watches it). Behaviours cruise at the calibration's low level (its speed measured within the caps).
+
 The bumper's basis: `corridor` when body.width_m is known (B2's corridor of that width), else `view` (every obstacle
 point the depth sees ahead; the person's choice in B3 while the footprint is unknown). Its distances are from the
 camera; the body's front sits front_offset_m = body.length_m / 2 - camera.mount_x_m ahead of it when both are known,
@@ -21,7 +24,7 @@ from hive_agent.policy import load_policy, policy_path
 from . import overlay
 
 SCHEMA = "hive.behavior-config.v1"
-BEHAVIOR_POLICY = ("state_hz", "control_hz", "turn_tol_deg", "drive_tol_m", "cruise_frac", "heading_gain_per_s",
+BEHAVIOR_POLICY = ("state_hz", "control_hz", "turn_tol_deg", "drive_tol_m", "heading_gain_per_s",
                    "vo_stale_periods", "bumper_stale_periods", "max_corrections", "timeout_factor", "rest_m",
                    "rest_deg")
 CALIBRATION_POLICY = ("rest_s", "settle_max_s", "max_age_h")
@@ -85,11 +88,12 @@ def behavior_config(root, robot_id: str, profile: str, now=None) -> dict:
     if due is not None:
         return cfg
     v_floor, w_floor = value("deadband.v_start_mps"), value("deadband.w_start_radps")
-    frac = policy.value("behavior.cruise_frac")
     resp = {k: value(f"response.{k}") for k in ("v_sign", "w_sign", "v_lo_cmd_mps", "v_lo_gain", "v_hi_cmd_mps",
                                                  "v_hi_gain", "w_lo_cmd_radps", "w_lo_gain", "w_hi_cmd_radps",
                                                  "w_hi_gain", "v_coast_s", "w_coast_s")}
-    v_cruise, w_cruise = level(v_floor, caps["v_max_mps"], frac), level(w_floor, caps["w_max_radps"], frac)
+    # behaviours cruise at the calibration's low level: a command whose speed was measured within the policy caps
+    # (the real camera car moves at 14 x a small command: a fraction of the command cap would be too fast)
+    v_cruise, w_cruise = resp["v_lo_cmd_mps"], resp["w_lo_cmd_radps"]
     cfg["self"] = {
         "floor": {"v_mps": v_floor, "w_radps": w_floor, "wheel_mps": value("deadband.wheel_start_mps")},
         "response": resp,

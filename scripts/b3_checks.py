@@ -84,7 +84,8 @@ def judge_calib(self_doc, emu):
     fs, pmax, pstart = emu["drive.pwm_full_scale_mps"], emu["drive.pwm_max"], emu["drive.pwm_start"]
     base = emu["drive.wheel_base_m"]
     wheel_floor = pstart * fs / pmax                       # the lowest wheel speed whose PWM reaches pwm_start
-    truth = {"deadband.v_start_mps": wheel_floor, "deadband.w_start_radps": wheel_floor / (base / 2)}
+    # B3: a w step is a pivot on one wheel (that wheel at w x b), so the turn floor is the wheel floor / b
+    truth = {"deadband.v_start_mps": wheel_floor, "deadband.w_start_radps": wheel_floor / base}
     steps = {"deadband.v_start_mps": pol.value("calibration.ramp_v_step_mps"),
              "deadband.w_start_radps": pol.value("calibration.ramp_w_step_radps")}
     ok = True

@@ -253,17 +253,21 @@ class Calibration:
         T = self.p("calibration.step_s")
         margin = self.cfg["bumper"]["margin_m"]
         ref = self.wait_vo()
-        forward = axis == "v" and cmd * self.sign_guess("v") > 0
+        # a w step is a pivot on the right wheel alone (the left one stopped): the robot's slowest turn, half an
+        # in-place turn's; positive turns counter-clockwise and creeps forward, negative retraces it
+        v, w = (cmd, 0.0) if axis == "v" else pivot_twist(cmd, self.cfg["wheel_base_m"])
+        forward = v * self.sign_guess("v") > 0
         if forward:
             clear, basis, why = self.clearance()
-            need = margin + abs(cmd) * T
+            v_cap = self.cfg["caps"]["v_max_mps"]
+            need = margin + 2 * v_cap * T
             if why or clear < need:
                 raise Refused(f"step {name}: a forward step needs the depth bumper's clearance >= {need:.3f} m "
-                              f"(depth_bumper.margin_m {margin:g}, policy, + the commanded step): "
+                              f"(depth_bumper.margin_m {margin:g}, policy, + a step at the speed cap v_max {v_cap:g} "
+                              f"and as much again after the stop; the real car moved 14 x its command): "
                               f"{why or f'{clear:.3f} m ({basis})'}")
         self.seq += 1
         seq = self.seq
-        v, w = (cmd, 0.0) if axis == "v" else (0.0, cmd)
         t_pub = time.monotonic()
         wall_pub = time.time()
         self.probe.send_timed(v, w, T, seq)
@@ -405,43 +409,65 @@ class Calibration:
         say(f"  floor {axis} {found.command:g}, sign {found.sign:+d}")
         return found, data
 
-    def gains(self, axis, floor):
-        cap = self.cfg["caps"]["v_max_mps" if axis == "v" else "w_max_radps"]
-        lo, hi = analysis.levels(floor, cap, self.p("calibration.gain_lo_frac"), self.p("calibration.gain_hi_frac"))
+    def measure_level(self, axis, cmd, label, records):
+        """One level: a step forward / counter-clockwise and its step back; (mean gain, achieved speed)."""
         sign = getattr(self, f"{axis}_sign")
         T = self.p("calibration.step_s")
-        out = {}
-        records = []
-        for label, level in (("lo", lo), ("hi", hi)):
-            per = []
-            for direction in (1, -1):
-                cmd = direction * sign * level      # direction +1: forward / counter-clockwise
-                rec = self.step(axis, cmd, f"gain_{axis}_{label}_{'pos' if direction > 0 else 'neg'}")
-                d = rec["displacement"]
-                if (d > 0) != (direction > 0):
-                    raise Refused(f"gain step {rec['name']}: moved {d:+.4f} against the measured sign")
-                g = analysis.gain(d, level, T)
-                fit = analysis.fit_lag([s["stamp"] for s in rec["samples"]], [s["s"] for s in rec["samples"]],
-                                       self._stamp_at(rec), T, d, tau_max_s=self.p("calibration.lag_max_s"),
-                                       t0_window_s=self.p("calibration.lag_window_s"))
-                rec.update(gain=g, lag=fit.__dict__, coast_s=abs(rec["coast"]) / (abs(d) / T))
-                records.append(rec)
-                per.append(rec)
-                say(f"  {axis} {label} {cmd:+g}: moved {d:+.4f}, gain {g:.3f}, tau {fit.tau_s:.3f} s (rms "
-                    f"{fit.rms:.4f}), coast {rec['coast']:+.4f} = {rec['coast_s']:.3f} s")
-            out[label] = {"cmd": level, "gain": round(sum(r["gain"] for r in per) / 2, 4)}
+        per = []
+        for direction in (1, -1):
+            c = direction * sign * cmd          # direction +1: forward / counter-clockwise
+            rec = self.step(axis, c, f"gain_{axis}_{label}_{'pos' if direction > 0 else 'neg'}")
+            d = rec["displacement"]
+            if (d > 0) != (direction > 0):
+                raise Refused(f"gain step {rec['name']}: moved {d:+.4f} against the measured sign")
+            g = analysis.gain(d, cmd, T)
+            fit = analysis.fit_lag([s["stamp"] for s in rec["samples"]], [s["s"] for s in rec["samples"]],
+                                   self._stamp_at(rec), T, d, tau_max_s=self.p("calibration.lag_max_s"),
+                                   t0_window_s=self.p("calibration.lag_window_s"))
+            rec.update(gain=g, lag=fit.__dict__, coast_s=abs(rec["coast"]) / (abs(d) / T))
+            records.append(rec)
+            per.append(rec)
+            say(f"  {axis} {label} {c:+g}: moved {d:+.4f}, gain {g:.3f} ({g * cmd:.3f} achieved), tau "
+                f"{fit.tau_s:.3f} s (rms {fit.rms:.4f}), coast {rec['coast']:+.4f} = {rec['coast_s']:.3f} s")
+        gain = sum(r["gain"] for r in per) / 2
+        return gain, gain * cmd
+
+    def gains(self, axis, floor):
+        """Levels from the floor up, each command chosen by the response measured so far so that the robot's speed
+        stays within the policy cap (analysis.next_level): the caps bound what the robot does, not only what it is
+        told (the real camera car moved at 14 x a 0.01 m/s command). lo is the level nearest calibration.gain_lo_frac
+        of the way from the floor's speed to the cap, hi the last one."""
+        cap = self.cfg["caps"]["v_max_mps" if axis == "v" else "w_max_radps"]
+        records, levels = [], []
+        cmd = floor
+        while cmd is not None:
+            gain, achieved = self.measure_level(axis, cmd, f"l{len(levels)}", records)
+            levels.append({"cmd": round(cmd, 4), "gain": round(gain, 4), "achieved": round(achieved, 4)})
+            if len(levels) == 1 and achieved > cap:
+                raise Refused(f"{axis}: the slowest command ({cmd:g}) already moves the robot at {achieved:.3f}, above "
+                              f"the cap {cap:g} (policy): no level is within the cap")
+            cmd = analysis.next_level(levels, cap, cap * self.p("calibration.gain_hi_frac"),
+                                      self.p("calibration.gain_step_factor"))
+        if len(levels) < 2:
+            raise Refused(f"{axis}: one level only ({levels[0]}): no second level within the cap {cap:g}")
+        lo, hi = analysis.pick_levels(levels, cap, self.p("calibration.gain_lo_frac"))
+        out = {"lo": {"cmd": lo["cmd"], "gain": lo["gain"]}, "hi": {"cmd": hi["cmd"], "gain": hi["gain"]},
+               "levels": levels}
         out["coast_s"] = round(sum(r["coast_s"] for r in records) / len(records), 4)
         if axis == "w":
-            # a camera r ahead of the turn axis moves r sin(turn) to the left of where it looked (B3: the cross-check's
-            # correction); the turn steps of the gains, each turning tens of degrees
-            rs = sorted(r["camera_motion"]["left"] / math.sin(r["camera_motion"]["yaw"]) for r in records
+            # a pivot on the right wheel turns about the left wheel, b / 2 to the left of the axle midpoint; a camera m
+            # ahead of the midpoint then moves m sin(turn) + b / 2 (1 - cos(turn)) to the left (the cross-check uses it)
+            half = self.cfg["wheel_base_m"] / 2
+            rs = sorted((r["camera_motion"]["left"] - half * (1 - math.cos(r["camera_motion"]["yaw"])))
+                        / math.sin(r["camera_motion"]["yaw"]) for r in records
                         if "camera_motion" in r and abs(math.sin(r["camera_motion"]["yaw"])) > 0.1)
             if not rs:
                 raise Refused("no turn step turned far enough to measure the camera's offset from the turn axis")
             out["mount_x_m"] = round(rs[len(rs) // 2], 4)
-            say(f"  camera {out['mount_x_m']:+.4f} m ahead of the turn axis (median of {len(rs)} turn steps)")
+            say(f"  camera {out['mount_x_m']:+.4f} m ahead of the axle midpoint (median of {len(rs)} turn steps)")
         out["tau_s"] = round(sorted(r["lag"]["tau_s"] for r in records)[len(records) // 2], 4)
-        out["data"] = self.save(f"gains_{axis}.json", {"levels": [lo, hi], "records": records, "summary": dict(out)})
+        say(f"  {axis} levels {[(l['cmd'], l['achieved']) for l in levels]}: lo {lo['cmd']:g}, hi {hi['cmd']:g}")
+        out["data"] = self.save(f"gains_{axis}.json", {"levels": levels, "records": records, "summary": dict(out)})
         return out
 
     @staticmethod
@@ -453,6 +479,12 @@ class Calibration:
 
 
 # ------------------------------------------------------------------------------------------- car stack
+
+
+def pivot_twist(w, wheel_base):
+    """The twist of a pivot on the right wheel alone at turn command w: v = w b / 2, so the left wheel's
+    v - w b / 2 is 0 and the right wheel runs at w b (forward for w > 0: counter-clockwise)."""
+    return w * wheel_base / 2, w
 
 
 def car_stack_robots(root):
@@ -542,9 +574,11 @@ def facts_of(robot_id, plane, floors, gains, files, date):
     floor_m = ("the depth's floor plane: the median of calibration.floor_fits RANSAC floor fits of the perception "
                "node (hive_agent.perception.depth)")
     ramp = ("ramp of {axis} steps (calibration.ramp_{axis}_step_*, calibration.step_s each, through the cmd guard "
-            "with its floor off): the first command whose rest-to-rest motion on visual odometry exceeded "
-            "calibration.noise_factor x VO's standing-still noise, confirmed by the next step")
-    gain_m = ("one timed step of calibration.step_s from rest at the level, forward/counter-clockwise and back: gain = "
+            "with its floor off; a w step is a pivot on the right wheel alone): the first command whose rest-to-rest "
+            "motion on visual odometry exceeded calibration.noise_factor x VO's standing-still noise, confirmed by "
+            "the next step")
+    gain_m = ("timed steps of calibration.step_s from rest, forward/counter-clockwise and back, at levels from the floor "
+              "up, each chosen by the response measured so far so that the speed stays within the policy cap: gain = "
               "VO's rest-to-rest motion / (command x step), the mean of both directions")
     coast_m = ("the motion after the guard's stop, from the newest VO reading received at the stop to rest, over "
                "the speed (rest-to-rest motion / step), the mean of the four gain steps of the axis")
@@ -557,32 +591,34 @@ def facts_of(robot_id, plane, floors, gains, files, date):
                              files["floor"]),
         "deadband.v_start_mps": f(vf.command, ramp.format(axis="v"), v_data),
         "deadband.w_start_radps": f(wf.command, ramp.format(axis="w"), w_data),
-        "deadband.wheel_start_mps": f(round(max(vf.command, wf.command * wheel_base / 2), 4),
-                                      "max(v_start, w_start x drive.wheel_base_m / 2) (the A1 rule)", v_data),
+        "deadband.wheel_start_mps": f(round(max(vf.command, wf.command * wheel_base), 4),
+                                      "max(v_start, w_start x drive.wheel_base_m): the straight floor and the wheel "
+                                      "speed of the slowest pivot turn (one wheel at w x b)", v_data),
         "response.v_sign": f(vf.sign, "the direction VO saw the first moving +v ramp step go (forward = the optical "
                                       "axis's floor track)", v_data),
         "response.w_sign": f(wf.sign, "the direction VO saw the first moving +w ramp step turn (counter-clockwise "
                                       "about the floor's up positive)", w_data),
-        "response.v_lo_cmd_mps": f(gv["lo"]["cmd"], "the low level: calibration.gain_lo_frac of the way from the "
-                                                    "measured floor to the cap", gv["data"]),
+        "response.v_lo_cmd_mps": f(gv["lo"]["cmd"], "the low level: the measured level nearest calibration.gain_lo_frac "
+                                                    "of the way from the floor's speed to the cap", gv["data"]),
         "response.v_lo_gain": f(gv["lo"]["gain"], gain_m, gv["data"]),
-        "response.v_hi_cmd_mps": f(gv["hi"]["cmd"], "the high level: calibration.gain_hi_frac of the way from the "
-                                                    "measured floor to the cap", gv["data"]),
+        "response.v_hi_cmd_mps": f(gv["hi"]["cmd"], "the high level: the last measured level, its speed within "
+                                                    "calibration.gain_hi_frac x the cap", gv["data"]),
         "response.v_hi_gain": f(gv["hi"]["gain"], gain_m, gv["data"]),
-        "response.w_lo_cmd_radps": f(gw["lo"]["cmd"], "the low level: calibration.gain_lo_frac of the way from the "
-                                                      "measured floor to the cap", gw["data"]),
+        "response.w_lo_cmd_radps": f(gw["lo"]["cmd"], "the low level (pivot turns): the measured level nearest "
+                                                      "calibration.gain_lo_frac of the way from the floor's rate to the "
+                                                      "cap", gw["data"]),
         "response.w_lo_gain": f(gw["lo"]["gain"], gain_m, gw["data"]),
-        "response.w_hi_cmd_radps": f(gw["hi"]["cmd"], "the high level: calibration.gain_hi_frac of the way from the "
-                                                      "measured floor to the cap", gw["data"]),
+        "response.w_hi_cmd_radps": f(gw["hi"]["cmd"], "the high level (pivot turns): the last measured level, its "
+                                                      "rate within calibration.gain_hi_frac x the cap", gw["data"]),
         "response.w_hi_gain": f(gw["hi"]["gain"], gain_m, gw["data"]),
         "response.v_coast_s": f(gv["coast_s"], coast_m, gv["data"]),
         "response.w_coast_s": f(gw["coast_s"], coast_m, gw["data"]),
         "drive.motor_time_constant_s": f(gv["tau_s"], "first-order lag fitted to VO's response to each straight gain "
                                                       "step (hive_agent.calib.analysis.fit_lag), the median",
                                          gv["data"]),
-        "camera.mount_x_m": f(gw["mount_x_m"], "the camera's offset ahead of the turn axis: its sideways motion on VO "
-                                               "over sin(turn) in each turn gain step (r sin(theta) for a camera r "
-                                               "ahead of the axis), the median", gw["data"]),
+        "camera.mount_x_m": f(gw["mount_x_m"], "the camera's offset ahead of the axle midpoint: from its sideways "
+                                               "motion on VO in each pivot gain step about the left wheel, (left - b/2 "
+                                               "(1 - cos theta)) / sin theta, the median", gw["data"]),
     }
 
 

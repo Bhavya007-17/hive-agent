@@ -12,6 +12,8 @@ cfg is hive_agent.calib.behavior.behavior_config(...) of a calibrated body. Sign
 counter-clockwise seen from above, a drive target metres forward (negative: back). The robot's own command signs
 come from its calibration (response.v_sign / w_sign: what +v / +w did on VO).
 
+Turns are pivots on one wheel (the inner wheel stopped, the outer one forward): the slowest turn the robot makes,
+and they creep forward, so the depth bumper watches turns too.
 Closed loop (VO fresh and not lost at the start): cruise at cfg's cruise level (never below the self-measured floor),
 stop once the predicted rest reaches the target (predicted_rest: the newest reading + speed x (its age since arrival
 + the self-measured coast - half a frame period); the speed is the self-measured rate of the leg's command after its
@@ -248,8 +250,9 @@ class Behavior:
 
     # ------------------------------------------------------------------ bumper
     def _forward(self):
-        """True while the current leg moves the robot forward (a drive leg toward +)."""
-        return self.kind == DRIVE and self.leg_dir > 0
+        """True while the current leg moves the robot forward: a drive leg toward +, and every turn (a pivot on one
+        wheel creeps forward)."""
+        return self.kind == TURN or self.leg_dir > 0
 
     def _bumper_check(self, now, percept, rate_abs, open_travel=None):
         """None when the bumper allows going on, else (status reason)."""
@@ -259,6 +262,8 @@ class Behavior:
             return "bumper_blind"
         if open_travel is not None:
             travelled = open_travel(percept)
+        elif self.kind == TURN:   # a pivot: no VO metres of its own; what it crept since that frame at its speed
+            travelled = rate_abs * ((percept.frame_age_s or 0.0) + (now - percept.recv))
         else:
             then = self._progress_at(percept.frame_stamp)
             age = (percept.frame_age_s or 0.0) + (now - percept.recv)
@@ -273,7 +278,10 @@ class Behavior:
     def _command(self):
         cmd = self.leg_dir * self.axis_sign * self.leg_cmd
         if self.kind == TURN:
-            return (0.0, cmd)
+            # a pivot on one wheel: v = |w| b / 2 stops the inner wheel (left for w > 0, right for w < 0) and drives
+            # the outer one forward at |w| b
+            v = abs(cmd) * self.cfg["wheel_base_m"] / 2 * self.cfg["self"]["response"]["v_sign"]
+            return (v, cmd)
         caps = self.cfg["caps"]
         yaw_rate = -self.pol["behavior.heading_gain_per_s"] * self.heading   # hold the start heading
         w = self.cfg["self"]["response"]["w_sign"] * yaw_rate
@@ -329,7 +337,8 @@ class Behavior:
     def _step_leg(self, now, percept):
         rate = self._speed(now)
         if self._forward():
-            hit = self._bumper_check(now, percept, abs(rate))
+            linear = abs(rate) * self.cfg["wheel_base_m"] / 2 if self.kind == TURN else abs(rate)
+            hit = self._bumper_check(now, percept, linear)
             if hit:
                 self._stop(now, hit)
                 if hit == "bumper_blind":
@@ -374,12 +383,13 @@ class Behavior:
         elapsed = now - self.t0
         if self.phase == CRUISE:
             if self._forward():
-                travelled_now = self.cruise_rate * elapsed
+                linear = self.cruise_rate * (self.cfg["wheel_base_m"] / 2 if self.kind == TURN else 1.0)
+                travelled_now = linear * elapsed
 
                 def open_travel(p):
-                    return travelled_now - max(0.0, travelled_now - self.cruise_rate *
+                    return travelled_now - max(0.0, travelled_now - linear *
                                                ((p.frame_age_s or 0.0) + (now - p.recv)))
-                hit = self._bumper_check(now, percept, self.cruise_rate, open_travel)
+                hit = self._bumper_check(now, percept, linear, open_travel)
                 if hit:
                     self._stop(now, hit)
                     self._finish(FAILED if hit == "bumper_blind" else STOPPED, hit)

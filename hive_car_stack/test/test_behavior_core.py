@@ -13,11 +13,11 @@ FWD = FWD / np.linalg.norm(FWD)
 
 
 def cfg(**over):
-    c = {"calibrated": True, "due": None, "caps": {"v_max_mps": 0.3, "w_max_radps": 2.0},
+    c = {"calibrated": True, "due": None, "caps": {"v_max_mps": 0.3, "w_max_radps": 2.0}, "wheel_base_m": 0.2032,
          "camera": {"rate_hz": 5.0},
          "bumper": {"margin_m": 0.15, "basis": "corridor", "front_offset_m": 0.03, "reference": "body_front"},
          "policy": {"behavior.state_hz": 10, "behavior.control_hz": 20, "behavior.turn_tol_deg": 4.0,
-                    "behavior.drive_tol_m": 0.03, "behavior.cruise_frac": 0.33, "behavior.heading_gain_per_s": 1.5,
+                    "behavior.drive_tol_m": 0.03, "behavior.heading_gain_per_s": 1.5,
                     "behavior.vo_stale_periods": 5, "behavior.bumper_stale_periods": 3,
                     "behavior.max_corrections": 2, "behavior.timeout_factor": 3.0, "behavior.rest_m": 0.005,
                     "behavior.rest_deg": 0.5, "calibration.rest_s": 0.4, "calibration.settle_max_s": 3.0,
@@ -85,6 +85,8 @@ class Robot:
 
 def run(kind, target, robot, c=None, percept_fn=None, until=25.0, start_t=1.0):
     c = c or cfg()
+    if percept_fn is None:
+        percept_fn = clear_ahead(5.0)   # B3: turns are pivots and creep forward: the bumper watches them too
     dt, t = 0.01, 0.0
     robot.hist.append((0.0, 0.0, 0.0))
     vo = None
@@ -148,13 +150,29 @@ def test_start_refuses_bad_targets_due_calibration_guard_and_a_blind_bumper():
     stale = core.Percept(0.0, 0.0, 0.1, 2.0, "corridor", True)       # 1 s old > 3 / 5 Hz
     with pytest.raises(core.Refused, match="bumper_blind"):
         core.start("drive", 0.5, cfg(), 1.0, vo, stale, "idle", "b")
-    # backing up needs no bumper; a turn needs none
+    # backing up needs no bumper; a turn needs it (a pivot on one wheel creeps forward)
     assert core.start("drive", -0.3, cfg(), 1.0, vo, None, "idle", "b").mode == core.CLOSED
-    assert core.start("turn", 90, cfg(), 1.0, vo, None, "idle", "b").mode == core.CLOSED
+    with pytest.raises(core.Refused, match="bumper_blind"):
+        core.start("turn", 90, cfg(), 1.0, vo, None, "idle", "b")
+    assert core.start("turn", 90, cfg(), 1.0, vo, CLEAR(1.0), "idle", "b").mode == core.CLOSED
+
+
+def CLEAR(now):
+    return core.Percept(now, now - 0.1, 0.1, 3.0, "corridor", True)
+
+
+def test_a_turn_is_a_pivot_on_one_wheel():
+    vo = core.Vo(1.0, 1.0, tuple(np.eye(3).ravel()), (0, 0, 0), False)
+    for target, inner in ((90, "left"), (-90, "right")):
+        b = core.start("turn", target, cfg(), 1.0, vo, CLEAR(1.0), "idle", "b")
+        v, w = b._command()
+        left, right = v - w * 0.2032 / 2, v + w * 0.2032 / 2
+        assert v > 0 and (left if inner == "left" else right) == pytest.approx(0.0)
+        assert (right if inner == "left" else left) > 0
 
 
 def test_no_vo_at_the_start_is_open_loop_and_labelled():
-    b = core.start("turn", 90, cfg(), 1.0, None, None, "idle", "b")
+    b = core.start("turn", 90, cfg(), 1.0, None, CLEAR(1.0), "idle", "b")
     assert b.mode == core.OPEN
 
 
@@ -216,7 +234,7 @@ def test_vo_going_silent_counts_as_lost():
     def silence(t, r):
         if t > 2.0:
             r.vo_on = False
-        return None
+        return clear_ahead(5.0)(t, r)
     beh, robot = run("turn", 180.0, robot, percept_fn=silence)
     assert beh.status == core.FAILED and beh.reason == "vo_lost"
 
@@ -231,16 +249,16 @@ def test_open_loop_turn_is_unverified():
 
 def test_guard_override_fails_the_behaviour():
     vo = core.Vo(1.0, 1.0, tuple(np.eye(3).ravel()), (0, 0, 0), False)
-    b = core.start("turn", 90, cfg(), 1.0, vo, None, "idle", "b")
-    assert b.step(1.05, vo, None, "override") == core.STOP
+    b = core.start("turn", 90, cfg(), 1.0, vo, CLEAR(1.0), "idle", "b")
+    assert b.step(1.05, vo, CLEAR(1.05), "override") == core.STOP
     assert b.status == core.FAILED and b.reason == "guard_override"
 
 
 def test_cancel():
     vo = core.Vo(1.0, 1.0, tuple(np.eye(3).ravel()), (0, 0, 0), False)
-    b = core.start("turn", 90, cfg(), 1.0, vo, None, "idle", "b")
+    b = core.start("turn", 90, cfg(), 1.0, vo, CLEAR(1.0), "idle", "b")
     b.cancel(1.1)
-    assert b.status == core.CANCELLED and b.step(1.15, vo, None, "nav") == core.STOP
+    assert b.status == core.CANCELLED and b.step(1.15, vo, CLEAR(1.15), "nav") == core.STOP
 
 
 def test_percept_of_a_perception_state():
@@ -259,12 +277,12 @@ def test_a_leg_does_not_stop_before_the_guard_streamed_it():
     sent (seen on the emulator: two corrections of a 4.75 deg overshoot never moved the robot). A leg whose prediction
     already says stop keeps commanding until the guard reports nav, then stops."""
     vo = core.Vo(1.0, 1.0, tuple(np.eye(3).ravel()), (0, 0, 0), False)
-    b = core.start("turn", 90, cfg(), 1.0, vo, None, "idle", "b")
+    b = core.start("turn", 90, cfg(), 1.0, vo, CLEAR(1.0), "idle", "b")
     b.phase, b.leg_dir, b.leg_cmd, b.leg_rate = core.CORRECT, -1, b.floor, b.floor_rate
     b.goal, b.leg_t0, b.leg_nav_seen = -1e-4, 1.0, False      # the prediction says stop at once
-    out = b.step(1.05, vo, None, "idle")
+    out = b.step(1.05, vo, CLEAR(1.05), "idle")
     assert out != core.STOP and out[1] < 0                       # still commanding the correction
-    assert b.step(1.10, vo, None, "nav") == core.STOP            # streamed: now it stops
+    assert b.step(1.10, vo, CLEAR(1.10), "nav") == core.STOP     # streamed: now it stops
 
 
 @pytest.mark.parametrize("target", [90.0, -90.0])
@@ -277,6 +295,6 @@ def test_turn_through_a_ticking_guard(target):
 
 def test_a_missing_guard_state_mid_move_stops():
     vo = core.Vo(1.0, 1.0, tuple(np.eye(3).ravel()), (0, 0, 0), False)
-    b = core.start("turn", 90, cfg(), 1.0, vo, None, "idle", "b")
-    assert b.step(1.05, vo, None, None) == core.STOP
+    b = core.start("turn", 90, cfg(), 1.0, vo, CLEAR(1.0), "idle", "b")
+    assert b.step(1.05, vo, CLEAR(1.05), None) == core.STOP
     assert b.status == core.FAILED and b.reason == "guard_absent"

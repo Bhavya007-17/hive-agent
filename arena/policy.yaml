@@ -27,8 +27,9 @@ policy:
     noise_factor: {value: 3, why: "a ramp step moved when VO changed by more than 3 x its standing-still noise (Phase B3)"}
     ramp_v_step_mps: {value: 0.01, why: "straight deadband ramp step: the floor is found to 1 cm/s, a thirtieth of the 0.30 m/s cap (Phase B3)"}
     ramp_w_step_radps: {value: 0.05, why: "turn deadband ramp step: a fortieth of the 2.0 rad/s cap (Phase B3)"}
-    gain_lo_frac: {value: 0.33, why: "the low gain level lies a third of the way from the floor to the cap, where the behaviours cruise (Phase B3)"}
-    gain_hi_frac: {value: 1.0, why: "the high gain level is the cap itself (Phase B3)"}
+    gain_lo_frac: {value: 0.33, why: "the low gain level is the measured level nearest a third of the way from the floor's speed to the speed cap; the behaviours cruise there (Phase B3)"}
+    gain_hi_frac: {value: 1.0, why: "levels rise until the measured speed reaches this share of the speed cap (the cap itself) (Phase B3)"}
+    gain_step_factor: {value: 2.0, why: "each gain level doubles the last command, never beyond the command the measured response predicts at the speed cap (Phase B3; the real camera car moved at 14 x a small command)"}
     rest_s: {value: 0.4, why: "the robot is at rest once VO moved less than its noise threshold over 0.4 s, two to six frames (Phase B3)"}
     settle_max_s: {value: 3.0, why: "the longest wait for rest after a step; a robot still moving after 3 s fails the calibration (Phase B3)"}
     floor_fits: {value: 10, why: "the floor plane is the median of 10 perception floor fits, 2 s of states at 5 Hz (Phase B3)"}
@@ -39,7 +40,6 @@ policy:
     control_hz: {value: 20, why: "control and nav stream rate: 8 commands per 0.4 s guard deadman (Phase B3)"}
     turn_tol_deg: {value: 4.0, why: "a turn succeeded when VO's settled yaw is within 4 deg of the target: one floor-speed correction (a guard nav tick at the floor rate) turns 3-4 deg on the emulator, so 3 deg oscillated; the gate allows 5 deg against truth (Phase B3)"}
     drive_tol_m: {value: 0.03, why: "a drive succeeded when VO's settled distance is within 3 cm of the target (Phase B3)"}
-    cruise_frac: {value: 0.33, why: "behaviours cruise a third of the way from the floor to the cap, the calibration's low gain level (Phase B3)"}
     heading_gain_per_s: {value: 1.5, why: "turn rate (rad/s) per rad of heading error while driving straight: 0.1 rad corrected in about 0.7 s (Phase B3)"}
     vo_stale_periods: {value: 5, why: "VO older than 5 colour frame periods counts as lost: 0.33 s at the camera car's 15 Hz, 1 s at the emulator's 5 Hz, where one late frame (0.65 s) was seen under load (Phase B3)"}
     bumper_stale_periods: {value: 3, why: "a perception state older than 3 state periods leaves the depth bumper blind (Phase B3)"}
