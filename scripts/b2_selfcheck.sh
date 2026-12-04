@@ -10,8 +10,9 @@
 # a     the unit tests: the phase's bad cases by name first (colour, depth holes, floor fit on a wall, the sanity
 #       check on a scaled depth, an unregistered depth, the emulated detector off the laptop, the tracker reseed on
 #       another object, emulated depth facts that break registration, bad perception params), then the B2 files whole
-# b     perception_params.py refuses a robot with no camera + depth, the emulated detector on the desktop and a desktop
-#       with no chosen detector, then builds the camera car on the laptop
+# b     perception_params.py refuses a robot with no camera + depth, the emulated detector on the desktop and (the
+#       unit test, by name) a desktop with no chosen detector; the desktop builds with the chosen one; the camera car
+#       builds on the laptop
 # c     the emulator: perception_up.sh <the camera car> UP; a second one refused; scripts/b2_checks.py: the node finds the
 #       red block with emulated_color and its range matches the depth buffer and the emulator truth, the colour
 #       check refuses a blue query, the floor fit gives the camera mount, the tracker follows the block; the node's
@@ -90,8 +91,15 @@ expect_refused "no camera + depth" "needs a camera and a depth sensor" \
   "$PY" "$HERE/perception_params.py" check "$NO_CAMERA" || ok=0
 expect_refused "emulated detector on the desktop" "only on the laptop" \
   env HIVE_FLEET=desktop "$PY" "$HERE/perception_params.py" check "$CAMERA" --backend emulated_color || ok=0
-expect_refused "desktop with no chosen detector" "no detector chosen for the desktop" \
-  env HIVE_FLEET=desktop "$PY" "$HERE/perception_params.py" check "$CAMERA" || ok=0
+# The desktop's detector is chosen (DESKTOP_BACKEND, DECISIONS B2): the refusal without one is the unit test, run by
+# name, with DESKTOP_BACKEND None; then the desktop builds with the chosen detector and no --backend.
+run "$PY" -m pytest -q -p no:cacheprovider "$ROOT/scripts/tests/test_perception_params.py" \
+  -k "test_a_desktop_without_a_chosen_detector_is_refused" 2>&1 | tail -1
+[ "${PIPESTATUS[0]}" -eq 0 ] && say "bad case refused as it must be (unit test): desktop with no chosen detector" \
+  || { ok=0; say "BAD CASE NOT REFUSED: desktop with no chosen detector"; }
+text="$(env HIVE_FLEET=desktop "$PY" "$HERE/perception_params.py" check "$CAMERA" 2>&1)" || ok=0
+echo "$text"
+grep -q "yolo_world" <<<"$text" || { ok=0; say "the desktop does not build with the chosen detector"; }
 run "$PY" "$HERE/perception_params.py" build "$CAMERA" --out "$OUT/params" || ok=0
 [ "$ok" -eq 1 ] && pass b || fail b "perception params"
 
