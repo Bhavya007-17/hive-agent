@@ -140,6 +140,23 @@ def test_floor_fit_counts_its_share_among_the_points_below_the_camera():
     assert on_floor / len(pts) < 0.5 <= floor.inlier_share   # under half of all points, over half of those below
 
 
+def test_points_above_the_camera_change_nothing_in_the_floor_fit():
+    """B3: drawn from all points, the real car's open room (78 % above the camera) left RANSAC without a pure floor
+    triple in about 30 % of frames, and wrong planes hid toy cars 0.72 m ahead. The fit only reads the points below
+    the optical centre: five more copies of everything above it give the very same floor."""
+    k = intrinsics()
+    d = depth_image(k, height_m=0.08, pitch_deg=3.0, boxes=[((2.0, 2.2), (-6.0, 6.0), (0.0, 4.0)),
+                                                            ((0.7, 0.8), (-0.1, 0.1), (0.0, 0.05))])
+    d[d < 0.25] = 0.0
+    pts, _, _ = depth.points(d, k, 2)
+    above = pts[pts[:, 1] <= 0]
+    more = np.concatenate([pts] + [above + np.array([0.0, 0.0, 0.01 * i]) for i in range(1, 6)])
+    kw = dict(tol_m=0.01, iterations=150, max_tilt_deg=30.0, min_inlier_share=0.15, max_points=3000)
+    a = depth.fit_floor(pts, rng=np.random.default_rng(1), **kw)
+    b = depth.fit_floor(more, rng=np.random.default_rng(1), **kw)
+    assert a is not None and a == b and a.camera_height_m == pytest.approx(0.08, abs=0.003)
+
+
 def test_floor_fit_refuses_a_wall_only_scene():
     k = intrinsics()
     v, u = np.mgrid[0:k.height, 0:k.width]
