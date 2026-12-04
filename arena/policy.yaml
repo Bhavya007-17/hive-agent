@@ -34,6 +34,7 @@ policy:
     settle_max_s: {value: 3.0, why: "the longest wait for rest after a step; a robot still moving after 3 s fails the calibration (Phase B3)"}
     floor_fits: {value: 10, why: "the floor plane is the median of 10 perception floor fits, 2 s of states at 5 Hz (Phase B3)"}
     lag_max_s: {value: 1.0, why: "the motor lag fit searches 0 to 1 s; a slower car is outside what a 0.5 s step can show (Phase B3)"}
+    lag_fit_max_rel: {value: 0.1, why: "a step's lag fit counts when its residual is within 10 % of the step's motion; on the emulator a short or late pulse fitted at 22-36 % and pulled the median lag to 0.08 s against 0.15 (Phase B3)"}
     lag_window_s: {value: 0.5, why: "the lag fit searches the step's start within 0.5 s of the command (clock offsets, command delay) (Phase B3)"}
   behavior:   # B3: hive_car_stack/behavior_node.py (turn, drive) and its depth bumper
     state_hz: {value: 10, why: "the phase's rate of /hive/behavior/state (Phase B3)"}

@@ -386,23 +386,28 @@ class Calibration:
         steps, records = [], []
         cmd, i = step, 0
         found = None
+        # a step moved when beyond calibration.noise_factor x VO's standing-still noise AND beyond the behaviours' rest
+        # (behavior.rest_m / rest_deg): on the emulator a pivot below the floor "moved" 0.0006 rad of VO yaw jitter,
+        # twice in a row, and gave a false floor (w 0.15, sign -1)
+        rest = self.p("behavior.rest_m") if axis == "v" else math.radians(self.p("behavior.rest_deg"))
+        noise = max(self.noise[axis], rest / factor)
         while cmd <= cap + 1e-9:
             rec = self.step(axis, round(cmd, 4), f"ramp_{axis}_{i}")
             records.append(rec)
             steps.append((rec["cmd"], rec["displacement"]))
-            moved = analysis.moved(rec["displacement"], self.noise[axis], factor)
+            moved = analysis.moved(rec["displacement"], noise, factor)
             say(f"  {axis}={rec['cmd']:g}: moved {rec['displacement']:+.4f} {'m' if axis == 'v' else 'rad'}"
                 f"{' (beyond noise)' if moved else ''}")
             if moved:
                 back = self.step(axis, -rec["cmd"], f"ramp_{axis}_{i}_back")
                 records.append(back)
-            found = analysis.ramp_floor(steps, self.noise[axis], factor)
+            found = analysis.ramp_floor(steps, noise, factor)
             if found is not None:
                 break
             cmd += step
             i += 1
         data = self.save(f"ramp_{axis}.json", {"steps": steps, "records": records, "noise": self.noise[axis],
-                                               "factor": factor})
+                                               "noise_used": noise, "factor": factor})
         if found is None:
             raise Refused(f"ramp {axis}: no command up to the cap {cap:g} moved the robot beyond VO's noise")
         setattr(self, f"{axis}_sign", found.sign)
@@ -465,7 +470,14 @@ class Calibration:
                 raise Refused("no turn step turned far enough to measure the camera's offset from the turn axis")
             out["mount_x_m"] = round(rs[len(rs) // 2], 4)
             say(f"  camera {out['mount_x_m']:+.4f} m ahead of the axle midpoint (median of {len(rs)} turn steps)")
-        out["tau_s"] = round(sorted(r["lag"]["tau_s"] for r in records)[len(records) // 2], 4)
+        # the lag is the median over the steps the first-order model fits (residual within calibration.lag_fit_max_rel
+        # of the step's motion); badly fitted steps (a short or late pulse, measured on the emulator up to 36 %) left out
+        good = [r for r in records if r["lag"]["rms"] <= self.p("calibration.lag_fit_max_rel") * abs(r["displacement"])]
+        if not good:
+            raise Refused(f"{axis}: no step fits a first-order lag within calibration.lag_fit_max_rel")
+        taus = sorted(r["lag"]["tau_s"] for r in good)
+        out["tau_s"] = round(taus[len(taus) // 2], 4)
+        out["tau_fits"] = f"{len(good)} of {len(records)}"
         say(f"  {axis} levels {[(l['cmd'], l['achieved']) for l in levels]}: lo {lo['cmd']:g}, hi {hi['cmd']:g}")
         out["data"] = self.save(f"gains_{axis}.json", {"levels": levels, "records": records, "summary": dict(out)})
         return out
