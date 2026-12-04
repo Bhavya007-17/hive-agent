@@ -13,6 +13,7 @@ backend is made. A detector is not thread-safe: the caller serialises detect() c
 """
 from __future__ import annotations
 
+import contextlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +48,14 @@ def models_dir() -> Path:
 def _weights_path(weights: str) -> str:
     local = models_dir() / weights
     return str(local) if local.exists() else weights
+
+
+def _in_models_dir():
+    """Run a model load in models_dir(): Ultralytics downloads and looks up its assets (the CLIP / MobileCLIP text
+    models, `weights_dir` = "weights") relative to the working directory, which would otherwise fill the repo."""
+    path = models_dir()
+    path.mkdir(parents=True, exist_ok=True)
+    return contextlib.chdir(path)
 
 
 class EmulatedColorDetector:
@@ -84,13 +93,37 @@ class YoloWorldDetector:
     def __init__(self, weights: str, min_score: float, device: str):
         from ultralytics import YOLOWorld
         self.weights, self.min_score, self.device = weights, min_score, device
-        self._model = YOLOWorld(_weights_path(weights))
-        self._noun = None
+        with _in_models_dir():
+            self._model = YOLOWorld(_weights_path(weights))
+        self._noun, self._embeddings = None, {}
+
+    # Switching the noun (B2, measured on the desktop RTX 3060): Ultralytics' set_classes rebuilds the CLIP text model
+    # on every call (cache_clip_model=False, about 2 s) and drops the predictor, whose re-setup alone costs 250-330 ms.
+    # Here the text model is built once, each noun's embedding is computed once and kept, and the embedding is
+    # written into the model and into the predictor's own (fused) copy; leaving that copy alone gives the old
+    # noun's boxes. Checked against the stock set_classes on Ultralytics' bus.jpg / zidane.jpg (same boxes, names).
+    def _embedding(self, noun):
+        if noun not in self._embeddings:
+            with _in_models_dir():   # the text model's weights download / load relative to the working directory
+                self._embeddings[noun] = self._model.model.get_text_pe([noun], cache_clip_model=True)
+        return self._embeddings[noun]
+
+    @staticmethod
+    def _set(module, noun, embedding):
+        module.txt_feats = embedding
+        module.model[-1].nc = 1
+        module.names = [noun]
 
     def _classes(self, noun):
-        if noun != self._noun:
-            self._model.set_classes([noun])
-            self._noun = noun
+        if noun == self._noun:
+            return
+        embedding = self._embedding(noun)
+        predictor = self._model.predictor
+        for module in [self._model.model] + ([predictor.model.model] if predictor is not None else []):
+            self._set(module, noun, embedding)
+        if predictor is not None:
+            predictor.model.names = [noun]
+        self._noun = noun
 
     def detect(self, rgb, noun):
         self._classes(noun)
@@ -105,16 +138,13 @@ class YoloeDetector(YoloWorldDetector):
     def __init__(self, weights: str, min_score: float, device: str):
         from ultralytics import YOLOE
         self.weights, self.min_score, self.device = weights, min_score, device
-        self._model = YOLOE(_weights_path(weights))
-        self._noun = None
+        with _in_models_dir():
+            self._model = YOLOE(_weights_path(weights))
+        self._noun, self._embeddings = None, {}
 
-    def _classes(self, noun):
-        if noun != self._noun:
-            try:
-                self._model.set_classes([noun], self._model.get_text_pe([noun]))
-            except TypeError:
-                self._model.set_classes([noun])
-            self._noun = noun
+    @staticmethod
+    def _set(module, noun, embedding):
+        module.set_classes([noun], embedding)   # YOLOEModel.set_classes: names, nc and the prompt embedding
 
 
 def _ultralytics_boxes(result, noun):

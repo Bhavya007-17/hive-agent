@@ -248,6 +248,58 @@ def test_tracker_kind_and_box_are_checked():
 
 # --- detector and pipeline ----------------------------------------------------------------------------------------
 
+class _Head:
+    nc = 80
+
+
+class _WorldModule:
+    """The parts of an Ultralytics WorldModel the noun switch touches."""
+
+    def __init__(self, encodes):
+        self.model, self.txt_feats, self.names, self.encodes = [_Head()], None, None, encodes
+
+    def get_text_pe(self, texts, cache_clip_model=False):
+        assert cache_clip_model, "the text model must be built once, not on every noun"
+        self.encodes.append(texts[0])
+        return f"pe({texts[0]})"
+
+
+class _Predictor:
+    def __init__(self, encodes):
+        self.model = type("AutoBackend", (), {})()
+        self.model.model, self.model.names = _WorldModule(encodes), None
+
+
+def _world(with_predictor):
+    det = detector.YoloWorldDetector.__new__(detector.YoloWorldDetector)
+    encodes = []
+    det._model = type("YOLOWorld", (), {})()
+    det._model.model = _WorldModule(encodes)
+    det._model.predictor = _Predictor(encodes) if with_predictor else None
+    det._noun, det._embeddings = None, {}
+    return det, encodes
+
+
+def test_a_noun_switch_reaches_the_predictor_copy_and_encodes_each_noun_once():
+    det, encodes = _world(with_predictor=True)
+    stale = det._model.predictor.model.model
+    det._classes("box")
+    # the bad case Ultralytics' own copy would be: a predictor still on the old embedding gives the old noun's boxes
+    assert stale.txt_feats == "pe(box)" and stale.model[-1].nc == 1 and det._model.predictor.model.names == ["box"]
+    det._classes("chair")
+    det._classes("box")
+    det._classes("box")
+    assert encodes == ["box", "chair"]                       # each noun's embedding computed once, then kept
+    for module in (det._model.model, stale):
+        assert (module.txt_feats, module.names, module.model[-1].nc) == ("pe(box)", ["box"], 1)
+
+
+def test_a_noun_switch_before_the_first_predict_sets_the_model_only():
+    det, encodes = _world(with_predictor=False)
+    det._classes("cup")
+    assert (det._model.model.txt_feats, det._model.model.names, encodes) == ("pe(cup)", ["cup"], ["cup"])
+
+
 def test_the_emulated_detector_is_refused_off_the_laptop_then_made_on_it():
     with pytest.raises(detector.DetectorRefused, match="only on the laptop"):
         detector.make_detector("emulated_color", "desktop", min_area_px=30)
