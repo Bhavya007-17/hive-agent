@@ -272,6 +272,28 @@ def test_single_frames_without_a_floor_fit_do_not_blind_the_bumper():
     assert beh.status == core.FAILED and beh.reason == "bumper_blind"
 
 
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_jittery_vo_does_not_stop_a_drive_short(seed):
+    """B3, the real camera car: VO jitters about 1 cm on every reading (10 mm at rest in its calibration); the newest
+    pair alone read 4 m/s on a 0.25 m/s drive, so every leg's predicted rest passed the goal early and the drive
+    failed short at 0.2 m (mission 20261204T221447Z). The rate is now a median of recent pairs."""
+    rng = np.random.default_rng(seed)
+    c = cfg()
+    c["camera"] = {**c["camera"], "rate_hz": 15.0}
+    # the real car's calibration: no motor lag fitted (the stop prediction reads VO's rate from the first reading),
+    # coast 0.30 s, pulses of 0.3 s
+    c["self"] = {**c["self"], "motor_time_constant_s": None,
+                 "response": {**c["self"]["response"], "v_coast_s": 0.30}}
+    c["policy"] = {**c["policy"], "behavior.pulse_s": 0.3}
+
+    class Jittery(Robot):
+        def reading(self, t, frame_t):
+            v = super().reading(t, frame_t)
+            return core.Vo(v.stamp, v.recv, v.rot, tuple(np.array(v.pos) + rng.normal(0.0, 0.01) * FWD), v.lost)
+    beh, robot = run("drive", 0.5, Jittery(), c=c, until=40.0)
+    assert beh.status == core.SUCCEEDED, (beh.status, beh.reason, beh.final, beh.corrections)
+
+
 def test_bumper_going_blind_stops_a_drive():
     def blind_after(t, robot):
         if t > 2.0:

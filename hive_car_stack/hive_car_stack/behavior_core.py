@@ -112,6 +112,9 @@ def _rotvec(rot):
     return axis / s * angle
 
 
+RATE_PAIRS = 4   # reading pairs in VO's rate (_rate): about 0.27 s at the real car's 15 Hz, 0.8 s at the emulator's 5 Hz
+
+
 def _settled(values, threshold):
     """No drift over a rest window: the medians of its halves within threshold (one VO spike cannot move a median;
     the real camera car's VO jitters +-1 cm and spikes after a move). 2+ readings (two: their difference; the
@@ -223,10 +226,13 @@ class Behavior:
         return True
 
     def _rate(self):
-        if len(self.hist) < 2:
-            return 0.0
-        (t1, s1, _), (t2, s2, _) = self.hist[-2], self.hist[-1]
-        return (s2 - s1) / (t2 - t1) if t2 > t1 else 0.0
+        """VO's rate (progress / s): the median of the reading-to-reading rates of the newest RATE_PAIRS pairs of
+        this leg. B3, the real camera car: its VO jitters about 1 cm at rest; the newest pair alone once read 4 m/s
+        on a 0.25 m/s drive, so the predicted rest passed the goal at 0.2 m, both corrections stopped the same way
+        and the drive failed short (mission 20261204T221447Z). One jumpy reading cannot move a median."""
+        recent = list(self.hist)[-(min(RATE_PAIRS, max(self.leg_readings, 1)) + 1):]
+        rates = [(s2 - s1) / (t2 - t1) for (t1, s1, _), (t2, s2, _) in zip(recent, recent[1:]) if t2 > t1]
+        return float(np.median(rates)) if rates else 0.0
 
     def _progress_at(self, stamp):
         """VO progress at a camera stamp (linear between readings); None before the first reading."""
@@ -241,6 +247,13 @@ class Behavior:
                 return prev[1] + a * (item[1] - prev[1])
             prev = item
         return self.hist[-1][1]
+
+    def _rest_value(self):
+        """Where the robot rests: the median progress of the readings in the last calibration.rest_s (the newest
+        reading alone carries VO's jitter, about 1 cm on the real camera car, into the tolerance check)."""
+        last = self.hist[-1][0]
+        window = [h[1] for h in self.hist if h[0] >= last - self.pol["calibration.rest_s"]]
+        return float(np.median(window)) if window else self.progress
 
     def _at_rest(self, now):
         rest_s = self.pol["calibration.rest_s"]
@@ -364,12 +377,16 @@ class Behavior:
         return self._step_settle(now)
 
     def _speed(self, now):
-        """|speed| for the stop prediction: while the leg's motor lag is still rising (3 tau) or VO has fewer than 3
-        readings of the leg, the self-measured rate of its command after the lag (VO's rate lags the robot then);
-        after that VO's newest rate."""
+        """|speed| for the stop prediction: the self-measured rate of the leg's command (after the motor lag, when
+        one was measured) while the lag is still rising (3 tau) or the leg has fewer than RATE_PAIRS + 1 VO readings;
+        after that VO's rate (_rate, a median). B3, the real camera car: no motor lag fits its VO, and with one or
+        two pairs of a jittery VO at the start of each pulse the rate read rest jitter (+-0.15 m/s at 15 Hz) and the
+        stop prediction fired at once."""
         elapsed = now - self.leg_t0
-        if self.tau > 0 and (elapsed < 3 * self.tau or self.leg_readings < 3):
-            return self.leg_rate * (1.0 - math.exp(-elapsed / self.tau))
+        if self.leg_readings < RATE_PAIRS + 1 or (self.tau > 0 and elapsed < 3 * self.tau):
+            if self.tau > 0:
+                return self.leg_rate * (1.0 - math.exp(-elapsed / self.tau))
+            return self.leg_rate
         return abs(self._rate())
 
     def predicted_rest(self, now, speed):
@@ -409,7 +426,7 @@ class Behavior:
                 self._finish(FAILED, "not_at_rest")
                 return STOP
             return None
-        self.final = self.progress
+        self.final = self._rest_value()
         if self.end_reason == "bumper":
             self._finish(STOPPED, "bumper")
             return None
