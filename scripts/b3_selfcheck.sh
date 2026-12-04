@@ -198,6 +198,7 @@ run "$PY" "$HERE/b3_checks.py" judge-vo-lost --mission "$OUT/f_lost/mission.json
 # ===== g. no VO at all: open loop
 say "===== g. no VO at all: an open-loop turn, labelled"
 ok=1
+run "$PY" "$HERE/b3_checks.py" pose "${START[@]}" >/dev/null   # facing open floor: a pivot creeps forward
 run "$PY" "$HERE/b3_checks.py" truth --out "$OUT/g_before.json"
 mission g_open turn:90
 run "$PY" "$HERE/b3_checks.py" truth --out "$OUT/g_after.json"
