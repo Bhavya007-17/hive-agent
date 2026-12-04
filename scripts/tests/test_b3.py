@@ -298,3 +298,15 @@ def test_the_largest_command_that_fits_the_room():
     assert c == pytest.approx(0.01 * ((0.315 - m) / 0.4) / 0.226, rel=1e-6)   # a 0.2 s step fits there
     assert cal.room("v", c, "l1")[0] == pytest.approx(0.2, abs=1e-3)
     assert load_policy(policy_path(ROOT)).value("behavior.margin_m") == 0.05   # the user's call, 2026-12-04
+
+
+
+def test_a_mission_step_saves_its_frames(tmp_path):
+    import numpy as np
+    import move_mission
+    images = [np.zeros((4, 6, 3), np.uint8), np.ones((4, 6, 3), np.uint8)]
+    depths = [np.full((4, 6), 1.5), np.full((4, 6), 1.4)]
+    path = move_mission.save_frames(tmp_path / "frames_0_turn.npz", images, depths, [300.0, 0, 3, 0, 300.0, 2, 0, 0, 1])
+    data = np.load(path)
+    assert data["color"].shape == (2, 4, 6, 3) and data["depth"].shape == (2, 4, 6) and data["k"][0] == 300.0
+    assert move_mission.save_frames(tmp_path / "none.npz", [], None, None) is None

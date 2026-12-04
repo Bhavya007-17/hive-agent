@@ -22,7 +22,8 @@ and waits for "go" on stdin (rule 9); inside the mission nothing else is asked. 
                  frames, a drive by the change of the depth's distance to what the image centre sees (a wall ahead)
 
 Prints the cross-check table (VO achieved | camera | difference) and writes runs/b3/mission_<stamp>/ (or --out):
-mission.json. Needs perception_up.sh <id>, the guard, and the car's rosbridge (laptop: emulators_up.sh; desktop:
+mission.json, and each step's recorded frames (frames_<i>_<kind>.npz: colour, registered depth, K). Needs
+perception_up.sh <id>, the guard, and the car's rosbridge (laptop: emulators_up.sh; desktop:
 car_bridges_up.sh). Last line: MISSION: DONE | REFUSED <why>. Exit status: 0 done (every step ended), 1 refused or
 a step did not end.
 """
@@ -161,7 +162,19 @@ def wall_distance(rec, cfg, policy, after=None, wait_s=calibrate.DISCOVERY_S):
     return good[len(good) // 2], None
 
 
-async def run_steps(root, robot_id, profile, steps, cfg, policy, rec, timeout_s):
+def save_frames(path, images, depths, k):
+    """The step's recorded colour frames, their paired registered depth (m) and K, for an offline cross-check."""
+    import numpy as np
+    if not images:
+        return None
+    arrays = {"color": np.stack(images), "k": np.asarray(k if k is not None else [], dtype=float)}
+    if depths and all(d is not None for d in depths):
+        arrays["depth"] = np.stack(depths).astype(np.float32)
+    np.savez_compressed(path, **arrays)
+    return str(path)
+
+
+async def run_steps(root, robot_id, profile, steps, cfg, policy, rec, timeout_s, out=None):
     from hive_agent.core.instance import default_car_factory
     body = loader.load_body(root / "robots", robot_id, profile)
     log_dir = root / "runs" / "b3" / "agenticros"
@@ -184,6 +197,8 @@ async def run_steps(root, robot_id, profile, steps, cfg, policy, rec, timeout_s)
                 final = {"status": "timeout", "reason": str(exc), "mode": None, "achieved": None}
             await asyncio.sleep(policy.value("calibration.rest_s"))
             images, depths = rec.stop() if rec else ([], None)
+            if rec and out is not None:
+                row["frames"] = save_frames(out / f"frames_{len(rows)}_{kind}.npz", images, depths, rec.info)
             row.update(status=final.get("status"), reason=final.get("reason"), mode=final.get("mode"),
                        achieved=final.get("achieved"), corrections=final.get("corrections"),
                        bumper=final.get("bumper"), elapsed_s=round(time.monotonic() - t_start, 2))
@@ -275,7 +290,7 @@ def main(argv=None):
     rec = None if args.no_crosscheck else Recorder(relay["color"], relay["depth"], relay["info"])
     budget = policy.value("mission.time_budget_s")
     try:
-        rows = asyncio.run(run_steps(root, args.robot_id, profile, args.step, cfg, policy, rec, budget))
+        rows = asyncio.run(run_steps(root, args.robot_id, profile, args.step, cfg, policy, rec, budget, out))
     finally:
         if rec:
             rec.close()

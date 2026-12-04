@@ -181,6 +181,7 @@ class Behavior:
         self.timeout_s = pol["behavior.timeout_factor"] * (expected + pol["calibration.settle_max_s"]) \
             + pol["behavior.max_corrections"] * pol["calibration.settle_max_s"]
         self.hist = deque(maxlen=400)       # (stamp, progress, heading) of every VO reading of the behaviour
+        self.seen = deque(maxlen=400)       # (frame stamp, progress at it, gap ahead) of every depth frame of a drive
         self.progress, self.heading = 0.0, 0.0
         if self.mode == CLOSED:
             self.r_prev = np.array(vo.rot, dtype=float).reshape(3, 3)
@@ -280,9 +281,23 @@ class Behavior:
             travelled = (self.progress - then) if then is not None else rate_abs * age
         front = self.cfg["bumper"]["front_offset_m"] or 0.0
         gap = percept.clear_m - front - max(0.0, travelled)
+        if open_travel is None and self.kind != TURN:
+            gap = self._remembered_gap(percept, gap, front)
         stop_at = self.cfg["bumper"]["margin_m"] + rate_abs * self.coast_s
         self.bumper.update(gap_m=round(gap, 3), stop_m=round(stop_at, 3))
         return "bumper" if gap < stop_at else None
+
+    def _remembered_gap(self, percept, gap, front):
+        """A closed-loop drive's gap, with what the depth no longer sees: each earlier frame's clearance less VO's
+        progress since that frame. The real D4xx returns nothing under about 0.18 m, so an obstacle the drive closes
+        on drops out of the fresh reading before behavior.margin_m (5 cm) and the next thing behind it would be read.
+        The fresh gap always counts; from memory the second-smallest counts (one frame's spike alone stops nothing; an
+        approaching obstacle was seen in many frames). A frame from before the start counts from progress 0."""
+        if percept.frame_stamp is not None and (not self.seen or percept.frame_stamp > self.seen[-1][0]):
+            then = self._progress_at(percept.frame_stamp)
+            self.seen.append((percept.frame_stamp, 0.0 if then is None else then, percept.clear_m - front))
+        gaps = sorted(g - max(0.0, self.progress - p) for _, p, g in self.seen)
+        return min(gap, gaps[1]) if len(gaps) >= 2 else gap
 
     # ------------------------------------------------------------------ the step
     def _command(self):

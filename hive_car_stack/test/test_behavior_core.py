@@ -209,6 +209,37 @@ def test_bumper_stops_a_drive_at_the_margin():
     assert 0.12 <= gap <= 0.26, gap                     # margin 0.15 m (policy), body front
 
 
+def test_bumper_remembers_an_obstacle_the_depth_no_longer_sees():
+    """B3, the real D4xx: nothing under about 0.18 m. The obstacle drops out of the fresh reading (the wall behind it,
+    2 m, is read instead) and the drive still stops at the margin on what it saw, less VO's progress since."""
+    box, min_range = 0.8, 0.18
+
+    def fn(t, robot):
+        clear = box - robot.dist + 0.03
+        if clear < min_range:
+            clear = 2.0                          # the box is under the depth's minimum range: the wall behind it
+        return core.Percept(t, max(0.0, t - 0.1), 0.1, clear, "corridor", True)
+    c = cfg()
+    c["bumper"] = {**c["bumper"], "margin_m": 0.05}
+    beh, robot = run("drive", 2.0, Robot(), c=c, percept_fn=fn)
+    assert beh.status == core.STOPPED and beh.reason == "bumper"
+    gap = box - robot.dist
+    assert 0.0 < gap <= 0.15, gap                        # stopped short of the box, not driven into it
+
+
+def test_one_spike_in_memory_stops_nothing():
+    """One frame reads 0.35 m (above the stop, so the fresh reading goes on), never again: remembered alone it would
+    stop the drive 0.25 m later; it needs a second frame."""
+    def fn(t, robot):
+        frame = max(0.0, t - 0.1)
+        clear = 0.35 if abs(frame - 1.5) < 0.02 else 3.0
+        return core.Percept(t, frame, 0.1, clear, "corridor", True)
+    c = cfg()
+    c["bumper"] = {**c["bumper"], "margin_m": 0.05}
+    beh, _ = run("drive", 0.5, Robot(), c=c, percept_fn=fn)
+    assert beh.status == core.SUCCEEDED, (beh.status, beh.reason, beh.bumper)
+
+
 def test_bumper_going_blind_stops_a_drive():
     def blind_after(t, robot):
         if t > 2.0:

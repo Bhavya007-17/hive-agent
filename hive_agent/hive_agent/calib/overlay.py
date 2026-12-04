@@ -32,6 +32,9 @@ REQUIRED_KEYS = (
     "response.w_lo_cmd_radps", "response.w_lo_gain", "response.w_hi_cmd_radps", "response.w_hi_gain",
     "response.v_coast_s", "response.w_coast_s",
 )
+# What calibrate writes when it can (a step fits a first-order lag); not needed before a behaviour runs.
+OPTIONAL_KEYS = ("drive.motor_time_constant_s",)
+MEASURED_KEYS = REQUIRED_KEYS + OPTIONAL_KEYS
 
 
 class OverlayError(ValueError):
