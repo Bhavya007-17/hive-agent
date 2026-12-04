@@ -60,7 +60,11 @@ down_all() {
   bash "$HERE/car_stack_down.sh" >/dev/null 2>&1
   bash "$HERE/emulators_down.sh" >/dev/null 2>&1
 }
-trap down_all EXIT
+leave_tree() {  # the gate's overlay goes to the run directory: tests that load the real robots must not see it
+  down_all
+  [ -f "$SELF" ] && mv "$SELF" "$OUT/final.self.yaml"
+}
+trap leave_tree EXIT
 verdict() {
   local all=PASS item
   for item in setup a b c d e f g h; do
