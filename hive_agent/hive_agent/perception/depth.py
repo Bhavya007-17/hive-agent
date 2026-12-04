@@ -6,8 +6,11 @@ left: -atan((u - cx) / fx). range_m is the distance from the optical centre to t
 
 The floor is the plane, among RANSAC candidates over the depth points, with the most inliers (|signed distance| <
 tol_m) whose upward normal (pointing to the camera's side) is within max_tilt_deg of the optical frame's up (-y)
-and which lies below the camera. Its normal and offset give every point's height above the floor (n . p + d) and
-the camera's own height (d).
+and which lies below the camera. It must hold min_inlier_share of the points below the camera's level (n . p < 0
+for the plane's own up): points above the camera can never be floor (B3: on the real camera car facing an open
+room 78 % of the depth points were shelves and chairs above it, and the floor held 15-18 % of all points, 70-80 %
+of those below). Its normal and offset give every point's height above the floor (n . p + d) and the camera's own
+height (d).
 """
 from __future__ import annotations
 
@@ -159,7 +162,10 @@ def fit_floor(pts: np.ndarray, *, tol_m: float, iterations: int, max_tilt_deg: f
         count = int(np.count_nonzero(np.abs(pts @ n + d) < tol_m))
         if best is None or count > best[0]:
             best = (count, n, d)
-    if best is None or best[0] / len(pts) < min_inlier_share:
+    if best is None:
+        return None
+    below = int(np.count_nonzero(pts @ best[1] < 0))   # the points at or below the camera's level: floor candidates
+    if best[0] / max(below, 1) < min_inlier_share:
         return None
     _, n, d = best
     inliers = pts[np.abs(pts @ n + d) < tol_m]
@@ -173,7 +179,9 @@ def fit_floor(pts: np.ndarray, *, tol_m: float, iterations: int, max_tilt_deg: f
         n, d = n2, d2
     count = int(np.count_nonzero(np.abs(pts @ n + d) < tol_m))
     tilt = math.degrees(math.acos(max(-1.0, min(1.0, float(n @ UP)))))
-    return Floor(tuple(round(float(v), 6) for v in n), round(d, 5), round(count / len(pts), 4), count, round(tilt, 3))
+    below = int(np.count_nonzero(pts @ n < 0))
+    return Floor(tuple(round(float(v), 6) for v in n), round(d, 5), round(count / max(below, 1), 4), count,
+                 round(tilt, 3))
 
 
 def floor_depth_check(depth_m: np.ndarray, k: Intrinsics, floor: Floor, *, rows_frac: float, rel_tol: float,

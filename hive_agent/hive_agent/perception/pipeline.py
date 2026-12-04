@@ -77,7 +77,7 @@ def depth_state(depth_m: np.ndarray, k: Intrinsics, cfg: Config, rng: np.random.
                       max_points=cfg.floor_max_points)
     if floor is None:
         return {"floor": {"ok": False, "why": f"no plane within {cfg.floor_max_tilt_deg:g} deg of level below the "
-                                              f"camera holds {cfg.floor_min_inlier_share:g} of {len(pts)} points"},
+                                              f"camera holds {cfg.floor_min_inlier_share:g} of the points below it ({len(pts)} points)"},
                 "sanity": None, "free": None}
     sanity = floor_depth_check(depth_m, k, floor, rows_frac=cfg.sanity_rows_frac, rel_tol=cfg.sanity_rel_tol,
                                stride=cfg.stride_px, min_row_valid=cfg.sanity_min_row_valid)

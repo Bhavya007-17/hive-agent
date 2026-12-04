@@ -125,6 +125,21 @@ def test_floor_fit_recovers_camera_height_and_tilt(height_m, pitch_deg):
     assert floor.tilt_deg == pytest.approx(pitch_deg, abs=0.5)
 
 
+def test_floor_fit_counts_its_share_among_the_points_below_the_camera():
+    """B3, the real camera car facing an open room: most points are above the camera (a wall 2 m off filling the view
+    above the floor) and the nearest floor gives no depth (under the sensor's minimum range, about 0.18 m on the real
+    D4xx; 0.25 m here); the floor is still most of what lies below the camera, and is found."""
+    k = intrinsics()
+    d = depth_image(k, height_m=0.08, pitch_deg=3.0, boxes=[((2.0, 2.2), (-6.0, 6.0), (0.0, 4.0))])
+    d[d < 0.25] = 0.0
+    pts, _, _ = depth.points(d, k, 2)
+    floor = depth.fit_floor(pts, tol_m=0.01, iterations=200, max_tilt_deg=30.0, min_inlier_share=0.5,
+                            rng=np.random.default_rng(1), max_points=3000)
+    assert floor is not None and floor.camera_height_m == pytest.approx(0.08, abs=0.003)
+    on_floor = np.count_nonzero(np.abs(pts @ np.array(floor.normal) + floor.camera_height_m) < 0.01)
+    assert on_floor / len(pts) < 0.5 <= floor.inlier_share   # under half of all points, over half of those below
+
+
 def test_floor_fit_refuses_a_wall_only_scene():
     k = intrinsics()
     v, u = np.mgrid[0:k.height, 0:k.width]
