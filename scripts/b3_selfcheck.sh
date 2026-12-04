@@ -32,6 +32,9 @@ CAMERA=camera_01  # isolation-ok: the B3 gate's car is emulated camera_01
 RULE7='camera_01|lidar_01|gripper_01'  # isolation-ok: the rule-7 grep's own pattern (phase text)
 SELF="$ROOT/robots/$CAMERA.self.yaml"
 START=(2.8 1.6 0.0)   # the camera robot's place for the gate: facing the arena's east wall (x 4.0) 1.07 m ahead
+# where the turns are judged: open floor all round (a pivot turn creeps forward under the bumper; from START a +90
+# turn ends facing the crate 0.35 m away and the bumper stops it)
+TURN_AT=(3.2 0.7 1.5708)
 WALL_X=4.0
 mkdir -p "$OUT"
 exec > >(tee -a "$OUT/selfcheck.log") 2>&1
@@ -147,7 +150,7 @@ mission d_recal turn:45
 grep -q "calibration due" "$OUT/d_recal.log" && grep -q "CALIBRATION: WRITTEN" "$OUT/d_recal.log" \
   && say "the due calibration ran inside the mission, by itself" || { ok=0; say "d: no recalibration inside the mission"; }
 # each turn is judged from truth taken right before it (the calibration's own steps leave the robot turned a little)
-run "$PY" "$HERE/b3_checks.py" pose "${START[@]}" >/dev/null
+run "$PY" "$HERE/b3_checks.py" pose "${TURN_AT[@]}" >/dev/null
 run "$PY" "$HERE/b3_checks.py" truth --out "$OUT/d_before.json"
 mission d_turns turn:90
 run "$PY" "$HERE/b3_checks.py" truth --out "$OUT/d_after1.json"
@@ -198,7 +201,7 @@ run "$PY" "$HERE/b3_checks.py" judge-vo-lost --mission "$OUT/f_lost/mission.json
 # ===== g. no VO at all: open loop
 say "===== g. no VO at all: an open-loop turn, labelled"
 ok=1
-run "$PY" "$HERE/b3_checks.py" pose "${START[@]}" >/dev/null   # facing open floor: a pivot creeps forward
+run "$PY" "$HERE/b3_checks.py" pose "${TURN_AT[@]}" >/dev/null   # open floor: a pivot creeps forward
 run "$PY" "$HERE/b3_checks.py" truth --out "$OUT/g_before.json"
 mission g_open turn:90
 run "$PY" "$HERE/b3_checks.py" truth --out "$OUT/g_after.json"
