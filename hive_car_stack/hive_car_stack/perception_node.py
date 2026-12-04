@@ -65,7 +65,7 @@ def drive_steps(steps, settle_s, set_param, get_param, sleep, log, node_name) ->
     """The driver steps in order, paced: set one, read it back, wait settle_s, then the next. True when every step
     was accepted and read back. set_param(name, value) -> (answered, successful, reason); get_param(name) ->
     (answered, value). A step without an answer, refused or read back different stops the sequence: the driver
-    dropped or did not take it (B2: steps sent back to back dropped camera_01's RealSense; paced, they applied)."""
+    dropped or did not take it (B2: steps sent back to back dropped the camera car's RealSense; paced, they applied)."""
     for i, (name, value) in enumerate(steps):
         answered, successful, reason = set_param(name, value)
         if not answered:

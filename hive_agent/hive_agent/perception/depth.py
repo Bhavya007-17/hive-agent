@@ -182,7 +182,7 @@ def floor_depth_check(depth_m: np.ndarray, k: Intrinsics, floor: Floor, *, rows_
     image high), the median of |z_measured - z_plane| / z_plane, where z_plane is where the pixel's ray meets the
     fitted floor. ok when it is at most rel_tol. The band ends at the lowest sampled row with depth on at least
     min_row_valid of its pixels whose rays meet the floor ahead: rows below it are closer than the sensor's minimum
-    range (on camera_01 the bottom quarter has no depth, B2) and are reported as rows_skipped, not judged."""
+    range (on the B2 camera car the bottom quarter had no depth) and are reported as rows_skipped, not judged."""
     h = depth_m.shape[0]
     rows = np.arange(0, h, stride)
     cols = np.arange(0, depth_m.shape[1], stride)
