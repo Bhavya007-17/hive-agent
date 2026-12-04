@@ -297,7 +297,8 @@ def test_the_largest_command_that_fits_the_room():
     m = cfg["bumper"]["margin_m"]
     assert c == pytest.approx(0.01 * ((0.315 - m) / 0.4) / 0.226, rel=1e-6)   # a 0.2 s step fits there
     assert cal.room("v", c, "l1")[0] == pytest.approx(0.2, abs=1e-3)
-    assert load_policy(policy_path(ROOT)).value("behavior.margin_m") == 0.05   # the user's call, 2026-12-04
+    pol = load_policy(policy_path(ROOT))
+    assert pol.value("calibration.margin_m") == 0.05 and pol.value("behavior.margin_m") == 0.10   # the user's calls
 
 
 

@@ -34,11 +34,12 @@ policy:
     settle_max_s: {value: 3.0, why: "the longest wait for rest after a step; a robot still moving after 3 s fails the calibration (Phase B3)"}
     floor_fits: {value: 10, why: "the floor plane is the median of 10 perception floor fits, 2 s of states at 5 Hz (Phase B3)"}
     lag_max_s: {value: 1.0, why: "the motor lag fit searches 0 to 1 s; a slower car is outside what a 0.5 s step can show (Phase B3)"}
+    margin_m: {value: 0.05, why: "clearance a calibration step keeps to the nearest depth return ahead: set to 5 cm by the user at the real camera car, 2026-12-04 (each step is planned with twice its expected travel inside the room)"}
     min_step_s: {value: 0.2, why: "the shortest calibration step: a forward step is cut to fit the bumper's clearance, and under 0.2 s it is mostly the motor lag (0.15 s emulated) and the command delay (Phase B3)"}
     lag_fit_max_rel: {value: 0.1, why: "a step's lag fit counts when its residual is within 10 % of the step's motion; on the emulator a short or late pulse fitted at 22-36 % and pulled the median lag to 0.08 s against 0.15 (Phase B3)"}
     lag_window_s: {value: 0.5, why: "the lag fit searches the step's start within 0.5 s of the command (clock offsets, command delay) (Phase B3)"}
   behavior:   # B3: hive_car_stack/behavior_node.py (turn, drive) and its depth bumper
-    margin_m: {value: 0.05, why: "clearance the behaviours (turn, drive) and the calibration's steps keep to the nearest depth return ahead; the skills keep depth_bumper.margin_m. Set to 5 cm by the user at the real camera car, 2026-12-04, where 0.15 m left no room. Under the depth camera's minimum range (about 0.18 m seen on the real car) a return is invalid, so a stop under it rests on the prediction, not on a reading"}
+    margin_m: {value: 0.10, why: "clearance the behaviours (turn, drive) keep to the nearest depth return ahead; the skills keep depth_bumper.margin_m. The user's call at the real camera car, 2026-12-04: 0.15 left no room; at 0.05 the emulated drive lost VO before the bumper fired (the wall filling the view). Under the depth camera's minimum range (about 0.18 m on the real car) the drive's bumper runs on remembered frames less VO's progress"}
     state_hz: {value: 10, why: "the phase's rate of /hive/behavior/state (Phase B3)"}
     control_hz: {value: 20, why: "control and nav stream rate: 8 commands per 0.4 s guard deadman (Phase B3)"}
     turn_tol_deg: {value: 4.0, why: "a turn succeeded when VO's settled yaw is within 4 deg of the target: one floor-speed correction (a guard nav tick at the floor rate) turns 3-4 deg on the emulator, so 3 deg oscillated; the gate allows 5 deg against truth (Phase B3)"}

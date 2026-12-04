@@ -24,7 +24,7 @@ and waits for a line "go" on stdin; the laptop's emulated robot needs no request
     gains     one step at each of two levels (calibration.gain_lo_frac / gain_hi_frac of the way from the floor to the
               cap) per axis and direction: gain = rest-to-rest motion / (command x step); the motor lag tau of each
               step (first-order fit); the coast after the stop seen from the newest VO reading at the stop
-    bumper    a forward step needs the depth's clearance ahead >= behavior.margin_m + twice its expected travel,
+    bumper    a forward step needs the depth's clearance ahead >= calibration.margin_m + twice its expected travel,
               and is stopped (a timed zero) if the clearance falls under the margin during it
 A VO reading lost (or none within behavior.vo_stale_periods frame periods) during any dynamic step aborts: no overlay
 is written. Otherwise robots/<id>.self.yaml is written (hive_agent.calib.overlay: validated, body loads with it) and
@@ -271,16 +271,16 @@ class Calibration:
         clear, _, why = self.clearance()
         if why or not self.speeds[axis]:
             return None
-        allowed = (clear - self.cfg["bumper"]["margin_m"]) / (2 * self.p("calibration.min_step_s"))
+        allowed = (clear - self.p("calibration.margin_m")) / (2 * self.p("calibration.min_step_s"))
         if axis == "w":
             allowed /= self.cfg["wheel_base_m"] / 2      # a pivot creeps forward at its rate x b / 2
         return allowed / max(a / c for c, a in self.speeds[axis])
 
     def room(self, axis, cmd, name):
         """The duration of a forward step: calibration.step_s, cut so that the predicted travel (forward_speed x T)
-        and as much again for the coast stay within the depth bumper's clearance less behavior.margin_m
+        and as much again for the coast stay within the depth bumper's clearance less calibration.margin_m
         (policy). Refused when that leaves under calibration.min_step_s (RoomRefused) or the bumper is blind."""
-        margin = self.cfg["bumper"]["margin_m"]
+        margin = self.p("calibration.margin_m")
         clear, basis, why = self.clearance()
         if why:
             raise Refused(f"step {name}: a forward step with the depth bumper blind: {why}")
@@ -288,7 +288,7 @@ class Calibration:
         T = min(self.p("calibration.step_s"), (clear - margin) / (2 * speed))
         if T < self.p("calibration.min_step_s"):
             raise RoomRefused(f"step {name}: {clear:.3f} m clear ({basis}) leaves no room for a forward step at "
-                              f"{speed:.3f} m/s expected: (clear - behavior.margin_m {margin:g}) / (2 x speed) = "
+                              f"{speed:.3f} m/s expected: (clear - calibration.margin_m {margin:g}) / (2 x speed) = "
                               f"{max(T, 0):.2f} s < calibration.min_step_s {self.p('calibration.min_step_s'):g} s")
         return round(T, 3), clear
 
@@ -296,7 +296,7 @@ class Calibration:
         """One timed step from rest: returns the step record (samples, displacement at rest, coast, lag fit). A
         forward step's duration comes from room() unless given (a step back retraces the step before it)."""
         self.check_budget()
-        margin = self.cfg["bumper"]["margin_m"]
+        margin = self.p("calibration.margin_m")
         ref = self.wait_vo()
         # a w step is a pivot on the right wheel alone (the left one stopped): the robot's slowest turn, half an
         # in-place turn's; positive turns counter-clockwise and creeps forward, negative retraces it
