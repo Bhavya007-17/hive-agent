@@ -112,6 +112,7 @@ def _rotvec(rot):
     return axis / s * angle
 
 
+GUARD_TICK_S = 0.1   # the cmd guard streams a nav twist at its 10 Hz tick: the shortest a command lasts
 RATE_PAIRS = 4   # reading pairs in VO's rate (_rate): about 0.27 s at the real car's 15 Hz, 0.8 s at the emulator's 5 Hz
 
 
@@ -157,12 +158,20 @@ class Behavior:
             self.cruise, self.cruise_rate = slf["cruise"]["w_radps"], slf["cruise"]["w_achieved_radps"]
             self.floor, self.floor_rate = slf["floor"]["w_radps"], slf["floor_achieved"]["w_radps"]
             self.tol = math.radians(pol["behavior.turn_tol_deg"])
+            self.tol_basis = "behavior.turn_tol_deg"
         else:
             self.goal = self.target
             self.axis_sign, self.coast_s = resp["v_sign"], resp["v_coast_s"]
             self.cruise, self.cruise_rate = slf["cruise"]["v_mps"], slf["cruise"]["v_achieved_mps"]
             self.floor, self.floor_rate = slf["floor"]["v_mps"], slf["floor_achieved"]["v_mps"]
-            self.tol = pol["behavior.drive_tol_m"]
+            # the user's call at the real camera car (2026-12-04): a drive is judged within the larger of
+            # behavior.drive_tol_m and half the robot's smallest step (its self-measured floor speed x (its coast + one
+            # guard tick): once it moves at all it moves that far; 0.213 m/s x 0.40 s = 8.5 cm there, so a 4-6 cm
+            # correction could never be made and drives failed tolerance 4.4 and 6.5 cm short)
+            step = self.floor_rate * (self.coast_s + GUARD_TICK_S)
+            self.tol = max(pol["behavior.drive_tol_m"], step / 2)
+            self.tol_basis = "behavior.drive_tol_m" if self.tol == pol["behavior.drive_tol_m"] else \
+                f"half the smallest step ({self.floor_rate:g} m/s x ({self.coast_s:g} s coast + {GUARD_TICK_S:g} s))"
         rate_hz = cfg["camera"]["rate_hz"]
         self.vo_stale_s = pol["behavior.vo_stale_periods"] / rate_hz
         self.bumper_stale_s = pol["behavior.bumper_stale_periods"] / pol["perception.state_hz"]  # its source's rate
@@ -492,6 +501,7 @@ class Behavior:
                 "achieved": show(self.final) if self.mode == CLOSED and self.phase == DONE else None,
                 "progress": show(self.progress) if self.mode == CLOSED else None,
                 "expected_open_loop": show(expected), "corrections": self.corrections, "pulses": self.pulses,
+                "tolerance": show(self.tol), "tolerance_basis": self.tol_basis,
                 "elapsed_s": round(now - self.t0, 3), "bumper": dict(self.bumper),
                 "command": {"cruise": self.cruise, "floor": self.floor, "sign": self.axis_sign}}
 

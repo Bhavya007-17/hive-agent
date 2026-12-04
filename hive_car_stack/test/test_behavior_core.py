@@ -294,6 +294,22 @@ def test_jittery_vo_does_not_stop_a_drive_short(seed):
     assert beh.status == core.SUCCEEDED, (beh.status, beh.reason, beh.final, beh.corrections)
 
 
+def test_a_drive_is_judged_within_half_its_smallest_step_when_that_is_larger():
+    """The user's call at the real camera car: its floor speed 0.213 m/s and coast 0.30 s make its smallest move
+    0.213 x (0.30 + 0.1) = 8.5 cm, so the drive's tolerance is half that, 4.3 cm (the 3 cm policy otherwise); turns
+    keep behavior.turn_tol_deg."""
+    c = cfg()
+    c["self"] = {**c["self"], "floor_achieved": {**c["self"]["floor_achieved"], "v_mps": 0.213},
+                 "response": {**c["self"]["response"], "v_coast_s": 0.30}}
+    vo = core.Vo(1.0, 1.0, tuple(np.eye(3).ravel()), (0.0, 0.0, 0.0), False)
+    p = core.Percept(1.0, 0.9, 0.1, 3.0, "corridor", True)
+    beh = core.start("drive", 0.5, c, 1.0, vo, p, "idle", "b1")
+    assert beh.tol == pytest.approx(0.213 * 0.40 / 2) and "smallest step" in beh.state(1.0)["tolerance_basis"]
+    assert core.start("drive", 0.5, cfg(), 1.0, vo, p, "idle", "b2").tol == 0.03       # the emulator's: the policy
+    turn = core.start("turn", 90.0, c, 1.0, vo, p, "idle", "b3")
+    assert turn.tol == pytest.approx(math.radians(4.0)) and turn.state(1.0)["tolerance_basis"] == "behavior.turn_tol_deg"
+
+
 def test_bumper_going_blind_stops_a_drive():
     def blind_after(t, robot):
         if t > 2.0:
