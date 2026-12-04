@@ -46,7 +46,7 @@ VO_NODE = "hive_vo"                                  # B3: rtabmap_odom rgbd_odo
 VO_ODOM_TOPIC, VO_INFO_TOPIC = "/hive/vo/odom", "/hive/vo/odom_info"
 VO_ODOM_FRAME = "hive_vo_odom"
 # B3: the perception node relays the frames it receives to these local topics, and the odometry (and move_mission's
-# cross-check) read them there: one copy of the camera crosses the car's Wi-Fi. Measured on camera_01: with the
+# cross-check) read them there: one copy of the camera crosses the car's Wi-Fi. Measured on the camera car: with the
 # odometry as a second reader of colour + aligned depth the stream fell from 15 to 8 fps and the aligned depth stopped
 # within 20-40 s; perception alone held 15 fps.
 RELAY = {"color": "/hive/vo/in/color", "depth": "/hive/vo/in/depth", "info": "/hive/vo/in/camera_info"}
