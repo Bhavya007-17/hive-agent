@@ -265,6 +265,17 @@ class Calibration:
             speed = self.cfg["caps"]["v_max_mps" if axis == "v" else "w_max_radps"]
         return speed if axis == "v" else speed * b / 2
 
+    def largest_fitting(self, axis):
+        """The largest command whose expected speed (forward_speed) still leaves calibration.min_step_s of room in
+        the bumper's clearance now; None when nothing has been measured or the bumper is blind."""
+        clear, _, why = self.clearance()
+        if why or not self.speeds[axis]:
+            return None
+        allowed = (clear - self.cfg["bumper"]["margin_m"]) / (2 * self.p("calibration.min_step_s"))
+        if axis == "w":
+            allowed /= self.cfg["wheel_base_m"] / 2      # a pivot creeps forward at its rate x b / 2
+        return allowed / max(a / c for c, a in self.speeds[axis])
+
     def room(self, axis, cmd, name):
         """The duration of a forward step: calibration.step_s, cut so that the predicted travel (forward_speed x T)
         and as much again for the coast stay within the depth bumper's clearance less depth_bumper.margin_m
@@ -436,7 +447,11 @@ class Calibration:
             found = analysis.ramp_floor(steps, noise, factor)
             if found is not None:
                 break
-            cmd += step
+            # the first command that moved is confirmed by repeating it (A1: the first yes, confirmed), not by the next
+            # one up: the real camera car moved at 0.23 m/s on 0.01 m/s, and a step up was predicted too fast for
+            # the room; a repeat that does not move goes on up the ramp
+            if not (moved and (len(steps) < 2 or steps[-2][0] != rec["cmd"])):
+                cmd += step
             i += 1
         data = self.save(f"ramp_{axis}.json", {"steps": steps, "records": records, "noise": self.noise[axis],
                                                "noise_used": noise, "factor": factor})
@@ -495,6 +510,14 @@ class Calibration:
                               f"the cap {cap:g} (policy): no level is within the cap")
             cmd = analysis.next_level(levels, cap, cap * self.p("calibration.gain_hi_frac"),
                                       self.p("calibration.gain_step_factor"))
+            fits = self.largest_fitting(axis)
+            if cmd is not None and fits is not None and cmd > fits:
+                # shrink the next level to one the room takes (expected speed scaled through zero: pessimistic)
+                smaller = round(fits, 4)
+                cmd = smaller if smaller > levels[-1]["cmd"] * 1.05 else None
+                if cmd is None:
+                    room_note = f"levels stopped at {levels[-1]['cmd']:g}: no larger command fits the room"
+                    say(f"  {room_note}")
         if len(levels) < 2:
             raise Refused(f"{axis}: one level only ({levels[0]}): no second level within the cap {cap:g}")
         lo, hi = analysis.pick_levels(levels, cap, self.p("calibration.gain_lo_frac"))

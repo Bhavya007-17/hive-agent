@@ -280,3 +280,18 @@ def test_calibrate_fits_each_forward_step_into_the_room():
     cal.clearance = lambda: (None, "view", "no perception state")
     with pytest.raises(calibrate.Refused, match="bumper blind"):
         cal.room("v", 0.01, "l0")
+
+
+
+def test_the_largest_command_that_fits_the_room():
+    import calibrate
+    from hive_agent.policy import load_policy, policy_path
+    cfg = {"camera": {"rate_hz": 15.0}, "caps": {"v_max_mps": 0.3, "w_max_radps": 2.0}, "wheel_base_m": 0.2032,
+           "bumper": {"margin_m": 0.15, "front_offset_m": None}}
+    cal = calibrate.Calibration(ROOT, CAM, "desktop", None, cfg, load_policy(policy_path(ROOT)), Path("/tmp"))
+    cal.clearance = lambda: (0.315, "view", None)
+    assert cal.largest_fitting("v") is None                    # nothing measured yet
+    cal.speeds["v"].append((0.01, 0.226))                     # the real car: 11.3 cm in a 0.5 s step at 0.01 m/s
+    c = cal.largest_fitting("v")
+    assert c == pytest.approx(0.01 * (0.165 / 0.4) / 0.226, rel=1e-6)   # 0.018: a 0.2 s step fits there
+    assert cal.room("v", c, "l1")[0] == pytest.approx(0.2, abs=1e-3)
