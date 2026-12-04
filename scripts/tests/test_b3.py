@@ -240,3 +240,17 @@ def test_calibrate_names_a_vo_dropout_while_it_waits_for_rest():
     cal.noise = {"v": 0.001, "w": 0.001}
     with pytest.raises(calibrate.Refused, match="VO dropout while waiting for rest"):
         cal.wait_rest(None, "v", _time.monotonic(), "ramp_v_7")
+
+
+def test_calibrate_waits_for_discovery_before_refusing():
+    """B3, at the real car: the guard's state came after the 1.5 s first waited; a first reading is waited for."""
+    import calibrate
+    clock = [0.0]
+    values = iter([None, None, None, {"mode": "idle"}])
+    got = calibrate.wait_seen(lambda: next(values), 15.0, sleep=lambda s: clock.__setitem__(0, clock[0] + s),
+                              clock=lambda: clock[0])
+    assert got == {"mode": "idle"} and clock[0] == pytest.approx(0.3)
+    clock[0] = 0.0
+    assert calibrate.wait_seen(lambda: None, 1.0, sleep=lambda s: clock.__setitem__(0, clock[0] + s),
+                               clock=lambda: clock[0]) is None
+    assert clock[0] >= 1.0

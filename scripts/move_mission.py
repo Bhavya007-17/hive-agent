@@ -91,7 +91,8 @@ class Recorder:
         self.node.create_subscription(CameraInfo, info_topic, self._on_info, qos)
         self.executor = SingleThreadedExecutor()
         self.executor.add_node(self.node)
-        threading.Thread(target=self._spin, daemon=True).start()
+        self.thread = threading.Thread(target=self._spin, daemon=True)
+        self.thread.start()
 
     def _spin(self):
         try:
@@ -138,12 +139,13 @@ class Recorder:
 
     def close(self):
         self.executor.shutdown()
+        self.thread.join(2.0)   # the spin thread ends before the node goes (else: "terminate called")
         self.node.destroy_node()
         if self.rclpy.ok():
             self.rclpy.shutdown()
 
 
-def wall_distance(rec, cfg, policy, after=None, wait_s=5.0):
+def wall_distance(rec, cfg, policy, after=None, wait_s=calibrate.DISCOVERY_S):
     up = frames.up_from_pitch_roll(cfg["self"]["camera"]["pitch_down_deg"], cfg["self"]["camera"]["roll_deg"])
     end = time.monotonic() + wait_s
     while time.monotonic() < end and (rec.info is None or len(rec.recent_depths(WALL_FRAMES, after)) < WALL_FRAMES):

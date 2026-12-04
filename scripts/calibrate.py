@@ -59,6 +59,9 @@ ENV_MARK = "HIVE_CALIBRATE_ENV"
 VO_TOPIC, PERCEPTION_TOPIC, GUARD_TOPIC = "/hive/vo/odom", "/hive/perception/state", "/hive/guard_state"
 TIMED_TOPIC = "/hive/cmd_vel_timed"
 LOST_COVARIANCE = 9999.0
+# B3, found at the real car: Fast DDS discovery over the car's static peers took longer than the 1.5 s first waited
+# (the guard's state not yet seen: refused, nothing moved). Every first reading is waited for up to this long.
+DISCOVERY_S = 15.0
 
 
 class Refused(Exception):
@@ -168,6 +171,7 @@ class Probe:
 
     def close(self):
         self.executor.shutdown()
+        self.thread.join(2.0)   # the spin thread ends before the node goes (else: "terminate called", a core dump)
         self.node.destroy_node()
         if self.rclpy.ok():
             self.rclpy.shutdown()
@@ -200,7 +204,7 @@ class Calibration:
                           "(policy)")
 
     # --- readings
-    def wait_vo(self, timeout_s=10.0):
+    def wait_vo(self, timeout_s=DISCOVERY_S):
         end = time.monotonic() + timeout_s
         while time.monotonic() < end:
             r = self.probe.latest_vo()
@@ -334,9 +338,7 @@ class Calibration:
     # --- phases
     def static(self):
         say("static: camera intrinsics (observed) and the floor plane (self_measured)")
-        end = time.monotonic() + 5.0
-        while self.probe.info is None and time.monotonic() < end:
-            time.sleep(0.1)
+        wait_seen(lambda: self.probe.info, DISCOVERY_S)
         if self.probe.info is None:
             raise Refused("no camera_info on the registered depth's info topic")
         k = self.probe.info["k"]
@@ -481,7 +483,17 @@ def restart_guard(root, robot_id, no_floor):
     say(f"guard restarted {'without a floor' if no_floor else 'with the overlay floor'}: {floor[-1] if floor else ''}")
 
 
-def wait_guard(probe, want_floor_none, timeout_s=10.0):
+def wait_seen(read, timeout_s, sleep=time.sleep, clock=time.monotonic):
+    """The first non-None read() within timeout_s (discovery of a remote car's topics takes seconds), else None."""
+    end = clock() + timeout_s
+    while True:
+        value = read()
+        if value is not None or clock() >= end:
+            return value
+        sleep(0.1)
+
+
+def wait_guard(probe, want_floor_none, timeout_s=DISCOVERY_S):
     end = time.monotonic() + timeout_s
     while time.monotonic() < end:
         g = probe.guard_state()
@@ -495,7 +507,7 @@ def wait_guard(probe, want_floor_none, timeout_s=10.0):
                   f"{None if g is None else json.dumps(g[1])[:300]}")
 
 
-def wait_publisher_matched(probe, timeout_s=5.0):
+def wait_publisher_matched(probe, timeout_s=DISCOVERY_S):
     end = time.monotonic() + timeout_s
     while time.monotonic() < end:
         if probe.timed.get_subscription_count() >= 1:
@@ -594,8 +606,7 @@ def run(root, robot_id, profile, stdin=sys.stdin, approved=False):
     floor_off = False
     code = 1
     try:
-        time.sleep(1.5)
-        g = probe.guard_state()
+        g = wait_seen(probe.guard_state, DISCOVERY_S)
         if g is None:
             raise Refused("no /hive/guard_state: start the robot's cmd guard (scripts/car_stack_up.sh --robot "
                           f"{robot_id})")
