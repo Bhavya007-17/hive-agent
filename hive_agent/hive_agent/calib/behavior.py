@@ -26,7 +26,7 @@ from . import overlay
 SCHEMA = "hive.behavior-config.v1"
 BEHAVIOR_POLICY = ("state_hz", "control_hz", "turn_tol_deg", "drive_tol_m", "heading_gain_per_s",
                    "vo_stale_periods", "bumper_stale_periods", "max_corrections", "timeout_factor", "rest_m",
-                   "rest_deg", "margin_m")
+                   "rest_deg", "margin_m", "pulse_s")
 CALIBRATION_POLICY = ("rest_s", "settle_max_s", "max_age_h")
 
 

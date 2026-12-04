@@ -20,6 +20,9 @@ stop once the predicted rest reaches the target (predicted_rest: the newest read
 motor lag while that lag rises, VO's rate after), wait for rest, then up to behavior.max_corrections corrections at
 the floor command; succeeded when the settled VO reading is within the tolerance. drive holds its start heading
 (behavior.heading_gain_per_s).
+Pulses (behavior.pulse_s, policy): a leg moves for at most pulse_s, then rests; still short of the target, the leg's
+next pulse follows (not a correction; `pulses` in the state). The real camera car, driven continuously at its slowest
+command, sped up to about 2.6 rad/s and VO lost tracking; its short calibration steps never lost VO.
 A leg stops on its prediction only after the guard reported mode nav for it (the guard streams a nav twist from its
 next 10 Hz tick; an earlier zero would send nothing). The guard's state missing mid-move: stop, failed guard_absent.
 VO lost (a lost reading, or none within vo_stale_periods frame periods) during the move: stop, failed vo_lost.
@@ -164,6 +167,7 @@ class Behavior:
         self.status, self.phase, self.reason = RUNNING, CRUISE, None
         self.corrections = 0
         self.leg_dir = 1 if self.goal > 0 else -1    # the direction of the current leg (cruise or a correction)
+        self.leg_phase = CRUISE                       # what a pulse of the leg goes back to after its rest
         self.leg_cmd = self.cruise
         self.leg_rate = self.cruise_rate
         self.settle_since = None
@@ -178,7 +182,13 @@ class Behavior:
         self.bumper = {"basis": cfg["bumper"]["basis"], "reference": cfg["bumper"]["reference"], "gap_m": None,
                        "stop_m": None, "blind": None}
         expected = abs(self.goal) / max(self.cruise_rate, 1e-6)
-        self.timeout_s = pol["behavior.timeout_factor"] * (expected + pol["calibration.settle_max_s"]) \
+        # a leg moves in pulses of at most behavior.pulse_s (policy), each followed by a rest (module doc); None:
+        # one continuous leg
+        self.pulse_s = pol.get("behavior.pulse_s")
+        pulses = math.ceil(expected / self.pulse_s) if self.pulse_s else 0
+        self.pulses = 0
+        self.timeout_s = pulses * pol["calibration.settle_max_s"] + pol["behavior.timeout_factor"] * (
+            expected + pol["calibration.settle_max_s"]) \
             + pol["behavior.max_corrections"] * pol["calibration.settle_max_s"]
         self.hist = deque(maxlen=400)       # (stamp, progress, heading) of every VO reading of the behaviour
         self.seen = deque(maxlen=400)       # (frame stamp, progress at it, gap ahead) of every depth frame of a drive
@@ -375,6 +385,9 @@ class Behavior:
         if self.leg_nav_seen and (self.predicted_rest(now, rate) - self.goal) * self.leg_dir >= 0:
             self._stop(now, None)
             return STOP
+        if self.pulse_s and self.leg_nav_seen and now - self.leg_t0 >= self.pulse_s:
+            self._stop(now, "pulse")   # the pulse is over: rest, then the next one (_step_settle)
+            return STOP
         return self._command()
 
     def _step_settle(self, now):
@@ -394,11 +407,18 @@ class Behavior:
         if abs(err) <= self.tol:
             self._finish(SUCCEEDED)
             return None
+        if self.end_reason == "pulse" and err * self.leg_dir > 0:
+            # the leg's next pulse, short of the goal still: not a correction
+            self.pulses += 1
+            self.phase = self.leg_phase
+            self.settle_since, self.end_reason, self.leg_t0, self.leg_readings = None, None, now, 0
+            self.leg_nav_seen = False
+            return self._command()
         if self.corrections >= self.pol["behavior.max_corrections"]:
             self._finish(FAILED, "tolerance")
             return None
         self.corrections += 1
-        self.phase, self.leg_dir = CORRECT, (1 if err > 0 else -1)
+        self.phase, self.leg_phase, self.leg_dir = CORRECT, CORRECT, (1 if err > 0 else -1)
         self.leg_cmd, self.leg_rate = self.floor, self.floor_rate
         self.settle_since, self.end_reason, self.leg_t0, self.leg_readings = None, None, now, 0
         self.leg_nav_seen = False
@@ -444,7 +464,7 @@ class Behavior:
                 "status": self.status, "phase": self.phase, "reason": self.reason,
                 "achieved": show(self.final) if self.mode == CLOSED and self.phase == DONE else None,
                 "progress": show(self.progress) if self.mode == CLOSED else None,
-                "expected_open_loop": show(expected), "corrections": self.corrections,
+                "expected_open_loop": show(expected), "corrections": self.corrections, "pulses": self.pulses,
                 "elapsed_s": round(now - self.t0, 3), "bumper": dict(self.bumper),
                 "command": {"cruise": self.cruise, "floor": self.floor, "sign": self.axis_sign}}
 

@@ -51,6 +51,7 @@ policy:
     timeout_factor: {value: 3.0, why: "a behaviour gives up after 3 x its expected time at the measured rate, plus the settle waits (Phase B3)"}
     rest_m: {value: 0.005, why: "a robot that moved under 5 mm over calibration.rest_s is at rest: a sixth of drive_tol_m (Phase B3)"}
     rest_deg: {value: 0.5, why: "a robot that turned under 0.5 deg over calibration.rest_s is at rest: an eighth of turn_tol_deg (Phase B3)"}
+    pulse_s: {value: 0.3, why: "a turn or drive moves in pulses of at most 0.3 s, each followed by a rest: at the real camera car a continuous leg at its slowest command reached about 2.6 rad/s (7-15 deg a frame, blur, features 446 -> 90) and VO lost tracking, or stalled; calibration's 0.25-0.4 s steps never lost VO (Phase B3)"}
   crosscheck:   # B3: scripts/move_mission.py, the camera's own check of a VO result
     min_inliers: {value: 20, why: "a frame pair's homography counts when RANSAC keeps 20 ORB matches, rtabmap's own Vis/MinInliers default (Phase B3)"}
   vantage:

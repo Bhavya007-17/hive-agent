@@ -240,6 +240,18 @@ def test_one_spike_in_memory_stops_nothing():
     assert beh.status == core.SUCCEEDED, (beh.status, beh.reason, beh.bumper)
 
 
+@pytest.mark.parametrize("kind,target", [("turn", 90.0), ("turn", -90.0), ("drive", 0.5)])
+def test_a_pulsed_behaviour_moves_in_short_pulses_and_ends_within_tolerance(kind, target):
+    """B3, the real camera car: legs of at most behavior.pulse_s, a rest after each (VO kept; no whip to full speed)."""
+    c = cfg()
+    c["policy"] = {**c["policy"], "behavior.pulse_s": 0.3}
+    beh, robot = run(kind, target, Robot(), c=c, until=60.0)
+    assert beh.status == core.SUCCEEDED, (beh.status, beh.reason)
+    assert beh.pulses >= 2 and beh.corrections <= 1
+    st = beh.state(robot.t if hasattr(robot, "t") else 0.0)
+    assert st["pulses"] == beh.pulses
+
+
 def test_bumper_going_blind_stops_a_drive():
     def blind_after(t, robot):
         if t > 2.0:
