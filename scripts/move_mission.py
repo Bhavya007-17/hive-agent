@@ -269,8 +269,8 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
     from perception_params import build as perception_build
     pparams = perception_build(root, args.robot_id, profile, with_detector=False)
-    rec = None if args.no_crosscheck else Recorder(pparams["topics"]["color"], pparams["topics"]["depth"],
-                                                   pparams["topics"]["info"])
+    relay = pparams["vo"]["relay"]   # the perception node's local copy: no third reader over the car's Wi-Fi
+    rec = None if args.no_crosscheck else Recorder(relay["color"], relay["depth"], relay["info"])
     budget = policy.value("mission.time_budget_s")
     try:
         rows = asyncio.run(run_steps(root, args.robot_id, profile, args.step, cfg, policy, rec, budget))

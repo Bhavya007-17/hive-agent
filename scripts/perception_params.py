@@ -45,6 +45,11 @@ SERVICE_TYPE = "hive_interfaces/srv/FleetControl"   # command + args_json -> ok 
 VO_NODE = "hive_vo"                                  # B3: rtabmap_odom rgbd_odometry on the agent machine
 VO_ODOM_TOPIC, VO_INFO_TOPIC = "/hive/vo/odom", "/hive/vo/odom_info"
 VO_ODOM_FRAME = "hive_vo_odom"
+# B3: the perception node relays the frames it receives to these local topics, and the odometry (and move_mission's
+# cross-check) read them there: one copy of the camera crosses the car's Wi-Fi. Measured on camera_01: with the
+# odometry as a second reader of colour + aligned depth the stream fell from 15 to 8 fps and the aligned depth stopped
+# within 20-40 s; perception alone held 15 fps.
+RELAY = {"color": "/hive/vo/in/color", "depth": "/hive/vo/in/depth", "info": "/hive/vo/in/camera_info"}
 # rtabmap's own settings we set (strings: rtabmap declares its parameters as strings): reset on the next frame after a
 # loss (the behaviour that saw the loss has stopped by then, and a new behaviour starts from the new origin); search a
 # feature's match 100 px around its guessed place (default 40): a turn's first and last frames move features ~70 px
@@ -194,8 +199,8 @@ def build(root, robot_id, profile, backend=None, weights=None, with_detector=Tru
                                                                                "perception.track.min_iou",
                                                                                "behavior.vo_stale_periods"]},
         "vo": {"node": VO_NODE, "frame_id": value("camera.frame_id"), "odom_frame_id": VO_ODOM_FRAME,
-               "rgb": value("camera.topic"), "depth": value("depth.registered_topic"),
-               "info": value("depth.registered_info_topic"), "odom": VO_ODOM_TOPIC, "odom_info": VO_INFO_TOPIC,
+               "rgb": RELAY["color"], "depth": RELAY["depth"], "info": RELAY["info"], "relay": dict(RELAY),
+               "odom": VO_ODOM_TOPIC, "odom_info": VO_INFO_TOPIC,
                "approx_sync_max_interval_s": round(1.0 / value("camera.rate_hz"), 4),
                "stale_s": round(policy.value("behavior.vo_stale_periods") / value("camera.rate_hz"), 4),
                "rtabmap": dict(VO_RTABMAP)},

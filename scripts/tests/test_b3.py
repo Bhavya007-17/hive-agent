@@ -121,7 +121,10 @@ def test_vo_args_name_the_registered_streams():
     doc = perception_params.build(ROOT, CAM, "laptop")
     args = perception_params.vo_args(doc)
     assert f"frame_id:={doc['image']['frame_id']}" in args and "publish_tf:=false" in args
-    assert f"rgb/image:={doc['topics']['color']}" in args and f"depth/image:={doc['topics']['depth']}" in args
+    # B3: the odometry reads the perception node's local relay of the registered streams (one Wi-Fi copy)
+    assert doc["vo"]["relay"] == perception_params.RELAY
+    assert f"rgb/image:={perception_params.RELAY['color']}" in args
+    assert f"depth/image:={perception_params.RELAY['depth']}" in args
     assert "Odom/ResetCountdown:='1'" in args and "odom:=/hive/vo/odom" in args
 
 

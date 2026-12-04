@@ -9,7 +9,8 @@ camera driver's runtime parameters of the params' `driver` block in order (rcl_i
     subscribes   colour (camera.topic), the registered depth and its camera_info: best effort, depth 1 (newest)
     publishes    /hive/perception/state   std_msgs/String JSON (hive.perception-state.v1) at state_hz; at every
                  processed frame while a track is followed; B3: with the visual odometry's state (vo: ok, lost,
-                 inliers) from /hive/vo/odom_info
+                 inliers) from /hive/vo/odom_info; relays the colour, depth and camera_info it receives to
+                 params vo.relay (the odometry reads them there: one copy of the camera over the car's Wi-Fi)
     serves       /hive/perception/detect  hive_interfaces/srv/FleetControl: command "detect",
                                           args_json {"query": "red box"} -> ok, result_json (hive.perception-detect.v1)
                  /hive/perception/track   hive_interfaces/srv/FleetControl: command "start" args_json {"id": "d3-0"}
@@ -31,6 +32,10 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 NODE_NAME = "hive_perception"
 SENSOR_QOS = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
                         durability=DurabilityPolicy.VOLATILE)
+# B3: the relay offers RELIABLE (keep last 5): it then matches a reliable reader as well as a best-effort one (rtabmap's
+# rgbd_odometry subscribed reliable and never matched a best-effort relay on the laptop); keep-last never blocks.
+RELAY_QOS = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=5, reliability=ReliabilityPolicy.RELIABLE,
+                       durability=DurabilityPolicy.VOLATILE)
 DRIVER_WAIT_S = 15.0
 DRIVER_CALL_S = 20.0
 
@@ -138,6 +143,10 @@ class PerceptionNode:
         node.create_subscription(CameraInfo, topics["info"], self._on_info, SENSOR_QOS)
         self.state_pub = node.create_publisher(String, topics["state"], 10)
         vo = params.get("vo") or {}
+        relay = vo.get("relay") or {}
+        # B3: the frames as received, for the odometry on this machine (one Wi-Fi copy; perception_params RELAY)
+        self._relay = {kind: node.create_publisher(CameraInfo if kind == "info" else Image, topic, RELAY_QOS)
+                       for kind, topic in relay.items()}
         if vo.get("odom_info"):  # B3: the visual odometry's info, for the state's vo block
             try:
                 from rtabmap_msgs.msg import OdomInfo
@@ -160,12 +169,19 @@ class PerceptionNode:
         self._worker.join(timeout=5.0)
 
     # --- frames
+    def _relay_out(self, kind, msg):
+        pub = self._relay.get(kind)
+        if pub is not None:
+            pub.publish(msg)
+
     def _on_color(self, msg):
+        self._relay_out("color", msg)
         rgb = self._decode(msg.data, msg.encoding, msg.width, msg.height, msg.step, bool(msg.is_bigendian))
         if self.core.on_color(stamp_of(msg.header), rgb):
             self._new.set()
 
     def _on_depth(self, msg):
+        self._relay_out("depth", msg)
         raw = self._decode(msg.data, msg.encoding, msg.width, msg.height, msg.step, bool(msg.is_bigendian))
         if self.core.on_depth(stamp_of(msg.header), raw):
             self._new.set()
@@ -174,6 +190,7 @@ class PerceptionNode:
         self.core.on_vo(stamp_of(msg.header), msg.lost, msg.inliers, msg.matches, msg.features)
 
     def _on_info(self, msg):
+        self._relay_out("info", msg)
         self.core.on_info(msg.width, msg.height, list(msg.k), msg.header.frame_id)
 
     # --- worker: tracking at frame rate, state at state_hz (every frame while tracking)

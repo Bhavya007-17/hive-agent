@@ -590,7 +590,7 @@ def run(root, robot_id, profile, stdin=sys.stdin, approved=False):
     out.mkdir(parents=True, exist_ok=True)
     from perception_params import build as perception_build
     pparams = perception_build(root, robot_id, profile, with_detector=False)
-    probe = Probe(pparams["topics"]["info"])
+    probe = Probe(pparams["vo"]["relay"]["info"])   # the perception node's local copy (one Wi-Fi reader)
     floor_off = False
     code = 1
     try:
