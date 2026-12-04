@@ -1,7 +1,7 @@
 # Runtime parameters of camera_01's camera driver (schema hive.driver-params.v1, Phase B2). Rule 4: a running
 # driver's ROS parameter set at runtime, non-persistent (gone after the car reboots), never anything on the car.
-# The perception node (hive_car_stack/perception_node.py) sets them in this order at its start, from the agent
-# machine in the car's domain, and logs each answer; scripts/perception_capture.py does the same.
+# The perception node (hive_car_stack/perception_node.py) sets them in this order at its start, settle_s apart and
+# each read back, from the agent machine in the car's domain, and logs each answer; scripts/perception_capture.py too.
 # Why each: DECISIONS.md 2026-12-03 B1 (the 424x240 / 480x270 profiles took the colour + depth pair from 1.85 Hz to
 # 14.15 Hz over Fast DDS; the driver applies a new profile only when its stream is re-enabled; align_depth.enable
 # at runtime gives the depth registered to the colour image, robots/camera_01.measured.yaml depth.registered_topic).
@@ -17,4 +17,9 @@ steps:
   - [enable_depth, false]
   - [enable_depth, true]
   - [align_depth.enable, true]
-evidence: "DECISIONS.md 2026-12-03 B1 (RealSense profile at runtime; depth aligned to colour)"
+# Seconds between steps (each step is also read back before the wait). B2 2026-12-03 on camera_01: the seven steps
+# sent back to back (ms apart) dropped the RealSense (the driver kept its node with 0 parameters and no topics until a
+# power cycle); sent by hand 3-8 s apart, with each enable_* false 8 s before its true, all seven applied (colour
+# 424, depth 480, aligned 424 wide). 8 s is that run's gap between enable_* false and true (DECISIONS B2).
+settle_s: 8.0
+evidence: "DECISIONS.md 2026-12-03 B1 (RealSense profile at runtime; depth aligned to colour) and B2 (settle_s)"

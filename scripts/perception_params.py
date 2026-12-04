@@ -75,7 +75,7 @@ def load_driver(root, robot_id, profile):
         data = load_yaml_strict(path)
     except StrictYamlError as exc:
         raise PerceptionParamsError(f"{path}: {exc}") from exc
-    keys = {"schema", "robot_id", "profile", "node", "steps", "evidence"}
+    keys = {"schema", "robot_id", "profile", "node", "steps", "settle_s", "evidence"}
     problems = [f"unknown or missing keys {sorted(set(data) ^ keys)}"] if set(data) != keys else []
     if data.get("schema") != DRIVER_SCHEMA:
         problems.append(f"schema must be {DRIVER_SCHEMA}")
@@ -91,13 +91,17 @@ def load_driver(root, robot_id, profile):
             isinstance(s, list) and len(s) == 2 and isinstance(s[0], str) and s[0]
             and isinstance(s[1], (str, bool, int, float)) for s in steps)):
         problems.append("steps must be a non-empty list of [parameter name, string | bool | number]")
+    settle = data.get("settle_s")
+    if not (isinstance(settle, (int, float)) and not isinstance(settle, bool) and 0 < settle <= 60):
+        problems.append("settle_s must be the seconds between steps (0 < s <= 60)")
     if not (isinstance(data.get("evidence"), str) and data["evidence"].strip()):
         problems.append("evidence must name where the values come from")
     if problems:
         raise PerceptionParamsError(f"{path}: {'; '.join(problems)}")
     if data["profile"] != profile:
         return None
-    return {"node": node, "steps": steps, "evidence": data["evidence"], "file": str(path.relative_to(root))}
+    return {"node": node, "steps": steps, "settle_s": float(settle), "evidence": data["evidence"],
+            "file": str(path.relative_to(root))}
 
 
 def _backend(profile, backend, weights, policy):

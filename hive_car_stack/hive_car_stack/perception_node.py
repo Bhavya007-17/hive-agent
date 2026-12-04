@@ -53,30 +53,75 @@ def parameter_msg(name, value):
     return Parameter(name=name, value=pv)
 
 
+def parameter_value(msg):
+    """The Python value of an rcl_interfaces ParameterValue (bool, int, float, str), None when not set."""
+    from rcl_interfaces.msg import ParameterType
+    return {ParameterType.PARAMETER_BOOL: lambda: msg.bool_value,
+            ParameterType.PARAMETER_INTEGER: lambda: msg.integer_value,
+            ParameterType.PARAMETER_DOUBLE: lambda: msg.double_value,
+            ParameterType.PARAMETER_STRING: lambda: msg.string_value}.get(msg.type, lambda: None)()
+
+
+def drive_steps(steps, settle_s, set_param, get_param, sleep, log, node_name) -> bool:
+    """The driver steps in order, paced: set one, read it back, wait settle_s, then the next. True when every step
+    was accepted and read back. set_param(name, value) -> (answered, successful, reason); get_param(name) ->
+    (answered, value). A step without an answer, refused or read back different stops the sequence: the driver
+    dropped or did not take it (B2: steps sent back to back dropped camera_01's RealSense; paced, they applied)."""
+    for i, (name, value) in enumerate(steps):
+        answered, successful, reason = set_param(name, value)
+        if not answered:
+            log(f"driver: set {name} {value!r}: no answer within {DRIVER_CALL_S:g} s (the driver dropped?)")
+            return False
+        log(f"driver: set {node_name} {name} {value!r}: successful={successful} reason={reason!r}")
+        if not successful:
+            return False
+        answered, got = get_param(name)
+        if not answered:
+            log(f"driver: read back {name}: no answer within {DRIVER_CALL_S:g} s (the driver dropped?)")
+            return False
+        if got != value:
+            log(f"driver: read back {name} = {got!r}, not {value!r}: the driver did not take it")
+            return False
+        if i < len(steps) - 1:
+            sleep(settle_s)
+    return True
+
+
 def apply_driver(node, driver, log) -> bool:
-    """Set each driver step in order; True when every set succeeded. Logs every answer."""
-    from rcl_interfaces.srv import SetParameters
+    """Set each driver step in order, paced by the driver file's settle_s, each read back; True when all applied.
+    Logs every answer."""
+    from rcl_interfaces.srv import GetParameters, SetParameters
     service = f"{driver['node']}/set_parameters"
-    client = node.create_client(SetParameters, service)
-    if not client.wait_for_service(timeout_sec=DRIVER_WAIT_S):
+    setter = node.create_client(SetParameters, service)
+    getter = node.create_client(GetParameters, f"{driver['node']}/get_parameters")
+    if not setter.wait_for_service(timeout_sec=DRIVER_WAIT_S):
         log(f"driver: {service} did not answer within {DRIVER_WAIT_S:g} s: the camera driver is not running")
         return False
-    for name, value in driver["steps"]:
-        request = SetParameters.Request(parameters=[parameter_msg(name, value)])
+
+    def call(client, request):
         future = client.call_async(request)
         end = time.monotonic() + DRIVER_CALL_S
         while not future.done() and time.monotonic() < end:
             rclpy.spin_until_future_complete(node, future, timeout_sec=0.2)
-        if not future.done() or future.result() is None:
-            log(f"driver: set {name} {value!r}: no answer within {DRIVER_CALL_S:g} s")
-            return False
-        result = future.result().results[0]
-        log(f"driver: set {driver['node']} {name} {value!r}: successful={result.successful} "
-            f"reason={result.reason!r}")
-        if not result.successful:
-            return False
-    node.destroy_client(client)
-    return True
+        return future.result() if future.done() else None
+
+    def set_param(name, value):
+        answer = call(setter, SetParameters.Request(parameters=[parameter_msg(name, value)]))
+        if answer is None:
+            return False, False, None
+        return True, answer.results[0].successful, answer.results[0].reason
+
+    def get_param(name):
+        answer = call(getter, GetParameters.Request(names=[name]))
+        if answer is None or not answer.values:
+            return False, None
+        return True, parameter_value(answer.values[0])
+
+    log(f"driver: {len(driver['steps'])} steps on {driver['node']}, {driver['settle_s']:g} s apart")
+    ok = drive_steps(driver["steps"], driver["settle_s"], set_param, get_param, time.sleep, log, driver["node"])
+    node.destroy_client(setter)
+    node.destroy_client(getter)
+    return ok
 
 
 class PerceptionNode:

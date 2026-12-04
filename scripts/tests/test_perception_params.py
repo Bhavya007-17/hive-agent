@@ -70,6 +70,9 @@ def test_a_bad_backend_is_refused(root, backend, weights, expect):
     (lambda d: d.update(node="camera/camera"), "absolute node name"),
     (lambda d: d.update(steps=[["align_depth.enable"]]), "steps must be"),
     (lambda d: d.update(evidence=" "), "evidence must"),
+    (lambda d: d.update(settle_s=0), "settle_s must be"),
+    (lambda d: d.update(settle_s=True), "settle_s must be"),
+    (lambda d: d.pop("settle_s"), r"unknown or missing keys \['settle_s'\]"),
     (lambda d: d.update(extra=1), "unknown or missing keys"),
 ])
 def test_a_bad_driver_file_is_refused(root, change, expect):
@@ -107,5 +110,6 @@ def test_desktop_camera_01_reads_the_aligned_depth_and_sets_the_driver(root):
     assert doc["facts"]["depth.registered_topic"]["evidence"] == "observed"
     assert doc["backend"]["emulated"] is False and doc["backend"]["policy"] == ["perception.detect.yolo_world_min_score"]
     assert doc["driver"]["node"] == "/camera/camera" and doc["driver"]["steps"][-1] == ["align_depth.enable", True]
+    assert doc["driver"]["settle_s"] == 8.0
     bare = pp.build(root, "camera_01", "desktop", with_detector=False)   # capture + bench tools
     assert bare["backend"] is None and bare["driver"] == doc["driver"]
