@@ -47,9 +47,26 @@ down_all() {
   bash "$HERE/perception_down.sh" >/dev/null 2>&1
   bash "$HERE/fleet_down.sh" >/dev/null 2>&1
 }
+MAIN_TREE="$HOME/hive_ws/src/agent"
+BUILT_FROM_WORKTREE=0
+build_from_root() {  # fleet_up.sh builds the shared install from src/agent (scripts/build_ws.sh): from a worktree, the
+                     # agent packages are built from this tree first (the install then matches it); leave_tree rebuilds
+                     # them from src/agent
+  [ "$(readlink -f "$ROOT")" = "$(readlink -f "$MAIN_TREE")" ] && return 0
+  say "worktree run: building hive_agent, hive_car_stack, hive_car_emulator from $ROOT into ~/hive_ws/install"
+  BUILT_FROM_WORKTREE=1
+  (unset VIRTUAL_ENV; set +u; source /opt/ros/jazzy/setup.bash; set -u; cd "$HOME/hive_ws" \
+    && colcon build --base-paths "$ROOT" --packages-select hive_agent hive_car_stack hive_car_emulator) \
+    >"$OUT/build_worktree.log" 2>&1 || { tail -5 "$OUT/build_worktree.log"; return 1; }
+  tail -1 "$OUT/build_worktree.log"
+}
 leave_tree() {  # the run's overlay goes to the run directory: tests that load the real robots must not see it
   down_all
   [ -f "$SELF" ] && mv "$SELF" "$OUT/final.self.yaml"
+  if [ "$BUILT_FROM_WORKTREE" -eq 1 ]; then
+    (unset VIRTUAL_ENV; bash "$MAIN_TREE/scripts/build_ws.sh" agent) >"$OUT/build_main.log" 2>&1 \
+      && say "the install is built from $MAIN_TREE again" || say "REBUILD FROM $MAIN_TREE FAILED: see $OUT/build_main.log"
+  fi
 }
 trap leave_tree EXIT
 verdict() {
@@ -125,7 +142,7 @@ run "$PY" -m pytest -q -p no:cacheprovider "${B4_TESTS[@]}" 2>&1 | tail -2
 
 # ===== setup
 say "===== setup: the fleet with the instance's .env model, perception, self-calibration"
-if up && run "$PY" "$HERE/a13_checks.py" pose "$CAMERA" "${CALIB_AT[@]}" | tail -1 \
+if build_from_root && up && run "$PY" "$HERE/a13_checks.py" pose "$CAMERA" "${CALIB_AT[@]}" | tail -1 \
    && run timeout 400 "$PY" "$HERE/calibrate.py" "$CAMERA" --if-due 2>&1 | tail -3 | tee "$OUT/calib.txt" \
    && grep -qE "CALIBRATION: (WRITTEN|FRESH)" "$OUT/calib.txt"; then
   run bash "$HERE/perception_down.sh" "$CAMERA" | tail -1          # the behaviour node starts on the new overlay
