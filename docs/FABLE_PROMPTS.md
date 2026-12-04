@@ -1337,3 +1337,54 @@ GATE:
 
 NEVER: per-arena thresholds; a mission reading taught regions; the emulated detector on the desktop.
 ```
+
+## Phase B3 — Self-calibration and closed-loop moves (camera robots first) (id pasted)
+
+```text
+PHASE B3 — Self-calibration and closed-loop moves (camera robots first)
+
+TASK: A robot with a camera, depth and a drive measures its own motion response, and turns and drives by what it sees,
+not by time. Results go to robots/<id>.self.yaml together with their raw data. No tape, no "y" answers.
+
+LOAD FIRST: B0 (self_measured, policy.yaml); B1 (topics, registration path); B2 (perception node);
+scripts/{measure_deadband.py,car_params.py,car_stack_up.sh}; hive_car_stack/hive_car_stack/{guard_core.py,cmd_guard.py}
+(inputs /hive/cmd_vel_timed, /hive/cmd_vel_nav, /hive/cmd_vel_in, precedence, deadman); DECISIONS 2026-11-17 A1 (the
+deadband facts) and 2026-11-28 A10 (gains gv, gw estimated online).
+
+BUILD:
+1. Visual odometry: rtabmap_odom rgbd_odometry on the agent machine in the car's domain (perception_up.sh starts it),
+   from color + registered depth + camera_info. Its state (ok, lost, inliers) goes into /hive/perception/state.
+2. hive_car_stack/behavior_node.py, in perception_up's launch:
+   - services to start and cancel a behaviour; state at 10 Hz;
+   - turn(deg) and drive(m), closed-loop on VO, never slower than the self-measured floor speed, streamed to the
+     guard's /hive/cmd_vel_nav (deadman);
+   - a depth bumper stops any forward motion when corridor_clear_m < the policy margin + the self-measured coast;
+   - VO lost mid-move: stop and report vo_lost;
+   - no VO at all: an open-loop timed move at the self-measured rate, labelled open_loop.
+3. scripts/calibrate.py <id> is a mission (MISSION REQUEST, then "go"):
+   - static: the camera intrinsics (observed); the floor plane height, pitch and roll (self_measured);
+   - dynamic, each step ≤ 0.5 s within the policy caps: the sign of +v and of +w (does VO agree?); the turn and the
+     straight deadband by a ramp (the first command where VO moves beyond its noise); the gains at two levels each;
+     the coast after a stop;
+   - it writes the overlay (method, data under runs/calib/<id>/<stamp>/) and refuses to write after a VO dropout;
+   - the guard floor, the bumper margin and the behaviours all read the overlay.
+4. The instance reaches the behaviour node only through AgenticROS: ros2_service_call (exact name + type on the
+   allowlist) and ros2_subscribe_once for its state. Add a `behavior` primitive to body/schema.py (it needs drive +
+   camera + depth) and to gen_agenticros_config.py.
+5. Before a mission, a calibration older than the policy age, or from another body_digest, reruns by itself inside
+   the same MISSION REQUEST.
+
+GATE:
+- laptop, emulator with depth on:
+  - calibrate recovers the emulator's motor lag and the floor;
+  - turn(90) ends within 5° of truth (the harness reads truth);
+  - a drive toward a wall stops at the margin.
+- desktop, the real cam car on the floor, hand near power:
+  - calibrate writes the overlay;
+  - turn(±90) and drive(0.5) report the values VO achieved, cross-checked by the camera itself: feature homography yaw
+    for turns, depth change to a wall for drives;
+  - the bumper stops before a box in the path.
+  Paste the overlay and the cross-check table.
+
+NEVER: ask me to measure; write the overlay from commanded values; a forward move with the bumper blind.
+```
