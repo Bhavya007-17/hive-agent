@@ -252,6 +252,29 @@ def test_a_pulsed_behaviour_moves_in_short_pulses_and_ends_within_tolerance(kind
     assert st["pulses"] == beh.pulses
 
 
+@pytest.mark.parametrize("rate_hz", [5.0, 4.0, 3.5])
+@pytest.mark.parametrize("kind,target", [("turn", 45.0), ("turn", -90.0), ("drive", 0.3)])
+def test_a_pulsed_behaviour_comes_to_rest_whatever_the_frame_interval(kind, target, rate_hz):
+    """B4's laptop gate: the emulated 5 Hz camera came every 0.2-0.3 s on a loaded laptop. A rest window cut at
+    exactly rest_s (0.4 s) then held two frames spanning under 0.75 rest_s and every pulse ended not_at_rest."""
+    c = cfg()
+    c["camera"] = {**c["camera"], "rate_hz": rate_hz}
+    c["policy"] = {**c["policy"], "behavior.pulse_s": 0.3}
+    beh, _ = run(kind, target, Robot(), c=c, until=90.0)
+    assert beh.status == core.SUCCEEDED, (beh.status, beh.reason)
+    assert beh.pulses >= 1
+
+
+def test_a_rest_window_spans_rest_s_from_the_reading_before_it():
+    hist = [(t / 4, 0.0, 0.0) for t in range(8)]               # 4 Hz: 0.25 s apart
+    assert [h[0] for h in core._rest_window(hist, 0.4)] == [1.25, 1.5, 1.75]
+    assert [h[0] for h in core._rest_window(hist, 0.5)] == [1.25, 1.5, 1.75]   # one exactly rest_s back
+    assert core._rest_window(hist[:2], 0.4) is None              # shorter than rest_s: no window yet
+    drift = [(0.0, 0.0, 0.0), (0.25, 0.0, 0.0), (0.5, 0.004, 0.0), (0.75, 0.008, 0.0)]
+    window = core._rest_window(drift, 0.4)
+    assert not core._settled([h[1] for h in window], 0.005)      # 8 mm over the window: still moving
+
+
 def test_single_frames_without_a_floor_fit_do_not_blind_the_bumper():
     """B3, the real camera car on a white sheet: every third state lost its floor fit in motion. The newest usable
     state stands in within behavior.bumper_stale_periods, so the drive goes on; a lasting loss still stops it."""

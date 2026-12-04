@@ -129,6 +129,18 @@ def _settled(values, threshold):
     return abs(float(np.median(values[:half])) - float(np.median(values[len(values) - half:]))) <= threshold
 
 
+def _rest_window(hist, rest_s):
+    """The readings of the last rest_s and the newest one at or before its start: a window that spans at least rest_s
+    whatever the frame interval; None while the history is shorter. B4's laptop gate: a window cut at exactly rest_s
+    (0.4 s) holds two frames spanning under 0.75 rest_s when frames come 0.2-0.3 s apart (the emulated 5 Hz camera on
+    a loaded laptop came at 4 Hz) and every pulse ended not_at_rest."""
+    start = hist[-1][0] - rest_s
+    for i in range(len(hist) - 1, -1, -1):
+        if hist[i][0] <= start:
+            return [hist[j] for j in range(i, len(hist))]
+    return None
+
+
 def _vo_ok(vo, now, stale_s):
     return vo is not None and not vo.lost and now - vo.recv <= stale_s
 
@@ -276,9 +288,8 @@ class Behavior:
         rest_s = self.pol["calibration.rest_s"]
         if self.settle_since is None or now - self.settle_since < rest_s or len(self.hist) < 2:
             return False
-        last = self.hist[-1][0]
-        window = [h for h in self.hist if h[0] >= last - rest_s]
-        if window[-1][0] - window[0][0] < rest_s * 0.75 or len(window) < 2:
+        window = _rest_window(self.hist, rest_s)
+        if window is None:
             return False
         prog = [h[1] for h in window]
         head = [h[2] for h in window]
@@ -552,7 +563,6 @@ def _track_problem(track, now, stale_s):
     return None
 
 
-STAMP_EPS_S = 1e-3   # camera stamps closer than 1 ms count as the same instant (Approach's rest window)
 
 
 class Approach:
@@ -644,10 +654,8 @@ class Approach:
         rest_s = self.pol["calibration.rest_s"]
         if self.settle_since is None or now - self.settle_since < rest_s or len(self.hist) < 2:
             return False
-        last = self.hist[-1][0]
-        # STAMP_EPS_S: a reading exactly rest_s before the last stays in the window when stamps carry float error
-        window = [h for h in self.hist if h[0] >= last - rest_s - STAMP_EPS_S]
-        if len(window) < 2 or window[-1][0] - window[0][0] < rest_s * 0.75 - STAMP_EPS_S:
+        window = _rest_window(self.hist, rest_s)
+        if window is None:
             return False
         prog, head = [h[1] for h in window], [h[2] for h in window]
         return _settled(prog, self.pol["behavior.rest_m"]) and \

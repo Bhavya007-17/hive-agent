@@ -82,7 +82,7 @@ class Robot2D:
         return core.Percept(recv, frame_t, 0.1, clear, "view", True)
 
 
-def run(robot, c=None, stop_m=0.35, until=40.0, redetect=None, vo_lost_at=None):
+def run(robot, c=None, stop_m=0.35, until=40.0, redetect=None, vo_lost_at=None, frame_s=0.2):
     c = c or cfg()
     dt, t = 0.01, 0.0
     vo = track = percept = None
@@ -94,7 +94,7 @@ def run(robot, c=None, stop_m=0.35, until=40.0, redetect=None, vo_lost_at=None):
         robot.step(t, dt)
         if t >= next_frame:
             pending.append(next_frame)
-            next_frame += 0.2
+            next_frame += frame_s
         for f in [f for f in pending if f + 0.1 <= t]:
             pending.remove(f)
             vo = robot.vo(f)
@@ -227,6 +227,16 @@ def test_in_pulses_it_still_stops_stop_m_from_the_object_facing_it(obj):
     beh, robot, _ = run(Robot2D(obj), c, until=90.0)
     assert beh.status == core.SUCCEEDED, (beh.status, beh.reason)
     assert beh.pulses >= 2 and beh.corrections <= 1
+    assert abs(robot.range() - 0.35) <= 0.10 and abs(robot.bearing()) <= 10.0
+
+
+@pytest.mark.parametrize("frame_s", [0.25, 0.28])
+def test_in_pulses_it_comes_to_rest_with_frames_0_2_to_0_3_s_apart(frame_s):
+    """B4's laptop gate: a loaded laptop's emulated camera came every 0.2-0.3 s (B3's Behavior, same window)."""
+    c = cfg()
+    c["policy"] = {**c["policy"], "behavior.pulse_s": 0.3}
+    beh, robot, _ = run(Robot2D((1.2, 0.1)), c, until=120.0, frame_s=frame_s)
+    assert beh.status == core.SUCCEEDED, (beh.status, beh.reason)
     assert abs(robot.range() - 0.35) <= 0.10 and abs(robot.bearing()) <= 10.0
 
 
