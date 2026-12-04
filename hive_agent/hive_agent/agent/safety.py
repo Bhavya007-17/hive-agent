@@ -1,0 +1,232 @@
+"""Every tool call is checked here before it runs (B4), whoever made it (the model or the fallback):
+
+    check(name, args, tools, snap, world, limits, elapsed_s, query, goal_words) -> Refusal | None
+
+in this order: a tool of the list (else unknown_tool); its arguments against the tool's schema (bad_args); the time
+budget (budget_time); for a move (scan, turn, drive, explore, approach): no behaviour already running (busy), a fresh
+perception state (perception_stale: published within behavior.bumper_stale_periods state periods, no error), the
+odometry ok (vo_not_ok: every move is closed loop on it); the caps (one turn at most MAX_TURN_DEG, not under the turn
+tolerance; drive / explore at least the drive tolerance); a clear corridor for a forward move (blocked: drive m and
+explore inside the view must fit the depth's clearance less the body's front offset, the bumper margin and the
+self-measured coast; a reverse only along the leg just driven forward, blind_reverse); the end of the move within
+mission.radius_m of the start (radius) and the path within mission.path_budget_m (path_budget); approach / finish
+only on a detection the robot saw (unknown_detection), approach only on one of the latest look with nothing moved
+since (stale_detection); a goal query of the goal's own words (query_not_in_goal).
+
+Limits gathers the numbers, each labelled by where it comes from (policy, self_measured, declared / observed)."""
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass
+
+from hive_agent.llm.client import tool_schema_problem
+
+from .tools import MAX_TURN_DEG
+from .world import wrap_deg
+
+MOVES = ("scan", "turn", "drive", "explore", "approach")
+_WORD = re.compile(r"[a-z]+(?:-[a-z]+)*")
+STOP_WORDS = frozenset({"a", "an", "the"})
+
+
+@dataclass(frozen=True)
+class Refusal:
+    code: str
+    message: str
+
+    def as_dict(self):
+        return {"refused": self.code, "message": self.message}
+
+
+@dataclass(frozen=True)
+class Limits:
+    """The numbers of one goal (`sources` says where each comes from)."""
+
+    radius_m: float            # policy mission.radius_m
+    path_budget_m: float       # policy mission.path_budget_m
+    time_budget_s: float       # policy mission.time_budget_s
+    max_steps: int             # policy agent.max_steps
+    explore_max_m: float       # policy agent.explore_max_m
+    min_drive_m: float         # policy behavior.drive_tol_m: a shorter drive cannot be judged
+    turn_tol_deg: float        # policy behavior.turn_tol_deg
+    scan_step_deg: float       # policy scan.step_deg (the fallback's step)
+    scan_step_min_deg: float   # 2 x behavior.turn_tol_deg (policy)
+    scan_step_max_deg: float   # camera.hfov_deg (declared / observed), so consecutive looks overlap
+    stop_m_default: float      # policy approach.stop_distance_m
+    stop_m_min: float          # policy depth_bumper.margin_m + the self-measured coast at cruise: the bumper's stop
+    stop_m_max: float          # policy vantage.max_m
+    range_tol_m: float         # policy approach.range_tol_m
+    bearing_tol_deg: float     # policy approach.bearing_tol_deg
+    margin_m: float            # policy depth_bumper.margin_m
+    front_offset_m: float      # body.length_m / 2 - camera.mount_x_m (declared), 0 when unknown (from the camera)
+    coast_m: float             # self_measured: cruise rate x v_coast_s
+    perception_stale_s: float  # policy behavior.bumper_stale_periods / perception.state_hz
+    basis: str                 # the depth bumper's basis: corridor (body.width_m known) | view
+    hfov_deg: float            # camera.hfov_deg
+    cell_m: float              # policy agent.visited_cell_m
+    history_steps: int         # policy agent.history_steps
+    invalid_replies: int       # policy agent.invalid_replies
+    sources: tuple = ()
+
+    def forward_room(self, clear_m):
+        """How far a forward move may go given a clearance ahead from the camera (None: not measured -> 0)."""
+        if clear_m is None:
+            return 0.0
+        return max(0.0, clear_m - self.front_offset_m - self.margin_m - self.coast_m)
+
+    def as_dict(self):
+        return {k: getattr(self, k) for k in self.__dataclass_fields__ if k != "sources"}
+
+
+def limits_of(cfg: dict, policy, hfov_deg) -> Limits:
+    """Limits from a calibrated behaviour configuration (hive_agent.calib.behavior.behavior_config), the policy and
+    the camera's field of view. ValueError when the calibration is due (no self-measured coast or cruise)."""
+    if not cfg.get("calibrated") or cfg.get("self") is None:
+        raise ValueError(f"calibration_due: {cfg.get('due') or 'no calibration'}")
+    slf, bumper = cfg["self"], cfg["bumper"]
+    coast = slf["cruise"]["v_achieved_mps"] * slf["response"]["v_coast_s"]
+    p = policy.value
+    turn_tol = p("behavior.turn_tol_deg")
+    scan_max = float(hfov_deg) if hfov_deg else p("scan.step_deg")
+    return Limits(
+        radius_m=p("mission.radius_m"), path_budget_m=p("mission.path_budget_m"),
+        time_budget_s=p("mission.time_budget_s"), max_steps=int(p("agent.max_steps")),
+        explore_max_m=p("agent.explore_max_m"), min_drive_m=p("behavior.drive_tol_m"), turn_tol_deg=turn_tol,
+        scan_step_deg=min(p("scan.step_deg"), scan_max), scan_step_min_deg=2 * turn_tol, scan_step_max_deg=scan_max,
+        stop_m_default=p("approach.stop_distance_m"), stop_m_min=round(bumper["margin_m"] + coast, 3),
+        stop_m_max=p("vantage.max_m"), range_tol_m=p("approach.range_tol_m"),
+        bearing_tol_deg=p("approach.bearing_tol_deg"), margin_m=bumper["margin_m"],
+        front_offset_m=bumper["front_offset_m"] or 0.0, coast_m=round(coast, 4),
+        perception_stale_s=p("behavior.bumper_stale_periods") / p("perception.state_hz"), basis=bumper["basis"],
+        hfov_deg=scan_max, cell_m=p("agent.visited_cell_m"), history_steps=int(p("agent.history_steps")),
+        invalid_replies=int(p("agent.invalid_replies")),
+        sources=(("policy", "mission.*, agent.*, approach.*, behavior.drive_tol_m / turn_tol_deg, scan.step_deg, "
+                            "vantage.max_m, depth_bumper.margin_m"),
+                 ("self_measured", "coast_m = cruise v_achieved_mps x response.v_coast_s"),
+                 ("declared/observed", "camera.hfov_deg, body.length_m / camera.mount_x_m (front offset)")))
+
+
+def goal_words(goal: str | None) -> frozenset:
+    return frozenset(w for w in _WORD.findall((goal or "").lower()) if w not in STOP_WORDS)
+
+
+def _refuse(code, message):
+    return Refusal(code, message)
+
+
+def check(name, args, tools, snap, world, limits: Limits, elapsed_s, *, query=None, goal=None):
+    """None when the call may run now, else the Refusal (module doc)."""
+    by_name = {t["name"]: t for t in tools}
+    if name not in by_name:
+        return _refuse("unknown_tool", f"{name!r} is not one of this robot's tools {sorted(by_name)}")
+    problem = tool_schema_problem(by_name[name]["parameters"], args)
+    if problem:
+        return _refuse("bad_args", f"{name}: {problem}")
+    if elapsed_s >= limits.time_budget_s and name not in ("stop", "give_up", "done"):
+        return _refuse("budget_time", f"{elapsed_s:.0f} s of the {limits.time_budget_s:g} s budget (policy) used")
+    if "query" in args:
+        extra = sorted(goal_words(args["query"]) - goal_words(goal))
+        if extra:
+            return _refuse("query_not_in_goal", f"query {args['query']!r} names {extra}, which the goal does not: a "
+                                                f"query is the goal's own words")
+    if name in MOVES:
+        problem = _move_problem(snap, limits)
+        if problem:
+            return problem
+    if name == "turn":
+        if abs(args["deg"]) < limits.turn_tol_deg:
+            return _refuse("too_small", f"|{args['deg']}| deg is under the turn tolerance {limits.turn_tol_deg:g} deg "
+                                        f"(policy): it cannot be judged")
+    elif name == "drive":
+        return _drive_problem(args["m"], snap, world, limits)
+    elif name == "explore":
+        return _explore_problem(args["heading_deg"], args["max_m"], snap, world, limits)
+    elif name in ("approach", "finish"):
+        det = world.detections.get(args["detection_id"])
+        if det is None:
+            return _refuse("unknown_detection", f"{args['detection_id']!r} is not a detection this robot saw "
+                                                f"(known: {sorted(world.detections)[-8:]})")
+        if name == "approach":
+            return _approach_problem(det, args["stop_m"], snap, world, limits)
+    return None
+
+
+def _move_problem(snap, limits):
+    if snap.behavior_running:
+        return _refuse("busy", "a behaviour is still running: stop it first")
+    if snap.perception is None or snap.perception_age_s is None:
+        return _refuse("perception_stale", "no perception state read")
+    if snap.perception.get("error"):
+        return _refuse("perception_stale", f"the perception state has an error: {snap.perception['error']}"[:200])
+    if snap.perception_age_s > limits.perception_stale_s:
+        return _refuse("perception_stale", f"the perception state is {snap.perception_age_s:.2f} s old (> "
+                                           f"{limits.perception_stale_s:g} s, policy)")
+    if not snap.vo_ok or snap.pose is None:
+        return _refuse("vo_not_ok", "visual odometry is lost or stale: a closed-loop move needs it")
+    return None
+
+
+def _end_problems(world, limits, x, y, path_add):
+    far = world.from_start_m(x, y)
+    if far > limits.radius_m:
+        return _refuse("radius", f"the move ends {far:.2f} m from the start, beyond mission.radius_m "
+                                 f"{limits.radius_m:g} m (policy)")
+    if world.path_m + path_add > limits.path_budget_m:
+        return _refuse("path_budget", f"path {world.path_m:.2f} m + {path_add:.2f} m exceeds mission.path_budget_m "
+                                      f"{limits.path_budget_m:g} m (policy)")
+    return None
+
+
+def _drive_problem(m, snap, world, limits):
+    if abs(m) < limits.min_drive_m:
+        return _refuse("too_small", f"|{m}| m is under the drive tolerance {limits.min_drive_m:g} m (policy)")
+    if m < 0 and -m > world.last_forward_m + 1e-9:
+        return _refuse("blind_reverse", f"no sensor sees behind: a reverse may only retrace the leg just driven "
+                                        f"forward ({world.last_forward_m:.2f} m)")
+    if m > 0:
+        clear = snap.clear_ahead(limits.basis)
+        room = limits.forward_room(clear)
+        if m > room:
+            return _refuse("blocked", f"forward {m:g} m, but depth sees room for {room:.2f} m ahead ({limits.basis} "
+                                      f"clear {clear} m less front offset {limits.front_offset_m:g}, margin "
+                                      f"{limits.margin_m:g} (policy) and coast {limits.coast_m:g} (self_measured))")
+    p = snap.pose
+    return _end_problems(world, limits, p.x + m * math.cos(p.yaw), p.y + m * math.sin(p.yaw), abs(m))
+
+
+def _explore_problem(heading_deg, max_m, snap, world, limits):
+    p = snap.pose
+    rel = wrap_deg(heading_deg - math.degrees(p.yaw))
+    cell = world.cell()
+    if world.heading_bin(heading_deg) in world.blocked.get(cell, set()):
+        return _refuse("blocked", f"heading {heading_deg:g} deg was found blocked from this cell")
+    if abs(rel) <= limits.hfov_deg / 2:
+        near, seen = snap.sector_nearest(rel, 10.0)
+        if seen and near is not None and limits.forward_room(near) < limits.min_drive_m:
+            return _refuse("blocked", f"heading {heading_deg:g} deg (bearing {rel:+.0f} deg) has an obstacle "
+                                      f"{near:.2f} m away: no room for a drive")
+    h = math.radians(heading_deg)
+    return _end_problems(world, limits, p.x + max_m * math.cos(h), p.y + max_m * math.sin(h), max_m)
+
+
+def _approach_problem(det, stop_m, snap, world, limits):
+    if det["id"] not in world.current:
+        return _refuse("stale_detection", f"{det['id']} is from an earlier look (the robot moved since): look again")
+    if not det["passes"]:
+        return _refuse("unknown_detection", f"{det['id']} does not pass the query's colour check")
+    if det.get("range_m") is None or det.get("bearing_deg") is None:
+        return _refuse("no_range", f"{det['id']} has no depth range: nothing to stop on")
+    gap = det["range_m"] - stop_m
+    if gap < limits.min_drive_m:
+        return _refuse("already_close", f"{det['id']} is {det['range_m']:.2f} m away, within stop_m {stop_m:g} + "
+                                        f"{limits.min_drive_m:g}: turn to face it or finish")
+    near, seen = snap.sector_nearest(det["bearing_deg"], 5.0)
+    if seen and near is not None and near < stop_m - limits.range_tol_m:
+        return _refuse("blocked", f"an obstacle {near:.2f} m away along {det['id']}'s bearing, nearer than the stop")
+    xy = det.get("xy")
+    if xy is not None:
+        h = math.atan2(xy[1] - snap.pose.y, xy[0] - snap.pose.x)
+        end = (xy[0] - stop_m * math.cos(h), xy[1] - stop_m * math.sin(h))
+        return _end_problems(world, limits, end[0], end[1], max(0.0, gap))
+    return None

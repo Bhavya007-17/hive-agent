@@ -1,0 +1,186 @@
+"""What the agent loop knows during one goal (B4), all in the visual odometry frame (x forward and y left of the
+odometry's first image, on the floor; yaw counter-clockwise): the latest sensor snapshot, the start pose, the path,
+the 0.25 m cells visited and the headings looked at from each, the detections seen, and the steps so far.
+
+    Snapshot   one reading of the perception state, the behaviour state and the odometry pose (runtime.refresh)
+    World      the goal's memory; update(...) after each step, summary(...) for the model and the fallback
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+HEADING_BIN_DEG = 15.0   # looks are remembered per 15 deg heading bin (a camera's look spans about 69 deg)
+
+
+@dataclass(frozen=True)
+class Pose:
+    x: float
+    y: float
+    yaw: float   # rad
+
+    def as_dict(self, start=None):
+        out = {"x_m": round(self.x, 3), "y_m": round(self.y, 3), "yaw_deg": round(math.degrees(self.yaw), 1)}
+        if start is not None:
+            out["from_start_m"] = round(math.hypot(self.x - start.x, self.y - start.y), 3)
+        return out
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """One reading. perception: the hive.perception-state.v1 document (None: none read); perception_age_s: since it
+    was published (agent machine clock); behavior: the hive.behavior-state.v1 document; pose: the odometry pose on the
+    floor (None when lost or unread); vo_ok: the odometry is tracking and fresh; guard_mode: the cmd guard's mode."""
+
+    t: float
+    perception: dict | None
+    perception_age_s: float | None
+    behavior: dict | None
+    pose: Pose | None
+    vo_ok: bool
+    guard_mode: str | None = None
+    problems: tuple = ()
+
+    @property
+    def behavior_running(self) -> bool:
+        current = (self.behavior or {}).get("behavior")
+        return isinstance(current, dict) and current.get("status") == "running"
+
+    @property
+    def frame_stamp(self):
+        return None if self.perception is None else self.perception.get("frame_stamp")
+
+    def free(self) -> dict | None:
+        p = self.perception or {}
+        return p.get("free") if not p.get("error") and (p.get("floor") or {}).get("ok") else None
+
+    def clear_ahead(self, basis: str) -> float | None:
+        """The clearance ahead from the camera on the bumper's basis (corridor | view), None when not measured."""
+        free = self.free()
+        part = None if free is None else free.get(basis)
+        return None if not part else part.get("clear_m")
+
+    def sector_nearest(self, bearing_deg: float, half_width_deg: float):
+        """(nearest obstacle m or None, seen: any sector of the band measured) over the sectors whose centre lies
+        within half_width_deg of bearing_deg; None, False when free space is not measured or the band is outside the
+        view."""
+        free = self.free()
+        if free is None:
+            return None, False
+        band = [s for s in free.get("sectors", []) if abs(s["bearing_deg"] - bearing_deg) <= half_width_deg]
+        if not band:
+            return None, False
+        near = [s["nearest_m"] for s in band if s.get("nearest_m") is not None]
+        seen = any(s.get("nearest_m") is not None or s.get("floor_seen_m") is not None for s in band)
+        return (min(near) if near else None), seen
+
+
+def wrap_deg(angle: float) -> float:
+    return (angle + 180.0) % 360.0 - 180.0
+
+
+@dataclass
+class World:
+    cell_m: float
+    start: Pose | None = None
+    pose: Pose | None = None
+    path_m: float = 0.0
+    last_forward_m: float = 0.0
+    cells: dict = field(default_factory=dict)          # (i, j) -> first step it was visited
+    looks: dict = field(default_factory=dict)          # (i, j) -> set of heading bins (deg) looked at
+    scans: dict = field(default_factory=dict)          # (i, j) -> [(heading_deg, clear_m or None), ...]
+    blocked: dict = field(default_factory=dict)        # (i, j) -> set of heading bins refused / found blocked
+    detections: dict = field(default_factory=dict)     # id -> record (every detection seen this goal)
+    current: tuple = ()                                # ids of the latest look, if nothing moved since
+    steps: list = field(default_factory=list)          # (k, source, tool, args, outcome) of every step
+    step_cells: dict = field(default_factory=dict)     # k -> the cell the robot was in when step k was decided
+    stop_m: float | None = None                        # the stop distance of the last approach
+
+    def cell_of_step(self, k: int):
+        return self.step_cells.get(k)
+
+    # --------------------------------------------------------------------------------------------------- poses
+    def cell(self, pose: Pose | None = None) -> tuple | None:
+        pose = pose or self.pose
+        if pose is None:
+            return None
+        return (math.floor(pose.x / self.cell_m), math.floor(pose.y / self.cell_m))
+
+    def at(self, pose: Pose | None, step: int) -> None:
+        """A new pose reading: the start (first), the path and the cells along the way."""
+        if pose is None:
+            return
+        if self.start is None:
+            self.start = pose
+        if self.pose is not None:
+            d = math.hypot(pose.x - self.pose.x, pose.y - self.pose.y)
+            self.path_m += d
+            n = max(1, int(math.ceil(d / (self.cell_m / 2))))
+            for k in range(1, n + 1):
+                a = k / n
+                c = self.cell(Pose(self.pose.x + a * (pose.x - self.pose.x), self.pose.y + a * (pose.y - self.pose.y),
+                                   pose.yaw))
+                self.cells.setdefault(c, step)
+        self.pose = pose
+        self.cells.setdefault(self.cell(pose), step)
+
+    def from_start_m(self, x: float, y: float) -> float:
+        return 0.0 if self.start is None else math.hypot(x - self.start.x, y - self.start.y)
+
+    def heading_deg(self) -> float | None:
+        return None if self.pose is None else math.degrees(self.pose.yaw)
+
+    @staticmethod
+    def heading_bin(deg: float) -> float:
+        return wrap_deg(round(deg / HEADING_BIN_DEG) * HEADING_BIN_DEG)
+
+    # ------------------------------------------------------------------------------------------ observations
+    def looked(self, heading_deg: float) -> None:
+        self.looks.setdefault(self.cell(), set()).add(self.heading_bin(heading_deg))
+
+    def moved(self) -> None:
+        """Any motion: detections of earlier looks are no longer current (bearings and ranges changed)."""
+        self.current = ()
+
+    def saw(self, dets: list, step: int) -> tuple:
+        """Record the detections of one look at the current pose (ids from the perception node); they become the
+        current ones. Each gets its heading and position estimate in the odometry frame."""
+        ids = []
+        for d in dets:
+            rec = {"id": d["id"], "label": d.get("label"), "bearing_deg": d.get("bearing_deg"),
+                   "range_m": d.get("range_m"), "colour": (d.get("colour") or {}).get("name"),
+                   "passes": bool(d.get("passes", True)), "step": step, "frame_stamp": d.get("frame_stamp")}
+            if self.pose is not None and d.get("bearing_deg") is not None:
+                heading = math.degrees(self.pose.yaw) + d["bearing_deg"]
+                rec["heading_deg"] = round(wrap_deg(heading), 1)
+                if d.get("range_m") is not None:
+                    rec["xy"] = [round(self.pose.x + d["range_m"] * math.cos(math.radians(heading)), 3),
+                                 round(self.pose.y + d["range_m"] * math.sin(math.radians(heading)), 3)]
+            self.detections[d["id"]] = rec
+            ids.append(d["id"])
+        self.current = tuple(ids)
+        return self.current
+
+    def current_passing(self) -> list:
+        return [self.detections[i] for i in self.current if self.detections[i]["passes"]]
+
+    def visit_count_along(self, heading_deg: float, length_m: float) -> int:
+        """How many visited cells a straight leg of length_m at heading_deg from here crosses."""
+        if self.pose is None or length_m <= 0:
+            return 0
+        n = max(1, int(math.ceil(length_m / (self.cell_m / 2))))
+        here, hit = self.cell(), set()
+        for k in range(1, n + 1):
+            d = length_m * k / n
+            c = self.cell(Pose(self.pose.x + d * math.cos(math.radians(heading_deg)),
+                               self.pose.y + d * math.sin(math.radians(heading_deg)), self.pose.yaw))
+            if c != here and c in self.cells:
+                hit.add(c)
+        return len(hit)
+
+    # ----------------------------------------------------------------------------------------------- summary
+    def visited_summary(self, max_cells: int = 60) -> dict:
+        cells = sorted(self.cells, key=lambda c: self.cells[c])[-max_cells:]
+        return {"cell_m": self.cell_m, "cells": [list(c) for c in cells],
+                "looks": [{"cell": list(c), "headings_deg": sorted(h)} for c, h in self.looks.items()],
+                "blocked": [{"cell": list(c), "headings_deg": sorted(h)} for c, h in self.blocked.items() if h]}

@@ -17,7 +17,7 @@ profile's arena is
     place_object      most iterations (A11); no LLM choice and no recovery
     search_object,    seek.elapsed_bound: every look plan one attempt can publish, each loop at its most iterations;
     approach_object   approach at most max_elapsed_s plus the iteration begun before it and two stops (A13). They are
-                      agent only: the operator console (scripts/agent_console.py) sends them, never the Executive,
+                      agent only: the A13 operator console (scripts/a13_console.py) sends them, never the Executive,
                       so Hive's catalog does not hold them and the row is NOT IN CATALOG with the bound the console
                       waits
 A step counts at its own timeout (save_map SAVE_MAP_TIMEOUT_S, timed_move its duration + settle), each plan adds
@@ -41,7 +41,7 @@ _AGENT_PACKAGE = str(ROOT / "hive_agent")
 if _AGENT_PACKAGE not in sys.path:  # the agent package is used from the checkout, not installed
     sys.path.insert(0, _AGENT_PACKAGE)
 from hive_agent.body.loader import BodyLoadError, load_body  # noqa: E402
-from hive_agent.skills import base, camera_pose, map_area, navigate, pickplace, registry, seek  # noqa: E402
+from hive_agent.skills import base, camera_pose, find_object, map_area, navigate, pickplace, registry, seek  # noqa: E402
 from hive_agent.teach import model as teach_model  # noqa: E402
 
 PROFILES = ("laptop", "desktop")
@@ -53,9 +53,10 @@ PROBE_PARAMS = {"navigate_to": {"location_id": PROBE, "route_id": None},
                 "scan_route": {"route_id": PROBE}}
 STAND_IN_EPOCH = "20000101T000000Z-000000"   # the stand-in area's camera pose epoch (A13)
 CAMERA_SKILLS = ("capture_image", "inspect_area")  # a template plan that needs a taught area holding in the epoch
-OWN_BOUND = ("map_area", "pick_object", "place_object", "search_object",
-             "approach_object")  # registry.RUNNERS: an attempt that is not a template plan
-AGENT_ONLY = (seek.SEARCH, seek.APPROACH)  # A13: the operator console's skills, never sent through the Executive
+OWN_BOUND = ("map_area", "pick_object", "place_object", "search_object", "approach_object",
+             "find_object", "pursue_goal")  # registry.RUNNERS: an attempt that is not a template plan
+AGENT_ONLY = (seek.SEARCH, seek.APPROACH,   # A13: the operator console's skills, never sent through the Executive
+              find_object.FIND, find_object.PURSUE)   # B4: the agent console's (the Executive learns them in B7)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -137,6 +138,8 @@ def skill_bound(env, view, name):
                                f"final save")
     if name in ("pick_object", "place_object"):
         return pickplace.elapsed_bound(env, view, name), "every plan of one attempt, each loop at its most"
+    if name in (find_object.FIND, find_object.PURSUE):
+        return find_object.elapsed_bound(env, view, name), "mission.time_budget_s (policy) + the final stop"
     if name in AGENT_ONLY:
         return seek.elapsed_bound(env, view, name), "every look plan of one attempt, each loop at its most"
     skill, note = registry.SKILLS[name], "A4 formula"
@@ -156,8 +159,8 @@ def _row(profile, robot_id, env, view, name, timeouts):
             bound, note = skill_bound(env, view, name)
         except base.StepFailure as failure:
             return Row(profile, robot_id, name, None, None, NOT_CHECKED, f"{failure.code}: {failure.message}")
-        return Row(profile, robot_id, name, bound, None, NOT_IN_CATALOG,
-                   f"agent only (A13 operator console, never the Executive): {note}")
+        who = "B4 agent console; the Executive learns it in B7" if name in (find_object.FIND, find_object.PURSUE)             else "A13 operator console, never the Executive"
+        return Row(profile, robot_id, name, bound, None, NOT_IN_CATALOG, f"agent only ({who}): {note}")
     if name not in timeouts:
         return Row(profile, robot_id, name, None, None, FAIL, "served, but not in the catalog")
     timeout = seconds_of(timeouts[name])
@@ -198,7 +201,7 @@ def _profile_rows(root, profile, timeouts):
             view = env.view()
         except teach_model.ArenaDataError as exc:
             return unchecked(f"arena/{arena_file.name}: {exc}")
-        served = sorted(n for n in env.body.skills if n in registry.SKILLS)
+        served = sorted(registry.served_names(env.body))
         rows += [_row(profile, rid, env, view, name, timeouts) for name in served]
     return rows
 

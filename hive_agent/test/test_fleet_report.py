@@ -93,7 +93,7 @@ def test_a_robot_reports_only_the_skills_its_body_serves(root):
     view = health("lidar", "camera")
     assert set(caps(root, LIDAR, view)["skills"]) == {"map_area", "navigate_to", "scan_route"}
     assert set(caps(root, CAMERA, view)["skills"]) == {"capture_image", "inspect_area", "search_object",
-                                                       "approach_object"}
+                                                       "approach_object", "find_object", "pursue_goal"}  # B4
     # navigate_to is served on its tracked localization (A10), pick_object / place_object on its verification
     # source's camera (A11), with no place taught for it here
     gripper = caps(root, GRIPPER, view)
@@ -119,10 +119,16 @@ def test_the_block_has_the_contract_shape(root):
 def test_ready_skills_carry_no_code_or_reason(root):
     assert caps(root, LIDAR, health("lidar"))["skills"] == {"map_area": READY, "navigate_to": READY,
                                                              "scan_route": READY}
-    assert caps(root, CAMERA, health("camera"))["skills"] == {
+    # B4: the agent skills read the calibration (robots/, no self overlay: calibration due) and the policy
+    shutil.copytree(REPO / "robots", root / "robots", ignore=shutil.ignore_patterns("*.self.yaml"))
+    shutil.copy(REPO / "arena" / "policy.yaml", root / "arena" / "policy.yaml")
+    skills = caps(root, CAMERA, health("camera"))["skills"]
+    assert {k: v for k, v in skills.items() if k not in ("find_object", "pursue_goal")} == {
         "capture_image": READY, "inspect_area": READY, "search_object": READY,
         "approach_object": {"ready": False, "code": "approach_untaught",
-                            "reason": caps(root, CAMERA, health("camera"))["skills"]["approach_object"]["reason"]}}
+                            "reason": skills["approach_object"]["reason"]}}
+    # B4: the agent skills wait for the robot's self-calibration (no overlay here)
+    assert skills["find_object"]["code"] == skills["pursue_goal"]["code"] == "calibration_due"
     topic = env_of(root, CAMERA).sensor("camera")[1]
     store.write_approach(root, "laptop", CAMERA, approach_entry(topic=topic))   # A13: its stop taught
     assert caps(root, CAMERA, health("camera"))["skills"]["approach_object"] == READY

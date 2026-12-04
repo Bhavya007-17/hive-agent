@@ -239,6 +239,13 @@ class RecordingClient:
             raise AgenticRosError(SERVICE_UNAVAILABLE, "ros2_estop", "no AgenticROS server")
         return await self._call("ros2_estop", {}, self._client.estop())
 
+    async def service(self, name, stype, args):
+        """B4: ros2_service_call (the client's service allowlist applies: hive_agent.core.instance.service_allowlist)."""
+        if self._client is None:
+            raise AgenticRosError(SERVICE_UNAVAILABLE, "ros2_service_call", "no AgenticROS server")
+        return await self._call("ros2_service_call", {"service": name, "type": stype, "args": args},
+                                self._client.service(name, stype, args))
+
 
 @dataclass
 class Run:

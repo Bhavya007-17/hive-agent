@@ -36,6 +36,7 @@ def tree(tmp_path, budget=150):
     assert n == 1
     (root / "arena").mkdir()
     (root / "arena" / "arena.laptop.yaml").write_text(text, encoding="utf-8")
+    shutil.copy(REPO / "arena" / "policy.yaml", root / "arena" / "policy.yaml")   # B4: find_object's bound
     return root
 
 
@@ -114,7 +115,7 @@ def test_every_served_skill_passes_the_pinned_catalog_at_a_150_s_budget(tmp_path
     catalog.write_text(catalog_text(PINNED), encoding="utf-8")
     assert tc.main(["--root", str(root), "--profile", "laptop", "--catalog", str(catalog)]) == 0
     out = capsys.readouterr().out
-    assert "timeouts_check: PASS" in out and "2 of them agent only" in out
+    assert "timeouts_check: PASS" in out and "4 of them agent only" in out   # A13's two, B4's two
 
 
 def test_the_rows_are_the_bodies_served_skills_only(tmp_path):

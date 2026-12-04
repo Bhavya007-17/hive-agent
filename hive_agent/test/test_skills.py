@@ -166,7 +166,7 @@ def test_params_are_exact(skill, params):
 def test_the_table_serves_only_the_bodys_skills(root):
     assert set(registry.table(env_of(root, LIDAR))) == {"scan_route", "navigate_to", "map_area"}
     assert set(registry.table(env_of(root, CAMERA))) == {"capture_image", "inspect_area", "search_object",
-                                                         "approach_object"}
+                                                         "approach_object", "find_object", "pursue_goal"}  # B4
 
 
 # ------------------------------------------------------------------ scan_route

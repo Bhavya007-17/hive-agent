@@ -86,10 +86,19 @@ def publish_allowlist(body):
     return ar.publish_allowlist_for(topic.value, mtype.value)
 
 
+def _by_capability(body, skills):
+    """B4: the served skills the body does not list but its capabilities give (skills/registry.py
+    capability_skills): find_object and pursue_goal on camera + depth + drive with the behaviour primitive."""
+    from hive_agent.skills import registry
+    return tuple(name for name in registry.capability_skills(body) if name in skills)
+
+
 def service_allowlist(body):
-    """B3: the behaviour node's services (act/behavior.py SERVICES) for a body with the behavior primitive, else none."""
+    """B3: the behaviour node's services (act/behavior.py SERVICES) for a body with the behavior primitive, else none.
+    B4: with them the perception node's detect and track (agent/runtime.py SERVICES): the agent's look and approach."""
     from hive_agent.act import behavior
-    return dict(behavior.SERVICES) if "behavior" in body.primitives else {}
+    from hive_agent.agent import runtime
+    return {**behavior.SERVICES, **runtime.SERVICES} if "behavior" in body.primitives else {}
 
 
 def agenticros_server(environ):
@@ -144,6 +153,7 @@ class Instance:
         self._skills = dict(REGISTRY if skills is None else skills)
         self.catalog = Catalog(body, conformance=self.conformance,
                                implemented={name: entry[0] for name, entry in self._skills.items()},
+                               by_capability=_by_capability(body, self._skills),
                                prechecks={name: entry[2] for name, entry in self._skills.items() if len(entry) > 2},
                                reports={name: entry[3] for name, entry in self._skills.items() if len(entry) > 3})
         self._plan_pub = None
@@ -488,7 +498,7 @@ class Instance:
     # ------------------------------------------------------------------ services
     def served_skills(self):
         """The body's skills this core implements (the fleet report's skills): never conformance_hold."""
-        return sorted(name for name in self.body.skills if self.catalog.implemented(name))
+        return sorted(name for name in self.catalog.skills() if self.catalog.implemented(name))
 
     def capabilities(self, view=None):
         """The A9 fleet report block of this robot (core/report.py), judged on the cached health (view)."""

@@ -1,0 +1,177 @@
+"""B4: find_object / pursue_goal are served by capability (camera + depth + drive + behaviour), never by robot id;
+the client may call the perception services; params, the verifier's freshness rules, the odometry pose on the floor
+and the tool list follow the body."""
+import asyncio
+import json
+import math
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from hive_agent.agent import runtime as agent_runtime
+from hive_agent.agent import tools
+from hive_agent.body.loader import load_body
+from hive_agent.core.instance import service_allowlist
+from hive_agent.core.skills import Catalog
+from hive_agent.skills import base, find_object, registry
+
+from agent_fakes import ROOT, Sim, SimRuntime, limits
+
+BOUNDS = (-0.5, -0.5, 3.5, 2.5)
+
+
+@pytest.fixture(scope="module")
+def bodies():
+    return {rid: load_body(ROOT / "robots", rid, "laptop") for rid in ("camera_01", "lidar_01", "gripper_01")}
+
+
+def test_the_agent_skills_follow_capabilities_not_the_skills_list(bodies):
+    cam, lidar, grip = bodies["camera_01"], bodies["lidar_01"], bodies["gripper_01"]
+    assert "find_object" not in cam.skills                     # no body file changes (the calibration digest stays)
+    assert registry.capability_skills(cam) == ("find_object", "pursue_goal")
+    assert registry.capability_skills(lidar) == () and registry.capability_skills(grip) == ()
+    assert set(registry.served_names(cam)) >= {"find_object", "pursue_goal", "search_object"}
+    env = base.SkillEnv(robot_id="camera_01", body=cam, profile="laptop", root=ROOT)
+    assert {"find_object", "pursue_goal"} <= set(registry.table(env))
+    assert "find_object" not in registry.table(base.SkillEnv(robot_id="lidar_01", body=lidar, profile="laptop",
+                                                             root=ROOT))
+
+
+def test_the_catalog_accepts_capability_skills_with_no_unknown_evidence(bodies):
+    cam = bodies["camera_01"]
+    cat = Catalog(cam, conformance=False, implemented={"find_object": find_object.find_params_problem},
+                  by_capability=("find_object",))
+    assert cat.has("find_object") and cat.implemented("find_object") and cat.unknown_evidence("find_object") == ()
+    assert "find_object" in cat.skills() and not Catalog(cam, conformance=False).has("find_object")
+
+
+def test_the_client_may_call_the_perception_services_only_on_a_behaviour_body(bodies):
+    allow = service_allowlist(bodies["camera_01"])
+    assert allow[agent_runtime.DETECT] == allow[agent_runtime.TRACK] == "hive_interfaces/srv/FleetControl"
+    assert "/hive/behavior/start" in allow
+    assert service_allowlist(bodies["lidar_01"]) == {}
+
+
+def test_the_tools_come_from_capabilities(bodies):
+    caps = tools.capabilities(bodies["camera_01"])
+    names = tools.names(tools.build(caps, bodies["camera_01"].primitives, limits()))
+    assert list(names) == ["look", "scan", "turn", "drive", "explore", "approach", "stop", "finish", "give_up"]
+    goal = tools.names(tools.build(caps, bodies["camera_01"].primitives, limits(), tools.GOAL))
+    assert goal[-1] == "done" and "finish" in goal
+    with pytest.raises(ValueError, match="no agent tools"):     # LiDAR tools come from the same builder in B5
+        tools.build(tools.capabilities(bodies["lidar_01"]), bodies["lidar_01"].primitives, limits())
+
+
+@pytest.mark.parametrize("params,ok", [
+    ({"query": "red box"}, True), ({"query": "red box", "stop_m": 0.4}, True),
+    ({"query": "red box", "stop_m": True}, False), ({"query": ""}, False), ({"query": "red; rm -rf"}, False),
+    ({"label": "red"}, False), ({"query": "red box", "colour": "red"}, False), ({"query": "x" * 81}, False),
+])
+def test_find_params(params, ok):
+    assert (find_object.find_params_problem(params) is None) is ok
+
+
+def test_goal_params():
+    assert find_object.goal_params_problem({"goal": "look around and tell me what is there"}) is None
+    assert find_object.goal_params_problem({"goal": ""}) and find_object.goal_params_problem({"text": "x"})
+
+
+def test_the_elapsed_bound_is_the_time_budget_plus_the_stop(bodies):
+    env = base.SkillEnv(robot_id="camera_01", body=bodies["camera_01"], profile="laptop", root=ROOT)
+    assert find_object.elapsed_bound(env) == limits().time_budget_s + find_object.END_MARGIN_S <= 600
+
+
+# ------------------------------------------------------------------ the verifier refuses before it passes
+
+
+def test_the_verifier_refuses_a_moving_car_and_an_old_frame_then_passes_a_fresh_one():
+    sim = Sim(BOUNDS, objects=[{"label": "box", "colour": "red", "xy": (0.4, 0.0)}])
+    rt = SimRuntime(sim)
+    lim = limits()
+
+    async def moving():
+        return None, "a behaviour is running"
+    rt.stationary_frame = moving
+    out = asyncio.run(find_object.verify(rt, lim, "red box", "d1-0", {}, 0.35))
+    assert out == {"verified": False, "why": "a behaviour is running"}
+
+    async def still_at_future():
+        return sim.t + 5.0, None                                # the detect frame will be older than this
+    rt.stationary_frame = still_at_future
+    out = asyncio.run(find_object.verify(rt, lim, "red box", "d1-0", {}, 0.35))
+    assert out["verified"] is False and "older than the stationary frame" in out["why"]
+
+    del rt.stationary_frame                                     # the real one (guard idle, nothing running)
+    out = asyncio.run(find_object.verify(rt, lim, "red box", "d1-0", {}, 0.35))
+    assert out["verified"] and out["frame_stamp"] >= out["stationary_frame"] and out["xy_odom"] == [0.4, 0.0]
+
+
+# ------------------------------------------------------------------ the runtime's reads
+
+
+UP = np.array([0.0, -math.cos(math.radians(12.0)), -math.sin(math.radians(12.0))])   # optical frame, pitch 12 deg
+FWD = np.cross(np.cross(UP, [0, 0, 1.0]), UP)
+FWD = FWD / np.linalg.norm(FWD)
+
+
+def rot_about(axis, a):
+    k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+    return np.eye(3) + math.sin(a) * k + (1 - math.cos(a)) * (k @ k)
+
+
+def odom(x, y, yaw, lost=False):
+    rot = rot_about(UP, yaw)
+    left = np.cross(UP, FWD)
+    p = x * FWD + y * left
+    w = math.sqrt(max(0.0, 1 + rot[0, 0] + rot[1, 1] + rot[2, 2])) / 2
+    q = {"w": w, "x": (rot[2, 1] - rot[1, 2]) / (4 * w), "y": (rot[0, 2] - rot[2, 0]) / (4 * w),
+         "z": (rot[1, 0] - rot[0, 1]) / (4 * w)}
+    return {"pose": {"pose": {"position": {"x": p[0], "y": p[1], "z": p[2]}, "orientation": q},
+                     "covariance": [9999.0 if lost else 0.01] + [0.0] * 35}}
+
+
+def test_the_odometry_pose_is_put_on_the_floor_with_the_camera_pitch():
+    from hive_agent.calib import frames
+    up = frames.up_from_pitch_roll(12.0, 0.0)
+    pose = agent_runtime.floor_pose(odom(0.8, -0.3, math.radians(30)), up)
+    assert (pose.x, pose.y, math.degrees(pose.yaw)) == pytest.approx((0.8, -0.3, 30.0), abs=1e-6)
+    assert agent_runtime.floor_pose(odom(0.8, -0.3, 0.3, lost=True), up) is None
+
+
+def test_refresh_reads_three_topics_and_reports_what_it_could_not_read():
+    from agent_fakes import CFG, perception_doc
+
+    class Car:
+        def __init__(self):
+            self.reads = []
+
+        async def read(self, topic, mtype, timeout_ms):
+            self.reads.append(topic)
+            if topic == agent_runtime.VO_ODOM:
+                raise TimeoutError("no odometry")
+            data = perception_doc(1.5, stamp=1000.0) if topic == agent_runtime.PERCEPTION_STATE else \
+                {"behavior": None, "vo": {"ok": True}, "guard_mode": "idle"}
+            return SimpleNamespace(truncated=False, message={"data": json.dumps(data)})
+    car = Car()
+    rt = agent_runtime.CarRuntime(car, CFG, limits(), wall=lambda: 1000.3)
+    snap = asyncio.run(rt.refresh())
+    assert set(car.reads) == {agent_runtime.PERCEPTION_STATE, "/hive/behavior/state", agent_runtime.VO_ODOM}
+    assert snap.perception_age_s == pytest.approx(0.3) and snap.pose is None and snap.vo_ok is False
+    assert snap.problems and "odometry" in snap.problems[0] and snap.guard_mode == "idle"
+
+
+def test_the_recording_client_logs_service_calls(tmp_path):
+    class Client:
+        async def service(self, name, stype, args):
+            return SimpleNamespace(success=True, response={"ok": True, "result_json": "{}"})
+    log = base.AttemptLog(tmp_path / "a.jsonl")
+    asyncio.run(base.RecordingClient(Client(), log).service(agent_runtime.DETECT, "t", {"command": "detect"}))
+    line = json.loads((tmp_path / "a.jsonl").read_text().splitlines()[0])
+    assert line["tool"] == "ros2_service_call" and line["args"]["service"] == agent_runtime.DETECT and line["ok"]
+
+
+def test_no_robot_ids_in_the_agent_package():
+    for path in (ROOT / "hive_agent" / "hive_agent" / "agent").glob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        assert not any(rid in text for rid in ("camera_01", "lidar_01", "gripper_01")), path

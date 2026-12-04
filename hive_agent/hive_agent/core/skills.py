@@ -66,8 +66,9 @@ class SkillContext:
 class Catalog:
     """The skills of one instance: the body's declared skills, plus conformance_hold when enabled."""
 
-    def __init__(self, body, *, conformance, implemented=None, prechecks=None, reports=None):
+    def __init__(self, body, *, conformance, implemented=None, prechecks=None, reports=None, by_capability=()):
         self._body = body
+        self._by_capability = tuple(by_capability)   # B4: skills the body's capabilities give (not in its list)
         self._conformance = bool(conformance)
         self._implemented = IMPLEMENTED if implemented is None else MappingProxyType(dict(implemented))
         self._prechecks = MappingProxyType(dict(prechecks or {}))
@@ -95,7 +96,11 @@ class Catalog:
             return "not_ready", f"{skill} precheck failed: {type(exc).__name__}: {str(exc)[:200]}"
 
     def has(self, skill):
-        return skill in self._body.skills or (self._conformance and skill == CONFORMANCE_SKILL)
+        return skill in self._body.skills or skill in self._by_capability or             (self._conformance and skill == CONFORMANCE_SKILL)
+
+    def skills(self):
+        """The body's listed skills, then those its capabilities give (B4); never conformance_hold."""
+        return tuple(self._body.skills) + tuple(s for s in self._by_capability if s not in self._body.skills)
 
     def implemented(self, skill):
         return skill == CONFORMANCE_SKILL if self._is_conformance(skill) else skill in self._implemented
@@ -106,7 +111,9 @@ class Catalog:
         return self._implemented[skill](params)
 
     def unknown_evidence(self, skill):
-        return () if self._is_conformance(skill) else tuple(self._body.unknown_requirements(skill))
+        if self._is_conformance(skill) or (skill in self._by_capability and skill not in self._body.skills):
+            return ()   # a capability skill's numbers are checked by its own precheck (calibration, limits)
+        return tuple(self._body.unknown_requirements(skill))
 
     def _is_conformance(self, skill):
         return self._conformance and skill == CONFORMANCE_SKILL and skill not in self._body.skills

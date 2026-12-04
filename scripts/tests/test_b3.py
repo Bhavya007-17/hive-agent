@@ -85,7 +85,10 @@ def test_instance_service_allowlist_follows_the_primitive():
     cam = loader.load_body(ROOT / "robots", CAM, "laptop")
     lidar = loader.load_body(ROOT / "robots", LIDAR, "laptop")
     assert instance.service_allowlist(cam) == {"/hive/behavior/start": "hive_interfaces/srv/FleetControl",
-                                               "/hive/behavior/cancel": "hive_interfaces/srv/FleetControl"}
+                                               "/hive/behavior/cancel": "hive_interfaces/srv/FleetControl",
+                                               # B4: the agent's look and approach (agent/runtime.py SERVICES)
+                                               "/hive/perception/detect": "hive_interfaces/srv/FleetControl",
+                                               "/hive/perception/track": "hive_interfaces/srv/FleetControl"}
     assert instance.service_allowlist(lidar) == {}
 
 
