@@ -438,3 +438,26 @@ def test_depth_state_of_a_scene_carries_floor_sanity_and_free_space():
     assert state["free"]["corridor"]["limited_by"] in ("obstacle", "floor_seen")
     nothing = pipeline.depth_state(np.zeros_like(d), k, config(), np.random.default_rng(2))
     assert nothing["floor"]["ok"] is False and nothing["free"] is None
+
+
+def _patches(*rgbs, size=40):
+    """One row of flat square patches on a grey floor (RGB uint8)."""
+    img = np.full((size + 20, (size + 20) * len(rgbs), 3), 128, dtype=np.uint8)
+    for i, rgb in enumerate(rgbs):
+        img[10:10 + size, i * (size + 20) + 10:i * (size + 20) + 10 + size] = rgb
+    return img
+
+
+def test_the_emulated_detector_boxes_only_regions_at_least_s_min_saturated():
+    """B4's laptop gate: the gripper car's ASSUMED dull red body (90, 50, 50: S 113) was the only "red box" in view
+    and the model approached it. The arena's object colours are vivid (S >= 195); car bodies and the crate are not."""
+    red, red_shaded = (215, 30, 35), (161, 22, 26)            # the arena's red, and at the texture's 0.75 shade
+    gripper, lidar, crate = (90, 50, 50), (50, 55, 90), (150, 110, 70)
+    img = _patches(red, red_shaded, gripper, lidar, crate)
+    every = detector.make_detector("emulated_color", "laptop", min_area_px=10).detect(img, "box")
+    assert len(every) == 5                                      # no floor: every chromatic region is a candidate
+    vivid = detector.make_detector("emulated_color", "laptop", min_area_px=10, s_min=150).detect(img, "box")
+    assert sorted(b.bbox[0] for b in vivid) == [10.0, 70.0]     # the two red patches only
+    with pytest.raises(ValueError, match="s_min"):
+        detector.make_detector("emulated_color", "laptop", min_area_px=10, s_min=300)
+

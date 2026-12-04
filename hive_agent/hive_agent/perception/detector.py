@@ -6,7 +6,9 @@ Backends (the desktop's is chosen by measurement, DECISIONS B2, scripts/detector
     yoloe           Ultralytics YOLOE (weights e.g. yoloe-11l-seg.pt), text prompt = the noun phrase
     grounding_dino  Hugging Face transformers Grounding DINO (model id e.g. IDEA-Research/grounding-dino-tiny)
     emulated_color  laptop only: connected regions of one chromatic colour name (color.py) in the emulator's flat
-                    colours, every region a candidate of any noun; every result is labelled emulated
+                    colours, every region at least s_min saturated a candidate of any noun (policy
+                    perception.detect.emulated_s_min: the arena's vivid object colours, not the cars' dull bodies);
+                    every result is labelled emulated
 
 The heavy libraries (torch, ultralytics, transformers: requirements-perception.txt) are imported only when such a
 backend is made. A detector is not thread-safe: the caller serialises detect() calls. Images are RGB uint8.
@@ -60,23 +62,34 @@ def _in_models_dir():
 
 class EmulatedColorDetector:
     """Laptop only: each connected region (8-connected) of one chromatic colour name with at least min_area_px
-    pixels is a candidate of the noun; score = its pixel count over its box's area."""
+    pixels, each pixel at least s_min saturated (OpenCV 0..255), is a candidate of the noun; score = its pixel count
+    over its box's area. s_min (B4): the emulator paints its objects in the arena's vivid colours (S >= 195) and the
+    cars' bodies and the crate dull (S 113-136); a real detector tells a car from a box by its shape, this one cannot
+    (the gripper car's dull red body was the only "red box" in view at B4's laptop gate)."""
 
     backend, emulated = EMULATED, True
 
-    def __init__(self, min_area_px: int):
+    def __init__(self, min_area_px: int, s_min: int = 0):
         if not min_area_px >= 1:
             raise ValueError(f"min_area_px must be >= 1, got {min_area_px!r}")
+        if not 0 <= s_min <= 255:
+            raise ValueError(f"s_min must be 0..255 (OpenCV saturation), got {s_min!r}")
         self.min_area_px = int(min_area_px)
+        self.s_min = int(s_min)
         self.weights = None
 
     def detect(self, rgb: np.ndarray, noun: str) -> list:
         names = name_pixels(rgb)
+        vivid = None
+        if self.s_min > 0:
+            flat = np.ascontiguousarray(rgb, dtype=np.uint8).reshape(-1, 1, 3)
+            vivid = cv2.cvtColor(flat, cv2.COLOR_RGB2HSV)[:, 0, 1].reshape(names.shape) >= self.s_min
         boxes = []
         for index, name in enumerate(NAMES):
             if name in ACHROMATIC:
                 continue
-            mask = (names == index).astype(np.uint8)
+            hit = names == index
+            mask = (hit if vivid is None else hit & vivid).astype(np.uint8)
             if not mask.any():
                 continue
             count, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
@@ -182,7 +195,8 @@ class GroundingDinoDetector:
 
 
 def make_detector(backend: str, profile: str, *, weights: str | None = None, min_score: float | None = None,
-                  text_score: float | None = None, min_area_px: int | None = None, device: str = "cuda"):
+                  text_score: float | None = None, min_area_px: int | None = None, s_min: int | None = None,
+                  device: str = "cuda"):
     """The detector of `backend` on `profile`. DetectorRefused: an unknown backend, or emulated_color off the
     laptop (the desktop never runs the emulated detector). Other errors (a missing library, no weights) propagate."""
     if backend not in BACKENDS:
@@ -191,7 +205,7 @@ def make_detector(backend: str, profile: str, *, weights: str | None = None, min
         if profile not in EMULATED_PROFILES:
             raise DetectorRefused(f"the {EMULATED} detector runs only on the laptop profile (emulator colours), "
                                   f"not on {profile!r}")
-        return EmulatedColorDetector(min_area_px)
+        return EmulatedColorDetector(min_area_px, 0 if s_min is None else s_min)
     if weights is None or min_score is None:
         raise ValueError(f"backend {backend} needs weights and min_score")
     if backend == "yolo_world":

@@ -260,7 +260,8 @@ def make_detector(params):
     from hive_agent.perception.detector import make_detector as make
     b = params["backend"]
     return make(b["name"], params["profile"], weights=b.get("weights"), min_score=b.get("min_score"),
-                text_score=b.get("text_score"), min_area_px=b.get("min_area_px"), device="cuda")
+                text_score=b.get("text_score"), min_area_px=b.get("min_area_px"), s_min=b.get("s_min"),
+                device="cuda")
 
 
 def main(argv=None):

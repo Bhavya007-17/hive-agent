@@ -97,6 +97,7 @@ policy:
       grounding_dino_box_score: {value: 0.35, why: "Grounding DINO's published box threshold (IDEA-Research demo, 0.35), not tuned on any scene (Phase B2)"}
       grounding_dino_text_score: {value: 0.25, why: "Grounding DINO's published text threshold (IDEA-Research demo, 0.25), not tuned on any scene (Phase B2)"}
       emulated_min_area_px: {value: 30, why: "laptop only: the emulated detector's smallest region, about a 5 cm block 3 m from the 640x480 emulated camera (Phase B2)"}
+      emulated_s_min: {value: 150, why: "laptop only: the emulated detector boxes only pixels at least this saturated (OpenCV 0-255): the arena paints its blocks and marks vivid (S 195-220) and the cars' assumed bodies and the crate dull (S 113-136); a real detector tells a car from a box by shape, this one cannot. 150 as A11's red s_min for the same gripper body (Phase B4)"}
     track:
       reseed_s: {value: 1.0, why: "the detector re-seeds a followed object every second, so tracker drift lasts at most one second (Phase B2)"}
       min_iou: {value: 0.3, why: "a re-seed keeps the track only on a detection overlapping the tracked box by IoU >= 0.3; less is another object, and the track is lost (Phase B2)"}

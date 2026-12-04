@@ -136,9 +136,9 @@ def _backend(profile, backend, weights, policy):
     if backend == EMULATED:
         if profile not in EMULATED_PROFILES:
             raise PerceptionParamsError(f"the {EMULATED} detector runs only on the laptop profile, not on {profile}")
-        key = "perception.detect.emulated_min_area_px"
-        return {"name": backend, "emulated": True, "weights": None, "min_area_px": int(policy.value(key)),
-                "policy": [key]}
+        keys = ["perception.detect.emulated_min_area_px", "perception.detect.emulated_s_min"]
+        return {"name": backend, "emulated": True, "weights": None, "min_area_px": int(policy.value(keys[0])),
+                "s_min": int(policy.value(keys[1])), "policy": keys}
     if not weights:
         raise PerceptionParamsError(f"backend {backend} needs --weights")
     keys = [MIN_SCORE[backend]] + (["perception.detect.grounding_dino_text_score"] if backend == "grounding_dino"

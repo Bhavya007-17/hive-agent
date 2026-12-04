@@ -96,7 +96,8 @@ def test_laptop_camera_01_is_the_emulated_depth_with_the_emulated_detector(root,
     doc = yaml.safe_load((out / "perception-params.json").read_text())
     assert doc["schema"] == pp.SCHEMA and doc["profile"] == "laptop"
     assert doc["backend"] == {"name": "emulated_color", "emulated": True, "weights": None, "min_area_px": 30,
-                              "policy": ["perception.detect.emulated_min_area_px"]}
+                              "s_min": 150, "policy": ["perception.detect.emulated_min_area_px",
+                                                       "perception.detect.emulated_s_min"]}
     assert doc["topics"]["depth"] == doc["facts"]["depth.registered_topic"]["value"]
     assert doc["facts"]["depth.registered_topic"]["evidence"] == "emulated"
     assert doc["driver"] is None                      # the driver file is the desktop's
