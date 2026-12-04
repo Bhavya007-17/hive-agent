@@ -35,7 +35,8 @@ A phase is closed only when every item of its gate passed.
   REQUEST, `go`, operator y/n, `robots/<id>.measured.yaml`) is tested with fakes only and has never met a car.
 - A1, for Phase D: once a measured overlay carries `deadband.*`, the emulated deadband block of the same robot
   shadows it and `body.py lint` refuses (`validate_shadowing`: an emulated value may only fill an unknown key).
-  Decide then whether the emulated block is removed or the deadband group is exempt.
+  Decide then whether the emulated block is removed or the deadband group is exempt. B1: settled, the measured
+  overlay applies on the desktop only and the emulated one on the laptop only, so the two never meet.
 - A1: item f rewrites the deadband block of `robots/<id>.emulated.yaml`; on another day only the date in its
   notes changes, so a self-check run leaves a diff to commit or drop.
 - A1, your call: while a foreign `/cmd_vel` publisher stays and never publishes (a teleop node waiting for a key),

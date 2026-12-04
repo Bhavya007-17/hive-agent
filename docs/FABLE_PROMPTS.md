@@ -1214,3 +1214,66 @@ GATE (laptop, paste):
 
 NEVER: delete A-phase code or tests; let a mission path read taught data.
 ```
+
+## Phase B1 — The real cars, learned not asked (id pasted)
+
+```text
+PHASE B1 — The real cars, learned not asked
+
+TASK: Fill in everything the desktop needs to talk to the three real cars, from what the cars publish. Find out whether
+color + depth reach this machine fast enough, and pick the agent model. Nothing moves in this phase.
+
+LOAD FIRST: fleet.desktop.yaml, fleet.laptop.yaml, scripts/{fleet.py,ros_env.sh,interface_manifest.py,
+rosbridge_probe.py,car_bridges_up.sh,machine_check.sh,gen_agenticros_config.py}, knowledge/fetch.py, hive-system
+docs/DESKTOP.md (S4: "Network" and "Trust lines"), $SYNAPSE/packages/synapse-gemini/src/depth.ts (how AgenticROS reads
+depth).
+
+DO:
+1. State: in hive-system `git pull`, `scripts/pins_check.sh`; src/agent at B0's head; `machine_check.sh` with
+   HIVE_FLEET=desktop. Car code (the agent reads its car's code; camera_01 and gripper_01 have `repos: []` today):
+   add https://github.com/eshaqam23/cam-bot-ws @ cd2c969fdcf5681ac9a054eee7369573d340f2c6 to camera_01 and
+   https://github.com/eshaqam23/gripper-bot-ws @ e40d9d0c0740d3399efe3558bf38aa9ab7d83354 to gripper_01 (role car) in
+   BOTH fleet files, then knowledge/fetch.py and `scripts/hive-agent index --all`. cam-bot-ws's
+   src/robot_bringup/launch/start_rc.launch.py runs realsense2_camera rs_launch.py with default args: color and depth
+   on, IMU and align off.
+2. Fleet files:
+   - car_rmw = rmw_fastrtps_cpp. Evidence: observed — S4's Hive workers reached all three cars on Fast DDS
+     (DESKTOP.md, S4 Network). Confirm it with one topic list per car through ros_env.sh.
+   - Domains 42, 43, 44 in BOTH fleet files.
+   - IPs: camera_01's is already set. Take lidar_01's and gripper_01's from the hive-* entries in the desktop's or
+     laptop's ~/.ssh/config, or from Hive's saved robot settings. Confirm each car by its topics (lidar_01 has /scan,
+     gripper_01 its servo topic). Ask me only if no source has an address, and never for anything else.
+3. Inventory: `interface_manifest.py capture` for each car → knowledge/observed/. For camera_01, list every
+   /camera/camera/* topic (color, depth, both camera_info, extrinsics, any /compressed variant) and /tf_static.
+4. Throughput: from this desktop, subscribe (best effort, depth 1) to color and depth together for 20 s. Record Hz,
+   MB/s and frame age. If the pair arrives at under 10 Hz, try the lightest fix first, then measure again:
+   a. compressed topics, if the car publishes them;
+   b. else lower the RealSense profiles at runtime with `ros2 param set` (rgb_camera.color_profile,
+      depth_module.depth_profile, e.g. 424x240x15). Rule 4 allows this; the exact command goes in DECISIONS. It is
+      gone after a reboot, so B2's perception_up.sh re-applies it.
+   Don't use the Hive app's camera view during missions: S4 measured it at about 5 MB/s.
+5. Depth aligned to color: check whether `align_depth.enable` can be set at runtime; if not, check whether this desktop
+   has depth_image_proc (register). If neither works, ask me before an apt install. Record the path B2 uses.
+6. Compute and model:
+   - `nvidia-smi`: GPU, VRAM, driver, CUDA;
+   - torch with CUDA in src/agent's .venv: if it is missing, tell me the download size, then install;
+   - `ollama list`; for each local model that fits in VRAM, 5 tool-calling requests (one dummy tool) with their
+     latencies;
+   - choose the agent model: the largest qwen3 that answers a tool call in ≤ 2 s with thinking off. Pull it if needed.
+     Write HIVE_AGENT_LLM_* in .env (Ollama's OpenAI endpoint) and never print the values.
+   - rtabmap_odom is present (S1 installed it): confirm that rgbd_odometry exists.
+7. LiDAR and gripper: /scan rate, angle range and frame, and the TF tree; the gripper command topic and type; each
+   car's /cmd_vel type.
+8. Bodies: fill each robot's sensors and topics from what you observed (evidence observed, with the manifest path).
+   Add camera_01's depth sensor: topic, type, encoding, camera_info, and hfov from camera_info. Nothing comes from a
+   person, nothing is guessed. Whatever is still unknown is listed with the phase that measures it (B3 or B5).
+
+GATE (paste):
+- the three topic lists and `fleet.py lint` OK;
+- the throughput table, before and after any fix;
+- the GPU table and the model latency table;
+- the model name set in .env (name only);
+- `body_lint.py` with HIVE_FLEET=desktop: the unknowns left, each with the phase that measures it.
+
+NEVER: move a car; change anything on a car beyond a runtime parameter; ask me to measure anything.
+```
