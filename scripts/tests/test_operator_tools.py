@@ -88,31 +88,35 @@ def test_bad_the_tool_never_reads_emulator_truth():
         assert word not in src, word
 
 
-@pytest.mark.parametrize("domain", ["", "99", "93"])
+@pytest.mark.parametrize("domain", ["", "99", "44"])
 @pytest.mark.parametrize("argv", [GOTO, ["confirm", "--car", "lidar_01"]])
 def test_bad_a_move_outside_the_cars_own_domain_is_refused(sends, tmp_path, domain, argv):
     env = {"HIVE_FLEET": "laptop"} if domain == "" else {"HIVE_FLEET": "laptop", "ROS_DOMAIN_ID": domain}
     rc, lines = call(["--root", str(scratch_root(tmp_path)), *argv], env, NoRead())
     assert rc == 1
-    assert "REFUSED" in lines[-1] and "lidar_01's domain is 92" in lines[-1]
+    assert "REFUSED" in lines[-1] and "lidar_01's domain is 43" in lines[-1]
     assert "ros_env.sh lidar_01" in lines[-1]
     assert sends.calls == []
 
 
-def test_bad_a_placeholder_car_is_refused(sends):
-    rc, lines = call(GOTO, {"HIVE_FLEET": "desktop", "ROS_DOMAIN_ID": "92"}, NoRead())  # the repo's own desktop fleet
+def test_bad_a_placeholder_car_is_refused(sends, tmp_path):
+    root = scratch_root(tmp_path)  # B1: the real desktop fleet has its three cars filled; one is made a placeholder
+    doc = yaml.safe_load((root / "fleet.desktop.yaml").read_text())
+    next(robot for robot in doc["robots"] if robot["id"] == "lidar_01").update(ip=None, placeholder=True)
+    (root / "fleet.desktop.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
+    rc, lines = call(["--root", str(root), *GOTO], {"HIVE_FLEET": "desktop", "ROS_DOMAIN_ID": "43"}, NoRead())
     assert rc == 1 and "placeholder" in lines[-1]
     assert sends.calls == []
 
 
 def test_bad_no_profile_is_refused(sends, tmp_path):
-    rc, lines = call(["--root", str(scratch_root(tmp_path)), *GOTO], {"ROS_DOMAIN_ID": "92"}, NoRead())
+    rc, lines = call(["--root", str(scratch_root(tmp_path)), *GOTO], {"ROS_DOMAIN_ID": "43"}, NoRead())
     assert rc == 1 and "HIVE_FLEET" in lines[-1]
     assert sends.calls == []
 
 
 @pytest.mark.parametrize("answer", ["", "no\n", "Go\n", "go now\n", " go\n"])
-@pytest.mark.parametrize("argv,domain", [(GOTO, "92"), (CONFIRM, "93")])
+@pytest.mark.parametrize("argv,domain", [(GOTO, "43"), (CONFIRM, "44")])
 def test_bad_desktop_without_the_go_line_sends_nothing(sends, tmp_path, answer, argv, domain):
     rc, lines = call(["--root", str(scratch_root(tmp_path)), *argv], {"HIVE_FLEET": "desktop", "ROS_DOMAIN_ID": domain},
                      io.StringIO(answer))
@@ -130,7 +134,7 @@ def test_bad_a_confirm_move_above_the_cap_is_refused(sends, tmp_path, monkeypatc
         return {**params, "caps": {**params["caps"], "v_max_mps": 0.2}}
 
     monkeypatch.setattr(operator_tools.car_params, "resolve", slow_body)
-    rc, lines = call(["--root", str(scratch_root(tmp_path)), *CONFIRM], {"HIVE_FLEET": "laptop", "ROS_DOMAIN_ID": "93"},
+    rc, lines = call(["--root", str(scratch_root(tmp_path)), *CONFIRM], {"HIVE_FLEET": "laptop", "ROS_DOMAIN_ID": "44"},
                      NoRead())
     assert rc == 1 and "above the body's cap v_max_mps 0.2" in lines[-1]
     assert sends.calls == []
@@ -162,7 +166,7 @@ def test_bad_confirmed_but_not_ok_is_no_pass():
 def test_desktop_go_sends_one_goal_after_the_motion_request(sends, tmp_path):
     out = tmp_path / "goto.json"
     rc, lines = call(["--root", str(scratch_root(tmp_path)), *GOTO, "--out", str(out)],
-                     {"HIVE_FLEET": "desktop", "ROS_DOMAIN_ID": "92"}, io.StringIO("go\n"))
+                     {"HIVE_FLEET": "desktop", "ROS_DOMAIN_ID": "43"}, io.StringIO("go\n"))
     assert rc == 0
     assert lines[0].startswith("MOTION REQUEST: lidar_01 goto 0.30 m/s 90 s (one NavigateToPose goal")
     assert "x 1.5 y 2 yaw 0.5" in lines[0]
@@ -172,7 +176,7 @@ def test_desktop_go_sends_one_goal_after_the_motion_request(sends, tmp_path):
 
 
 def test_desktop_go_sends_one_confirm_move(sends, tmp_path):
-    rc, lines = call(["--root", str(scratch_root(tmp_path)), *CONFIRM], {"HIVE_FLEET": "desktop", "ROS_DOMAIN_ID": "93"},
+    rc, lines = call(["--root", str(scratch_root(tmp_path)), *CONFIRM], {"HIVE_FLEET": "desktop", "ROS_DOMAIN_ID": "44"},
                      io.StringIO("go\r\n"))
     assert rc == 0
     assert lines[0] == ("MOTION REQUEST: gripper_01 confirm 0.30 m/s 0.3 s (one timed move straight ahead at 0.25 m/s "
@@ -183,9 +187,9 @@ def test_desktop_go_sends_one_confirm_move(sends, tmp_path):
 
 def test_laptop_moves_an_emulated_car_without_asking(sends, tmp_path):
     root = str(scratch_root(tmp_path))
-    rc, lines = call(["--root", root, *GOTO], {"HIVE_FLEET": "laptop", "ROS_DOMAIN_ID": "92"}, NoRead())
+    rc, lines = call(["--root", root, *GOTO], {"HIVE_FLEET": "laptop", "ROS_DOMAIN_ID": "43"}, NoRead())
     assert rc == 0 and not any(line.startswith("MOTION REQUEST") for line in lines)
-    rc, lines = call(["--root", root, *CONFIRM], {"HIVE_FLEET": "laptop", "ROS_DOMAIN_ID": "93"}, NoRead())
+    rc, lines = call(["--root", root, *CONFIRM], {"HIVE_FLEET": "laptop", "ROS_DOMAIN_ID": "44"}, NoRead())
     assert rc == 0
     assert [c[0] for c in sends.calls] == ["goto", "confirm"]
 
@@ -195,8 +199,8 @@ def test_a_failed_goal_or_confirm_exits_1(monkeypatch, tmp_path):
     monkeypatch.setattr(operator_tools, "send_goto", s.goto)
     monkeypatch.setattr(operator_tools, "send_confirm", s.confirm)
     root = str(scratch_root(tmp_path))
-    assert call(["--root", root, *GOTO], {"HIVE_FLEET": "laptop", "ROS_DOMAIN_ID": "92"}, NoRead())[0] == 1
-    assert call(["--root", root, *CONFIRM], {"HIVE_FLEET": "laptop", "ROS_DOMAIN_ID": "93"}, NoRead())[0] == 1
+    assert call(["--root", root, *GOTO], {"HIVE_FLEET": "laptop", "ROS_DOMAIN_ID": "43"}, NoRead())[0] == 1
+    assert call(["--root", root, *CONFIRM], {"HIVE_FLEET": "laptop", "ROS_DOMAIN_ID": "44"}, NoRead())[0] == 1
 
 
 def test_confirm_passes_on_the_first_confirmed_ok_state_after_the_move():
@@ -205,7 +209,7 @@ def test_confirm_passes_on_the_first_confirmed_ok_state_after_the_move():
     assert operator_tools.confirm_verdict(seen, 1.0) == (True, seen[2][1], 3)
 
 
-@pytest.mark.parametrize("argv,domain", [(GOTO, "92"), (CONFIRM, "93")])
+@pytest.mark.parametrize("argv,domain", [(GOTO, "43"), (CONFIRM, "44")])
 def test_cli_on_a_desktop_prints_the_request_and_waits_for_go(tmp_path, argv, domain):
     """The real command line: it prints the request and blocks on stdin; end of input aborts with nothing sent."""
     env = {**os.environ, "HIVE_FLEET": "desktop", "ROS_DOMAIN_ID": domain, "PYTHONUNBUFFERED": "1"}

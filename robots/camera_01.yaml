@@ -1,11 +1,15 @@
 # Robot body of camera_01, the camera RC car (schema hive.body.v1); evidence classes as in robots/lidar_01.yaml.
-# This car's own repo is not in knowledge/cache: the declared facts come from the Hive app's "Camera RC Car"
-# preset, the drive facts are inferred from the lidar car's bridge.
+# The drive facts are declared from the car's own repo (cam-bot-ws, fleet pin, B1); the camera's topic and type from
+# the Hive app's "Camera RC Car" preset (the RealSense driver's code is not in knowledge/cache). What the real car
+# showed on its live graph is in robots/camera_01.measured.yaml (class observed, desktop only, B1).
 schema: hive.body.v1
 sources:
   hive:
     url: https://github.com/eshaqam23/hive
     commit: "b46e3252734c9b892b7fb4a040e640fbb18435e2"
+  cam-bot-ws:
+    url: https://github.com/eshaqam23/cam-bot-ws
+    commit: "cd2c969fdcf5681ac9a054eee7369573d340f2c6"
 identity: {robot_id: camera_01, name: camera RC car}
 morphology: wheeled_ground
 body:
@@ -25,8 +29,8 @@ sensors:
         note: >-
           topic list of the Hive app's Camera RC Car preset, whose camera is a "Realsense camera"
           (src/fleet/presets.jsx:24); Hive bcf5eee changed it from /camera/raw, which ec1df83 src/App.jsx:30
-          still listed; fleet.laptop.yaml camera_topic is the topic the emulator publishes; Phase D0 replaces
-          both with the topic observed on the car
+          still listed; fleet.laptop.yaml camera_topic is the topic the emulator publishes; B1 observed the same
+          topic on the car (robots/camera_01.measured.yaml)
     type:
       value: sensor_msgs/msg/Image
       evidence: {class: declared, source: "hive:src/fleet/presets.jsx:28", contains: 'type: "sensor_msgs/msg/Image"'}
@@ -42,6 +46,21 @@ sensors:
     mount_z_m: {value: null, evidence: {class: unknown}}
     pitch_down_deg: {value: null, evidence: {class: unknown}}
     noise_sigma: {value: null, evidence: {class: unknown}}
+  # B1: the RealSense's depth stream. Every value was seen on the real car (robots/camera_01.measured.yaml, desktop);
+  # the emulator has no depth, so on the laptop it stays unknown (and its topic is never read there).
+  - id: depth
+    kind: depth
+    topic: {value: null, evidence: {class: unknown}}
+    type: {value: null, evidence: {class: unknown}}
+    node: {value: null, evidence: {class: unknown}}
+    frame_id: {value: null, evidence: {class: unknown}}
+    qos_depth: {value: null, evidence: {class: unknown}}
+    width: {value: null, evidence: {class: unknown}}
+    height: {value: null, evidence: {class: unknown}}
+    encoding: {value: null, evidence: {class: unknown}}
+    rate_hz: {value: null, evidence: {class: unknown}}
+    hfov_deg: {value: null, evidence: {class: unknown}}
+    info_topic: {value: null, evidence: {class: unknown}}
 actuators:
   - id: drive
     kind: differential_drive
@@ -49,25 +68,54 @@ actuators:
       value: /cmd_vel
       evidence:
         class: declared
-        source: "hive:src/fleet/presets.jsx:27"
-        contains: 'name: "/cmd_vel"'
-        note: topic list of the Hive app's Camera RC Car preset
+        source: "cam-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:16-21"
+        contains: "'cmd_vel',"
+        note: relative name cmd_vel; the node has no namespace
     cmd_type:
       value: geometry_msgs/msg/Twist
-      evidence: {class: declared, source: "hive:src/fleet/presets.jsx:27", contains: 'type: "geometry_msgs/msg/Twist"'}
+      evidence:
+        class: declared
+        source: "cam-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:16-21"
+        contains: "self.create_subscription(\n            Twist,"
     cmd_qos_depth:
       value: 10
       evidence:
-        class: inferred
-        note: &same_bridge >-
-          same drive bridge as lidar_01 (plan A0E: 'DRIVE (all three cars)'); this car's own repo is not in
-          knowledge/cache
-    bridge_node: {value: motor_commands, evidence: {class: inferred, note: *same_bridge}}
+        class: declared
+        source: "cam-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:16-21"
+        contains: "self.cmd_vel_callback,\n            10"
+    bridge_node:
+      value: motor_commands
+      evidence:
+        class: declared
+        source: "cam-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:13"
+        contains: "super().__init__('motor_commands')"
     debug_topics: {value: null, evidence: {class: unknown}}
-    wheel_base_m: {value: 0.2032, evidence: {class: inferred, note: *same_bridge}}
-    pwm_full_scale_mps: {value: 0.5, evidence: {class: inferred, note: *same_bridge}}
-    pwm_max: {value: 255, evidence: {class: inferred, note: *same_bridge}}
-    holds_last_command: {value: true, evidence: {class: inferred, note: *same_bridge}}
+    wheel_base_m:
+      value: 0.2032
+      evidence:
+        class: declared
+        source: "cam-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:32"
+        contains: "wheel_base = 0.2032"
+    pwm_full_scale_mps:
+      value: 0.5
+      evidence:
+        class: declared
+        source: "cam-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:48"
+        contains: "left_speed / 0.5 * 255"
+    pwm_max:
+      value: 255
+      evidence:
+        class: declared
+        source: "cam-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:48"
+        contains: "min(int(left_speed / 0.5 * 255), 255)"
+    holds_last_command:
+      value: true
+      evidence:
+        class: inferred
+        note: >-
+          an absence, not a literal: the extracted fact ino.motor_logic.loop.time_based_stop = false (inferred,
+          motor_logic.ino:42-57): loop() acts only inside if (Serial.available()) and no timer, millis() or watchdog
+          stops the motors; S4 saw it on the real car (hive-system DESKTOP.md S4 item 7)
     pwm_start: {value: null, evidence: {class: unknown}}
     pwm_dead: {value: null, evidence: {class: unknown}}
     top_speed_mps: {value: null, evidence: {class: unknown}}

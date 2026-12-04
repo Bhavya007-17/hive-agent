@@ -362,12 +362,12 @@ EXPECTED = {
         "topics": {"cmd_vel": "/cmd_vel", "lidar": None, "camera": "/camera/camera/color/image_raw", "gripper": None},
         "types": {"cmd_vel": "geometry_msgs/msg/Twist", "lidar": None, "camera": "sensor_msgs/msg/Image",
                   "gripper": None},
-        "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "inferred"}, "wheel_start_mps": COMMISSIONED_FLOOR,
+        "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "declared"}, "wheel_start_mps": COMMISSIONED_FLOOR,
         "localization": "none", "workspace": None,
     },
     "lidar_01": {
         "schema": "hive.car-params.v1", "robot_id": "lidar_01", "profile": "laptop", "emulated": True,
-        "kind": "rover", "domain_id": 92, "rosbridge_url": "ws://127.0.0.1:9092", "features": ["base", "lidar"],
+        "kind": "rover", "domain_id": 43, "rosbridge_url": "ws://127.0.0.1:9092", "features": ["base", "lidar"],
         "topics": {"cmd_vel": "/cmd_vel", "lidar": "/scan", "camera": None, "gripper": None},
         "types": {"cmd_vel": "geometry_msgs/msg/Twist", "lidar": "sensor_msgs/msg/LaserScan", "camera": None,
                   "gripper": None},
@@ -379,11 +379,11 @@ EXPECTED = {
     },
     "gripper_01": {
         "schema": "hive.car-params.v1", "robot_id": "gripper_01", "profile": "laptop", "emulated": True,
-        "kind": "rover", "domain_id": 93, "rosbridge_url": "ws://127.0.0.1:9093", "features": ["base", "gripper"],
+        "kind": "rover", "domain_id": 44, "rosbridge_url": "ws://127.0.0.1:9093", "features": ["base", "gripper"],
         "topics": {"cmd_vel": "/cmd_vel", "lidar": None, "camera": None, "gripper": "/gripper_open"},
         "types": {"cmd_vel": "geometry_msgs/msg/Twist", "lidar": None, "camera": None,
                   "gripper": "std_msgs/msg/Bool"},
-        "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "inferred"}, "wheel_start_mps": COMMISSIONED_FLOOR,
+        "caps": CAPS, "wheel_base_m": {"value": 0.2032, "evidence": "declared"}, "wheel_start_mps": COMMISSIONED_FLOOR,
         # A10: tracked by lidar_01 -> its map frame is the observer's (the arena frame): the same goal fence
         "localization": "tracked",
         "workspace": {"x_min": 0.0, "x_max": 4.0, "y_min": 0.0, "y_max": 3.0, "frame": "map",

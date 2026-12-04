@@ -22,7 +22,7 @@ facts:
     value: []
     evidence:
       class: emulated
-      note: "ASSUMED: this car's bridge is not known to publish /ros_data or /esp_data; the emulator publishes none"
+      note: "ASSUMED: the emulator publishes none; the real bridge publishes /ros_data and /esp_data (robots/gripper_01.measured.yaml)"
   body.length_m:
     value: 0.26
     evidence: {class: emulated, note: "ASSUMED: footprint length, centred on the axle midpoint"}
@@ -30,7 +30,6 @@ facts:
   body.height_m: {value: 0.11, evidence: {class: emulated, note: "ASSUMED: body height"}}
   body.color_rgb: {value: [90, 50, 50], evidence: {class: emulated, note: "ASSUMED: dark red in other cars' images"}}
   gripper.node: {value: gripper_node, evidence: {class: emulated, note: "ASSUMED: node name of the gripper driver"}}
-  gripper.qos_depth: {value: 10, evidence: {class: emulated, note: "ASSUMED: subscriber history depth"}}
   gripper.starts_open: {value: true, evidence: {class: emulated, note: "ASSUMED: jaws open at power-up"}}
   gripper.actuation_s: {value: 0.4, evidence: {class: emulated, note: "ASSUMED: time from command to jaw state change"}}
   gripper.jaw_x_min_m:

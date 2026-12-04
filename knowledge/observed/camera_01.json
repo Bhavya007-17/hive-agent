@@ -1,0 +1,285 @@
+{
+  "schema": "hive.interface.v1",
+  "robot_id": "camera_01",
+  "evidence": "observed",
+  "profile": "desktop",
+  "domain_id": 42,
+  "captured_at": "2026-12-03T23:18:23Z",
+  "capture": {
+    "tool": "scripts/interface_manifest.py",
+    "seconds": 8.0,
+    "rmw": "rmw_fastrtps_cpp",
+    "ignored_nodes": [
+      "/rosapi",
+      "/rosapi_params",
+      "/rosbridge_websocket"
+    ],
+    "notes": []
+  },
+  "nodes": [
+    "/camera/camera",
+    "/motor_commands"
+  ],
+  "topics": [
+    {
+      "name": "/camera/camera/color/camera_info",
+      "type": "sensor_msgs/msg/CameraInfo",
+      "publishers": [
+        {
+          "node": "/camera/camera",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": 13.8,
+      "frame_id": "camera_color_optical_frame",
+      "sample": {}
+    },
+    {
+      "name": "/camera/camera/color/image_raw",
+      "type": "sensor_msgs/msg/Image",
+      "publishers": [
+        {
+          "node": "/camera/camera",
+          "reliability": "reliable",
+          "durability": "transient_local"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": 13.9,
+      "frame_id": "camera_color_optical_frame",
+      "sample": {
+        "width": 424,
+        "height": 240,
+        "encoding": "rgb8",
+        "step": 1272,
+        "is_bigendian": 0
+      }
+    },
+    {
+      "name": "/camera/camera/color/metadata",
+      "type": "realsense2_camera_msgs/msg/Metadata",
+      "publishers": [
+        {
+          "node": "/camera/camera",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": 13.8,
+      "frame_id": "camera_color_optical_frame",
+      "sample": {}
+    },
+    {
+      "name": "/camera/camera/depth/camera_info",
+      "type": "sensor_msgs/msg/CameraInfo",
+      "publishers": [
+        {
+          "node": "/camera/camera",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": 15.0,
+      "frame_id": "camera_depth_optical_frame",
+      "sample": {}
+    },
+    {
+      "name": "/camera/camera/depth/image_rect_raw",
+      "type": "sensor_msgs/msg/Image",
+      "publishers": [
+        {
+          "node": "/camera/camera",
+          "reliability": "reliable",
+          "durability": "transient_local"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": 15.0,
+      "frame_id": "camera_depth_optical_frame",
+      "sample": {
+        "width": 480,
+        "height": 270,
+        "encoding": "16UC1",
+        "step": 960,
+        "is_bigendian": 0
+      }
+    },
+    {
+      "name": "/camera/camera/depth/metadata",
+      "type": "realsense2_camera_msgs/msg/Metadata",
+      "publishers": [
+        {
+          "node": "/camera/camera",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": 15.0,
+      "frame_id": "camera_depth_optical_frame",
+      "sample": {}
+    },
+    {
+      "name": "/camera/camera/extrinsics/depth_to_color",
+      "type": "realsense2_camera_msgs/msg/Extrinsics",
+      "publishers": [
+        {
+          "node": "/camera/camera",
+          "reliability": "reliable",
+          "durability": "transient_local"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/camera/camera/extrinsics/depth_to_depth",
+      "type": "realsense2_camera_msgs/msg/Extrinsics",
+      "publishers": [
+        {
+          "node": "/camera/camera",
+          "reliability": "reliable",
+          "durability": "transient_local"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/cmd_vel",
+      "type": "geometry_msgs/msg/Twist",
+      "publishers": [],
+      "subscribers": [
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/esp_data",
+      "type": "std_msgs/msg/String",
+      "publishers": [
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/parameter_events",
+      "type": "rcl_interfaces/msg/ParameterEvent",
+      "publishers": [
+        {
+          "node": "/camera/camera",
+          "reliability": "reliable",
+          "durability": "volatile"
+        },
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "subscribers": [
+        {
+          "node": "/camera/camera",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/ros_data",
+      "type": "std_msgs/msg/String",
+      "publishers": [
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/rosout",
+      "type": "rcl_interfaces/msg/Log",
+      "publishers": [
+        {
+          "node": "/camera/camera",
+          "reliability": "reliable",
+          "durability": "transient_local"
+        },
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "transient_local"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/tf_static",
+      "type": "tf2_msgs/msg/TFMessage",
+      "publishers": [
+        {
+          "node": "/camera/camera",
+          "reliability": "reliable",
+          "durability": "transient_local"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    }
+  ],
+  "services": [
+    {
+      "name": "/camera/camera/calib_config_read",
+      "type": "realsense2_camera_msgs/srv/CalibConfigRead",
+      "node": "/camera/camera"
+    },
+    {
+      "name": "/camera/camera/calib_config_write",
+      "type": "realsense2_camera_msgs/srv/CalibConfigWrite",
+      "node": "/camera/camera"
+    },
+    {
+      "name": "/camera/camera/device_info",
+      "type": "realsense2_camera_msgs/srv/DeviceInfo",
+      "node": "/camera/camera"
+    },
+    {
+      "name": "/camera/camera/hw_reset",
+      "type": "std_srvs/srv/Empty",
+      "node": "/camera/camera"
+    }
+  ]
+}

@@ -411,6 +411,25 @@ class CameraSensor(_Model):
     noise_sigma: FloatFact
 
 
+class DepthSensor(_Model):
+    """B1: a depth camera's image stream (sensor_msgs/Image, e.g. 16UC1 in mm) and its camera_info. Its pose relative
+    to the colour camera is the driver's extrinsics, not a fact here."""
+
+    id: Literal["depth"]
+    kind: Literal["depth"]
+    topic: StrFact
+    type: StrFact
+    node: StrFact
+    frame_id: StrFact
+    qos_depth: IntFact
+    width: IntFact
+    height: IntFact
+    encoding: StrFact
+    rate_hz: FloatFact
+    hfov_deg: FloatFact
+    info_topic: StrFact
+
+
 class DriveActuator(_Model):
     id: Literal["drive"]
     kind: Literal["differential_drive"]
@@ -449,9 +468,9 @@ class GripperActuator(_Model):
     jaw_half_width_m: FloatFact
 
 
-Sensor = Annotated[Union[LidarSensor, CameraSensor], Field(discriminator="kind")]
+Sensor = Annotated[Union[LidarSensor, CameraSensor, DepthSensor], Field(discriminator="kind")]
 Actuator = Annotated[Union[DriveActuator, GripperActuator], Field(discriminator="kind")]
-SENSOR_MODELS = (LidarSensor, CameraSensor)
+SENSOR_MODELS = (LidarSensor, CameraSensor, DepthSensor)
 ACTUATOR_MODELS = (DriveActuator, GripperActuator)
 
 
@@ -718,7 +737,8 @@ def body_problems(body):
 
 # (key prefix, the model holding the group's facts), in registry order.
 _GROUPS = (("drive", DriveActuator), ("body", BodyGroup), ("lidar", LidarSensor), ("camera", CameraSensor),
-           ("gripper", GripperActuator), ("deadband", Deadband), ("frames", Frames), ("places", Places))
+           ("depth", DepthSensor), ("gripper", GripperActuator), ("deadband", Deadband), ("frames", Frames),
+           ("places", Places))
 FACT_MODELS = MappingProxyType({
     f"{prefix}.{name}": field.annotation
     for prefix, model in _GROUPS
@@ -728,9 +748,10 @@ FACT_MODELS = MappingProxyType({
 FACT_TYPES = MappingProxyType({key: model.TYPE for key, model in FACT_MODELS.items()})
 _ORDER = {key: index for index, key in enumerate(FACT_MODELS)}
 # The prefix of an item's keys: its id, fixed per kind (a discriminator tag in a validation error's location).
-_ITEM_PREFIX = {"lidar": "lidar", "camera": "camera", "differential_drive": "drive", "gripper": "gripper"}
+_ITEM_PREFIX = {"lidar": "lidar", "camera": "camera", "differential_drive": "drive", "gripper": "gripper",
+                "depth": "depth"}
 _FEATURE_OF_PREFIX = {"drive": "drive", "deadband": "drive", "lidar": "lidar", "camera": "camera",
-                      "gripper": "gripper"}
+                      "gripper": "gripper", "depth": "depth"}
 
 
 def fact_keys():
@@ -983,6 +1004,7 @@ POSITIVE_FACTS = (
     "lidar.range_max_m", "lidar.rate_hz", "lidar.sample_rate_hz", "camera.qos_depth", "camera.width",
     "camera.height", "camera.rate_hz", "camera.mount_z_m", "gripper.qos_depth", "gripper.jaw_half_width_m",
     "deadband.v_start_mps", "deadband.w_start_radps", "deadband.wheel_start_mps",
+    "depth.qos_depth", "depth.width", "depth.height", "depth.rate_hz",
 )
 NON_NEGATIVE_FACTS = (
     "drive.motor_time_constant_s", "lidar.range_min_m", "lidar.intensity_valid", "lidar.min_detect_m",
@@ -1012,13 +1034,15 @@ def sanity_problems(values):
         a, b = number(low), number(high)
         if a is not None and b is not None and not (a <= b if op == "<=" else a < b):
             problems.append(f"{low} ({a!r}) must be {op} {high} ({b!r})")
-    beams, dropout, hfov = (number(k) for k in ("lidar.beams", "lidar.dropout_prob", "camera.hfov_deg"))
+    beams, dropout = (number(k) for k in ("lidar.beams", "lidar.dropout_prob"))
     if beams is not None and beams < 2:
         problems.append(f"fact 'lidar.beams': value must be >= 2, got {beams!r}")
     if dropout is not None and not 0 <= dropout <= 1:
         problems.append(f"fact 'lidar.dropout_prob': value must be a probability in [0, 1], got {dropout!r}")
-    if hfov is not None and not 0 < hfov < 180:
-        problems.append(f"fact 'camera.hfov_deg': value must be in (0, 180) degrees for a pinhole camera, got {hfov!r}")
+    for key in ("camera.hfov_deg", "depth.hfov_deg"):
+        hfov = number(key)
+        if hfov is not None and not 0 < hfov < 180:
+            problems.append(f"fact {key!r}: value must be in (0, 180) degrees for a pinhole camera, got {hfov!r}")
     return problems
 
 
@@ -1058,7 +1082,7 @@ METHOD_BINDINGS = MappingProxyType({
     ("nav_goal", "tracked"): Binding("nav_goal", "drive", ("drive.cmd_topic", "drive.cmd_type"), "tracked"),
     ("path_check", "tracked"): Binding("path_check", None, (), "tracked"),
 })
-_FEATURE_KIND = {"camera": "sensor", "lidar": "sensor", "drive": "actuator", "gripper": "actuator"}
+_FEATURE_KIND = {"camera": "sensor", "lidar": "sensor", "depth": "sensor", "drive": "actuator", "gripper": "actuator"}
 
 
 def binding_of(name, method):

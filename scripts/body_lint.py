@@ -39,9 +39,12 @@ The gap report follows the checks (alone with --gaps-only; the verdict line is a
                                                 declared / inferred facts no body fact matched or names: every
                                                 one of a car repo; of a dependency only the files the car's launch
                                                 files reach (includes, launched executables), the rest as a count
-  waits on D0: ...                              unknown facts (with the laptop's emulated value), facts resting on a
-                                                dependency (its commit on the car is unknown), notes that say
-                                                CONFLICT or Phase D0
+  unknown, measured in B3|B5: <key>             B1: facts still unknown in the desktop view (with the laptop's
+                                                emulated value), with the phase that measures each
+                                                (MEASURING_PHASE)
+  waits on D0: ...                              facts resting on a dependency (its commit on the car is unknown),
+                                                notes that say CONFLICT or Phase D0 (neither once the desktop view
+                                                holds an observed or measured value for the fact)
   index: ...                                    the index's own gaps
 
 Last line `BODY LINT: OK (<n> robots, <g> gaps)` or `BODY LINT: FAIL (<n> problems)`.
@@ -69,11 +72,12 @@ MANIFEST_SCHEMA = "hive.interface.v1"
 FACT_CLASSES = ("declared", "inferred", "unresolved")
 FACT_METHODS = ("ast", "xml", "regex", "yaml")
 
-TOPIC_KEYS = ("drive.cmd_topic", "drive.debug_topics", "lidar.topic", "camera.topic", "gripper.topic")
+TOPIC_KEYS = ("drive.cmd_topic", "drive.debug_topics", "lidar.topic", "camera.topic", "gripper.topic", "depth.topic",
+              "depth.info_topic")
 SERVICE_KEYS = ("lidar.services",)
-NODE_KEYS = ("drive.bridge_node", "lidar.node", "camera.node", "gripper.node")
+NODE_KEYS = ("drive.bridge_node", "lidar.node", "camera.node", "gripper.node", "depth.node")
 TYPE_TOPIC = {"drive.cmd_type": "drive.cmd_topic", "lidar.type": "lidar.topic", "camera.type": "camera.topic",
-              "gripper.type": "gripper.topic"}
+              "gripper.type": "gripper.topic", "depth.type": "depth.topic"}
 TOPIC_KINDS, SERVICE_KINDS = ("sub", "pub"), ("srv", "client")
 
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}")
@@ -89,6 +93,16 @@ _NAMESPACE_RE = re.compile(r"launch\..+?\.node\.[^.]+\.namespace")
 _NOTE_REF_RE = re.compile(
     r"(?P<file>[A-Za-z0-9_][A-Za-z0-9_./-]*\.[A-Za-z0-9]+)?:(?P<a>[1-9][0-9]*)(?:-(?P<b>[1-9][0-9]*))?(?![0-9])")
 _D0_RE = re.compile(r"CONFLICT|Phase D0")
+# B1: the phase that measures a fact still unknown on the desktop. B3, self-calibration (a mission, preamble rule 9):
+# the physical response a car's own or a peer's sensor measures (schema.SELF_MEASURED_KEYS) and the drive's PWM
+# response; B5: every other unknown. B1's reading of the plan: no B3 / B5 phase text is filed yet.
+B3_KEYS = schema.SELF_MEASURED_KEYS + ("drive.pwm_start", "drive.pwm_dead", "drive.top_speed_mps")
+
+
+def measuring_phase(key):
+    return "B3" if key in B3_KEYS else "B5"
+
+
 NOTE_CHARS = 160
 
 
@@ -771,12 +785,15 @@ def _d0_gaps(root, robot_id, body_facts, flat, facts, pins, roles, note_used, re
         if fact.known:
             continue
         filled = emulated.get(key) if isinstance(emulated.get(key), dict) else None
-        out.append(f"waits on D0: {key} unknown" + (f" (the laptop runs on the emulated value {show(filled['value'])})"
-                                                    if filled is not None and "value" in filled else ""))
+        out.append(f"unknown, measured in {measuring_phase(key)}: {key}"
+                   + (f" (the laptop runs on the emulated value {show(filled['value'])})"
+                      if filled is not None and "value" in filled else ""))
     by_ident = {f.ident: f for f in facts}
     for key, fact in body_facts.items():
         evidence = bodyfiles._evidence(fact)
-        if evidence.get("class") in (None, "unknown"):
+        # B1: an observed / measured value in the desktop view settles what the body file's evidence left open
+        settled = key in flat and flat[key].evidence_class in ("observed", "measured")
+        if evidence.get("class") in (None, "unknown") or settled:
             continue
         parsed = schema.parse_citation(evidence.get("source")) if evidence.get("class") == "declared" else None
         resting = ({parsed[0]} if parsed else set()) | {by_ident[i].repo for i in note_used.get(key, ())}

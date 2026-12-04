@@ -1,0 +1,24 @@
+# Observed facts of gripper_01 (schema hive.body-measured.v1): seen on the real car's live graph in B1, from the
+# desktop through scripts/ros_env.sh (Fast DDS, domain 44). Desktop profile only: the laptop's gripper_01 is the
+# emulator (body/loader.py).
+schema: hive.body-measured.v1
+robot_id: gripper_01
+facts:
+  drive.debug_topics:
+    value: [/ros_data, /esp_data]
+    evidence:
+      class: observed
+      source: "knowledge/observed/gripper_01.json: topics published by /motor_commands"
+      note: std_msgs/msg/String; gripper-bot-ws src/esp_bridge/esp_bridge/motor_commands.py:32-33 declares both
+  gripper.topic:
+    value: /gripper_open
+    evidence:
+      class: observed
+      source: "knowledge/observed/gripper_01.json: topics, subscribed by /motor_commands"
+      note: the car serves none of Hive's other gripper interfaces (/gripper/grab, /gripper/release, /gripper/position)
+  gripper.type:
+    value: std_msgs/msg/Bool
+    evidence: {class: observed, source: "knowledge/observed/gripper_01.json: topics /gripper_open"}
+  gripper.node:
+    value: /motor_commands
+    evidence: {class: observed, source: "knowledge/observed/gripper_01.json: nodes, subscriber of /gripper_open"}

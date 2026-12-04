@@ -1,0 +1,115 @@
+{
+  "schema": "hive.interface.v1",
+  "robot_id": "gripper_01",
+  "evidence": "observed",
+  "profile": "desktop",
+  "domain_id": 44,
+  "captured_at": "2026-12-03T22:48:42Z",
+  "capture": {
+    "tool": "scripts/interface_manifest.py",
+    "seconds": 8.0,
+    "rmw": "rmw_fastrtps_cpp",
+    "ignored_nodes": [
+      "/rosapi",
+      "/rosapi_params",
+      "/rosbridge_websocket"
+    ],
+    "notes": []
+  },
+  "nodes": [
+    "/motor_commands"
+  ],
+  "topics": [
+    {
+      "name": "/cmd_vel",
+      "type": "geometry_msgs/msg/Twist",
+      "publishers": [],
+      "subscribers": [
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/esp_data",
+      "type": "std_msgs/msg/String",
+      "publishers": [
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/gripper_open",
+      "type": "std_msgs/msg/Bool",
+      "publishers": [],
+      "subscribers": [
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/parameter_events",
+      "type": "rcl_interfaces/msg/ParameterEvent",
+      "publishers": [
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/ros_data",
+      "type": "std_msgs/msg/String",
+      "publishers": [
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "volatile"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    },
+    {
+      "name": "/rosout",
+      "type": "rcl_interfaces/msg/Log",
+      "publishers": [
+        {
+          "node": "/motor_commands",
+          "reliability": "reliable",
+          "durability": "transient_local"
+        }
+      ],
+      "subscribers": [],
+      "rate_hz": null,
+      "frame_id": null,
+      "sample": {}
+    }
+  ],
+  "services": []
+}

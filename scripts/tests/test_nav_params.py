@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+import body
 import nav_params
 import track_params
 
@@ -67,7 +68,11 @@ def test_the_desktop_never_takes_the_emulated_mount(tmp_path):
     with pytest.raises(nav_params.NavParamsError) as info:
         nav_params.build(REPO, "lidar_01", "desktop")
     print("REJECTED: " + str(info.value))
-    assert "unknown" in str(info.value) or "placeholder" in str(info.value)
+    # B1: the real lidar_01 is filled in; the desktop has no arena file yet, so the build stops there or at the mount
+    assert "unknown" in str(info.value) or "arena.desktop.yaml" in str(info.value)
+    facts = body.resolve(REPO / "robots", "lidar_01", "desktop")
+    assert all(facts[k]["value"] is None and facts[k]["evidence"] == "unknown"
+               for k in ("lidar.mount_x_m", "lidar.mount_y_m", "lidar.mount_yaw_rad"))
 
 
 @needs_ros_files
@@ -120,7 +125,7 @@ def built(tmp_path_factory):
 
 def test_meta_names_the_frames_mount_start_and_evidence(built):
     doc, _, out = built
-    assert doc["schema"] == "hive.nav-params.v1" and doc["domain_id"] == 92
+    assert doc["schema"] == "hive.nav-params.v1" and doc["domain_id"] == 43
     assert doc["frames"] == {"map": "map", "odom": "odom", "base": "base_footprint", "base_link": "base_link",
                              "laser": "laser"}
     assert doc["mount"] == {"x": 0.0, "y": 0.0, "yaw": math.pi}
@@ -328,7 +333,7 @@ def test_tracked_meta_names_the_localizers_map_lease_and_gate(tracked):
     doc, files, out, folder = tracked
     assert sorted(files) == ["map_server.yaml", "nav2.yaml"]
     assert sorted(p.name for p in out.iterdir()) == ["map_server.yaml", "nav-params.json", "nav2.yaml"]
-    assert doc["localization"] == "tracked" and doc["domain_id"] == 93
+    assert doc["localization"] == "tracked" and doc["domain_id"] == 44
     assert doc["frames"] == {"map": "map", "odom": "odom", "base": "base_footprint"}
     assert doc["track"]["dir"] == str(folder.resolve()) and doc["track"]["lease_epoch"] == 7
     assert doc["track"]["observer"] == "lidar_01"

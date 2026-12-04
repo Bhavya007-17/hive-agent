@@ -9,7 +9,8 @@ import math
 import pytest
 
 from body_builders import (
-    ALL_KEYS, CAPABILITIES, ROBOT, body, camera, declared, drive, drop_field, edit_fact, emulated, gripper, inferred,
+    ALL_KEYS, CAPABILITIES, ROBOT, body, camera, declared, depth, drive, drop_field, edit_fact, emulated, gripper,
+    inferred,
     lidar, measured, observed, overlay, policy, self_measured, self_overlay, unknown, with_fact, with_in, with_top,
     without_fact, without_top,
 )
@@ -634,6 +635,45 @@ def test_gripper_position_facts_load():
     assert not {"gripper.position_topic", "gripper.position_type"} & set(schema.required_facts(model))
 
 
+def with_depth(**facts):
+    """The builder body with a depth sensor (B1) after its camera."""
+    data = body()
+    return with_top(data, sensors=data["sensors"] + [depth(**facts)])
+
+
+@pytest.mark.parametrize("make, expect", [
+    pytest.param(lambda: without_fact(with_depth(), "depth.info_topic"), "fact 'depth.info_topic': missing",
+                 id="depth_fact_left_out"),
+    pytest.param(lambda: with_top(body(), sensors=body()["sensors"] + [{**depth(), "id": "camera"}]), "depth",
+                 id="depth_id_not_its_kind"),
+])
+def test_depth_sensor_rejected(make, expect):
+    assert_rejected(problems_of(make()), expect)
+
+
+@pytest.mark.parametrize("values, expect", [
+    pytest.param({"depth.hfov_deg": 190.0}, "fact 'depth.hfov_deg': value must be in (0, 180)", id="hfov_190"),
+    pytest.param({"depth.width": 0}, "fact 'depth.width': value must be > 0", id="width_zero"),
+    pytest.param({"depth.rate_hz": -15.0}, "fact 'depth.rate_hz': value must be > 0", id="rate_negative"),
+])
+def test_depth_sanity_rejected(values, expect):
+    """B1: checked on resolved values (the loader), like the camera's."""
+    assert_rejected(schema.sanity_problems(values), expect)
+
+
+def test_depth_sensor_loads_and_is_required_by_nothing():
+    """B1: the RealSense depth stream is a sensor of its own, kind depth; no skill or primitive binding needs it."""
+    data = with_depth(topic=declared("/camera/depth/image_rect_raw", contains="depth"),
+                      type=declared("sensor_msgs/msg/Image", contains="Image"), hfov_deg=inferred(89.852))
+    assert problems_of(with_depth()) == [] and problems_of(data) == []
+    model, _ = schema.validate_file(data, "body", ROBOT)
+    facts = schema.flatten(model)
+    assert [k for k in facts if k.startswith("depth.")] == [k for k in ALL_KEYS if k.startswith("depth.")]
+    assert facts["depth.topic"].value == "/camera/depth/image_rect_raw" and facts["depth.hfov_deg"].value == 89.852
+    assert not {k for k in schema.required_facts(model) if k.startswith("depth.")}
+    assert schema.feature_of("depth.topic") == "depth"
+
+
 def test_an_integer_cap_reads_as_a_float():
     model, _ = schema.validate_file(with_in(body(), "safety", w_max_radps=2), "body", ROBOT)
     assert model.safety.w_max_radps == 2.0 and isinstance(model.safety.w_max_radps, float)
@@ -641,7 +681,7 @@ def test_an_integer_cap_reads_as_a_float():
 
 def test_fact_keys_are_the_registry_in_its_order():
     assert schema.fact_keys() == ALL_KEYS
-    assert len(ALL_KEYS) == 71 and len(set(ALL_KEYS)) == 71
+    assert len(ALL_KEYS) == 82 and len(set(ALL_KEYS)) == 82  # B1: + 11 depth.*
     assert tuple(schema.FACT_TYPES) == ALL_KEYS
     assert schema.FACT_TYPES["body.color_rgb"] == "rgb" and schema.FACT_TYPES["lidar.services"] == "list[str]"
     assert schema.FACT_TYPES["frames.base"] == "str" and schema.FACT_TYPES["places.parked_at"] == "str"

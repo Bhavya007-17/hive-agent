@@ -27,6 +27,11 @@ CAMERA_FIELDS = (
     "topic", "type", "node", "frame_id", "qos_depth", "width", "height", "encoding", "rate_hz", "hfov_deg",
     "mount_x_m", "mount_z_m", "pitch_down_deg", "noise_sigma",
 )
+# B1: the depth camera's stream (DepthSensor)
+DEPTH_FIELDS = (
+    "topic", "type", "node", "frame_id", "qos_depth", "width", "height", "encoding", "rate_hz", "hfov_deg",
+    "info_topic",
+)
 GRIPPER_FIELDS = (
     "topic", "type", "open_value", "position_topic", "position_type", "node", "qos_depth", "starts_open",
     "actuation_s", "jaw_x_min_m", "jaw_x_max_m", "jaw_half_width_m",
@@ -36,7 +41,7 @@ DEADBAND_FIELDS = ("v_start_mps", "w_start_radps", "wheel_start_mps")
 ALL_KEYS = (
     tuple(f"drive.{f}" for f in DRIVE_FIELDS) + tuple(f"body.{f}" for f in BODY_FIELDS)
     + tuple(f"lidar.{f}" for f in LIDAR_FIELDS) + tuple(f"camera.{f}" for f in CAMERA_FIELDS)
-    + tuple(f"gripper.{f}" for f in GRIPPER_FIELDS) + tuple(f"deadband.{f}" for f in DEADBAND_FIELDS)
+    + tuple(f"depth.{f}" for f in DEPTH_FIELDS) + tuple(f"gripper.{f}" for f in GRIPPER_FIELDS) + tuple(f"deadband.{f}" for f in DEADBAND_FIELDS)
     + ("frames.base", "places.parked_at")
 )
 
@@ -102,6 +107,10 @@ def lidar(**facts):
 
 def camera(**facts):
     return {"id": "camera", "kind": "camera", **_unknowns(CAMERA_FIELDS), **facts}
+
+
+def depth(**facts):
+    return {"id": "depth", "kind": "depth", **_unknowns(DEPTH_FIELDS), **facts}
 
 
 def gripper(**facts):

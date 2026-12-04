@@ -204,6 +204,11 @@ def result(evidence="emulated", answers=EXPECTED_ANSWERS, v=0.15, w=1.2, wheel_b
                             date=date)
 
 
+def file_bytes(path):
+    """The bytes of a file, None when it does not exist (B1: the real cars have a measured overlay of observed facts)."""
+    return Path(path).read_bytes() if Path(path).exists() else None
+
+
 def robots_copy(tmp_path):
     folder = tmp_path / "robots"
     shutil.copytree(REPO / "robots", folder)
@@ -711,11 +716,12 @@ def mixed_result():
 def test_overlay_update_refuses_mixed_evidence_classes(tmp_path, make, profile, kind, expect):
     folder = robots_copy(tmp_path)
     before = (folder / f"{CAR}.emulated.yaml").read_bytes()
+    measured = file_bytes(folder / f"{CAR}.measured.yaml")
     with pytest.raises(md.Refused, match=expect) as info:
         md.overlay_update(folder, CAR, make(), profile, kind)
     print(f"REFUSED: {info.value}")
     assert (folder / f"{CAR}.emulated.yaml").read_bytes() == before
-    assert not (folder / f"{CAR}.measured.yaml").exists()
+    assert file_bytes(folder / f"{CAR}.measured.yaml") == measured
 
 
 def test_overlay_update_refuses_a_result_that_does_not_validate(tmp_path):
@@ -768,13 +774,28 @@ def test_overlay_update_refuses_a_floor_the_guard_would_refuse(tmp_path):
 
 
 def test_overlay_update_refuses_a_block_another_file_shadows(tmp_path):
-    """A measured deadband value wins over the body file; the emulated block can then not decide the fact."""
+    """B0: a self-measured floor of the laptop profile wins over the emulated block, which then decides nothing."""
+    folder = robots_copy(tmp_path)
+    floor = {"value": 0.12, "evidence": {"class": "self_measured", "method": "test sweep",
+                                         "data": "runs/calib/test/floor.jsonl", "date": "2026-12-03T12:00:00Z",
+                                         "by": CAR}}
+    (folder / f"{CAR}.self.yaml").write_text(yaml.safe_dump(
+        {"schema": "hive.body-self.v1", "robot_id": CAR, "profile": "laptop", "facts": {KEYS[2]: floor}},
+        sort_keys=False), encoding="utf-8")
+    with pytest.raises(md.Refused, match=f"on profile laptop another file decides {KEYS[2]}") as info:
+        md.overlay_update(folder, CAR, result(), "laptop", "emulated")
+    print(f"REFUSED: {info.value}")
+
+
+def test_a_desktop_measured_block_and_a_laptop_emulated_block_never_meet(tmp_path):
+    """B1: the measured overlay applies on the desktop only, the emulated one on the laptop only."""
     folder = robots_copy(tmp_path)
     path, text = md.overlay_update(folder, CAR, result("measured"), "desktop", "measured")
     md.write_atomic(path, text)
-    with pytest.raises(md.Refused, match="shadow|would not resolve") as info:
-        md.overlay_update(folder, CAR, result(), "laptop", "emulated")
-    print(f"REFUSED: {info.value}")
+    path, text = md.overlay_update(folder, CAR, result(), "laptop", "emulated")
+    md.write_atomic(path, text)
+    assert [body.resolve(folder, CAR, p)[KEYS[2]]["evidence"] for p in ("desktop", "laptop")] == ["measured",
+                                                                                               "emulated"]
 
 
 # ------------------------------------------------------------------------------------- writing: a run
@@ -804,8 +825,20 @@ def test_running_twice_gives_the_same_file_except_for_the_date(tmp_path):
     assert first != second and second.replace("2026-11-18", "2026-11-17") == first
 
 
+def test_overlay_update_adds_the_block_to_the_cars_observed_overlay(tmp_path):
+    """B1: the real car's measured overlay already holds observed facts; the block is added, they are kept."""
+    folder = robots_copy(tmp_path)
+    original = (folder / f"{CAR}.measured.yaml").read_text(encoding="utf-8")
+    path, text = md.overlay_update(folder, CAR, result("measured"), "desktop", "measured")
+    assert path == folder / f"{CAR}.measured.yaml" and text.startswith(original.rstrip("\n") + "\n")
+    md.write_atomic(path, text)
+    facts = body.resolve(folder, CAR, "desktop")
+    assert facts[KEYS[2]]["evidence"] == "measured" and facts["lidar.rate_hz"]["evidence"] == "observed"
+
+
 def test_overlay_update_creates_a_measured_overlay(tmp_path):
     folder = robots_copy(tmp_path)
+    (folder / f"{CAR}.measured.yaml").unlink(missing_ok=True)  # a car with no measured overlay yet
     path, text = md.overlay_update(folder, CAR, result("measured"), "desktop", "measured")
     assert path == folder / f"{CAR}.measured.yaml" and not path.exists()
     md.write_atomic(path, text)
@@ -900,12 +933,13 @@ def test_cli_dry_run_writes_nothing(tmp_path):
 
 def test_cli_writes_the_emulated_overlay_on_the_laptop(tmp_path):
     root = temp_root(tmp_path)
+    measured = file_bytes(root / "robots" / f"{CAR}.measured.yaml")
     status, out, guard = cli(root, [CAR])
     assert status == 0 and f"DEADBAND {CAR}: WRITTEN robots/{CAR}.emulated.yaml (emulated)" in out
     facts = body.resolve(root / "robots", CAR, "laptop")
     assert [facts[k]["value"] for k in KEYS] == [0.15, 1.2, 0.15]
     assert car_params.resolve(root, CAR, "laptop")["wheel_start_mps"] == {"value": 0.15, "evidence": "emulated"}
-    assert not (root / "robots" / f"{CAR}.measured.yaml").exists()
+    assert file_bytes(root / "robots" / f"{CAR}.measured.yaml") == measured
 
 
 def test_cli_reports_a_write_that_fails(tmp_path, monkeypatch):
@@ -933,11 +967,12 @@ def test_cli_writes_the_measured_overlay_on_the_desktop_from_operator_answers(tm
 
 def test_cli_desktop_without_go_publishes_nothing(tmp_path):
     root = temp_root(tmp_path)
+    measured = file_bytes(root / "robots" / f"{CAR}.measured.yaml")
     for stdin in ("", "no\n"):
         source = md.OperatorSource(io.StringIO(stdin), io.StringIO().write)
         status, out, guard = cli(root, [CAR], profile="desktop", source=source)
         assert status == 1 and guard.published == [] and "no 'go'" in out
-    assert not (root / "robots" / f"{CAR}.measured.yaml").exists()
+    assert file_bytes(root / "robots" / f"{CAR}.measured.yaml") == measured
 
 
 def test_cli_refuses_a_desktop_car_marked_emulated(tmp_path):
@@ -951,9 +986,10 @@ def test_cli_refuses_a_desktop_car_marked_emulated(tmp_path):
 
 def test_cli_refuses_a_source_of_the_wrong_class_before_anything_moves(tmp_path):
     root = temp_root(tmp_path)
+    measured = file_bytes(root / "robots" / f"{CAR}.measured.yaml")
     status, out, guard = cli(root, [CAR], source=FakeSource("measured"))
     assert status == 1 and guard.published == [] and "gives measured answers, the fleet entry needs emulated" in out
-    assert not (root / "robots" / f"{CAR}.measured.yaml").exists()
+    assert file_bytes(root / "robots" / f"{CAR}.measured.yaml") == measured
 
 
 def test_cli_refuses_caps_below_the_sweep_before_anything_moves(tmp_path):

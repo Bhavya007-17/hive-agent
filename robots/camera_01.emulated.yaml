@@ -22,7 +22,7 @@ facts:
     value: []
     evidence:
       class: emulated
-      note: "ASSUMED: this car's bridge is not known to publish /ros_data or /esp_data; the emulator publishes none"
+      note: "ASSUMED: the emulator publishes none; the real bridge publishes /ros_data and /esp_data (robots/camera_01.measured.yaml)"
   body.length_m:
     value: 0.26
     evidence: {class: emulated, note: "ASSUMED: footprint length, centred on the axle midpoint"}

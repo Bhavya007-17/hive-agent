@@ -1,0 +1,42 @@
+# Observed facts of lidar_01 (schema hive.body-measured.v1): seen on the real car's live graph in B1, from the desktop
+# through scripts/ros_env.sh (Fast DDS, domain 43). Desktop profile only: the laptop's lidar_01 is the emulator
+# (body/loader.py).
+schema: hive.body-measured.v1
+robot_id: lidar_01
+facts:
+  lidar.beams:
+    value: 360
+    evidence: {class: observed, source: "knowledge/observed/lidar_01.json: /scan sample"}
+  lidar.angle_min_rad:
+    value: -3.141592653589793
+    evidence:
+      class: observed
+      source: "knowledge/observed/lidar_01.json: /scan sample"
+      note: the sample rounds to -3.1416; B1's 20 s read gave -180 deg, increment 0.017502 rad
+  lidar.angle_max_rad:
+    value: 3.141592653589793
+    evidence:
+      class: observed
+      source: "knowledge/observed/lidar_01.json: /scan sample"
+      note: the sample rounds to 3.1416; B1's 20 s read gave 180 deg
+  lidar.range_min_m:
+    value: 0.05
+    evidence:
+      class: observed
+      source: "knowledge/observed/lidar_01.json: /scan sample"
+      note: settles the body's CONFLICT (inferred 0.15 from plan A0E; upstream sllidar_node.cpp:228 sets 0.05)
+  lidar.range_max_m:
+    value: 12.0
+    evidence: {class: observed, source: "knowledge/observed/lidar_01.json: /scan sample"}
+  lidar.invalid_is_inf:
+    value: true
+    evidence:
+      class: observed
+      source: "knowledge/observed/lidar_01.json: /scan sample"
+      note: inf_fraction 0.56 of the ranges were inf
+  lidar.rate_hz:
+    value: 7.2
+    evidence:
+      class: observed
+      source: "knowledge/observed/lidar_01.json: /scan rate_hz"
+      note: 7.25 Hz over B1's 20 s read

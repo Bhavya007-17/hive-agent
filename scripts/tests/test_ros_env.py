@@ -102,10 +102,11 @@ def assert_refused_unchanged(result, lines, values, rc="rc=1"):
 # ------------------------------------------------------------------------------------------------ refusals
 
 
-def test_the_real_desktop_fleet_is_refused_while_car_rmw_is_unset():
-    result, lines, values = source_it(env_of("desktop"))
+def test_the_real_desktop_fleet_refuses_its_placeholder_robot():
+    # B1: the real desktop fleet sets car_rmw and fills its three cars; sim_amr_01 is still a placeholder
+    result, lines, values = source_it(env_of("desktop"), robot="sim_amr_01")
     assert_refused_unchanged(result, lines, values)
-    assert "car_rmw is unset" in result.stderr
+    assert "placeholder" in result.stderr and "car_rmw is unset" not in result.stderr
 
 
 def test_filled_desktop_robots_are_still_refused_while_car_rmw_is_unset(tmp_path):
@@ -135,15 +136,16 @@ def test_no_robot_id_is_a_usage_error_sourced_and_executed():
     assert executed.returncode == 2 and executed.stdout == "" and "usage" in executed.stderr
 
 
-def test_a_refusal_keeps_the_callers_set_eu_and_shell():
-    result, lines, values = source_it(env_of("desktop"), prelude="set -eu\n")
+def test_a_refusal_keeps_the_callers_set_eu_and_shell(tmp_path):
+    result, lines, values = source_it(env_of("desktop", root_with(tmp_path, filled=True, car_rmw=None)),
+                                      prelude="set -eu\n")
     assert_refused_unchanged(result, lines, values)
     assert "flags unchanged" in lines and "car_rmw is unset" in result.stderr
 
 
-def test_an_executed_refusal_prints_nothing():
-    result = subprocess.run([str(ROS_ENV_SH), "lidar_01"], env=env_of("desktop"), capture_output=True, text=True,
-                            timeout=60)
+def test_an_executed_refusal_prints_nothing(tmp_path):
+    env = env_of("desktop", root_with(tmp_path, filled=True, car_rmw=None))
+    result = subprocess.run([str(ROS_ENV_SH), "lidar_01"], env=env, capture_output=True, text=True, timeout=60)
     assert result.returncode == 1 and result.stdout == ""
     assert "car_rmw is unset" in result.stderr
 
@@ -175,7 +177,7 @@ def ros_local_env_values():
 
 @needs_ros
 def test_laptop_is_ros_local_env_exactly_plus_the_robots_domain():
-    expected = {**ros_local_env_values(), "ROS_DOMAIN_ID": "92"}
+    expected = {**ros_local_env_values(), "ROS_DOMAIN_ID": "43"}
     assert expected["RMW_IMPLEMENTATION"] == "rmw_cyclonedds_cpp" and 'address="127.0.0.1"' in expected[
         "CYCLONEDDS_URI"]
     result, lines, values = source_it(env_of("laptop"))

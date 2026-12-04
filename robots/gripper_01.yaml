@@ -1,11 +1,15 @@
 # Robot body of gripper_01, the gripper RC car (schema hive.body.v1); evidence classes as in robots/lidar_01.yaml.
-# This car's own repo is not in knowledge/cache: the declared facts come from the Hive app and backend,
-# the drive facts are inferred from the lidar car's bridge.
+# The drive facts and the gripper's QoS are declared from the car's own repo (gripper-bot-ws, fleet pin, B1); the
+# gripper's topic, type and values from the Hive app and backend. What the real car showed on its live graph is in
+# robots/gripper_01.measured.yaml (class observed, desktop only, B1).
 schema: hive.body.v1
 sources:
   hive:
     url: https://github.com/eshaqam23/hive
     commit: "b46e3252734c9b892b7fb4a040e640fbb18435e2"
+  gripper-bot-ws:
+    url: https://github.com/eshaqam23/gripper-bot-ws
+    commit: "e40d9d0c0740d3399efe3558bf38aa9ab7d83354"
 identity: {robot_id: gripper_01, name: gripper RC car}
 morphology: wheeled_ground
 body:
@@ -21,25 +25,54 @@ actuators:
       value: /cmd_vel
       evidence:
         class: declared
-        source: "hive:src/fleet/presets.jsx:53"
-        contains: 'name: "/cmd_vel"'
-        note: topic list of the Hive app's Gripper RC Car preset
+        source: "gripper-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:17-22"
+        contains: "'cmd_vel',"
+        note: relative name cmd_vel; the node has no namespace
     cmd_type:
       value: geometry_msgs/msg/Twist
-      evidence: {class: declared, source: "hive:src/fleet/presets.jsx:53", contains: 'type: "geometry_msgs/msg/Twist"'}
+      evidence:
+        class: declared
+        source: "gripper-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:17-22"
+        contains: "self.create_subscription(\n            Twist,"
     cmd_qos_depth:
       value: 10
       evidence:
-        class: inferred
-        note: &same_bridge >-
-          same drive bridge as lidar_01 (plan A0E: 'DRIVE (all three cars)'); this car's own repo is not in
-          knowledge/cache
-    bridge_node: {value: motor_commands, evidence: {class: inferred, note: *same_bridge}}
+        class: declared
+        source: "gripper-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:17-22"
+        contains: "self.cmd_vel_callback,\n            10"
+    bridge_node:
+      value: motor_commands
+      evidence:
+        class: declared
+        source: "gripper-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:14"
+        contains: "super().__init__('motor_commands')"
     debug_topics: {value: null, evidence: {class: unknown}}
-    wheel_base_m: {value: 0.2032, evidence: {class: inferred, note: *same_bridge}}
-    pwm_full_scale_mps: {value: 0.5, evidence: {class: inferred, note: *same_bridge}}
-    pwm_max: {value: 255, evidence: {class: inferred, note: *same_bridge}}
-    holds_last_command: {value: true, evidence: {class: inferred, note: *same_bridge}}
+    wheel_base_m:
+      value: 0.2032
+      evidence:
+        class: declared
+        source: "gripper-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:45"
+        contains: "wheel_base = 0.2032"
+    pwm_full_scale_mps:
+      value: 0.5
+      evidence:
+        class: declared
+        source: "gripper-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:61"
+        contains: "left_speed / 0.5 * 255"
+    pwm_max:
+      value: 255
+      evidence:
+        class: declared
+        source: "gripper-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:61"
+        contains: "min(int(left_speed / 0.5 * 255), 255)"
+    holds_last_command:
+      value: true
+      evidence:
+        class: inferred
+        note: >-
+          an absence, not a literal: the extracted fact ino.motor_logic.loop.time_based_stop = false (inferred,
+          motor_logic.ino:52-71): loop() acts only inside if (Serial.available()) and no timer, millis() or watchdog
+          stops the motors
     pwm_start: {value: null, evidence: {class: unknown}}
     pwm_dead: {value: null, evidence: {class: unknown}}
     top_speed_mps: {value: null, evidence: {class: unknown}}
@@ -63,7 +96,9 @@ actuators:
           (backend/server.py:61, :866); ec1df83 src/App.jsx:56 listed /gripper_command (std_msgs/msg/String)
           there instead. Hive picks the car's gripper interface at connect (backend/robot_link.py:95-102: the
           /gripper/grab + /gripper/release services, else /gripper/position, else /gripper_open, each only when
-          the car serves or subscribes it); which one this car serves is unknown until Phase D0
+          the car serves or subscribes it); B1: the car's bridge subscribes /gripper_open
+          (gripper-bot-ws src/esp_bridge/esp_bridge/motor_commands.py:25-30, std_msgs/msg/Bool) and serves none of
+          the others (robots/gripper_01.measured.yaml)
     type:
       value: std_msgs/msg/Bool
       evidence: {class: declared, source: "hive:src/fleet/presets.jsx:54", contains: 'type: "std_msgs/msg/Bool"'}
@@ -73,7 +108,10 @@ actuators:
         class: declared
         source: "hive:backend/server.py:1206"
         contains: 'topic, value = GRIPPER_TOPIC, action == "open"'
-        note: the backend's bool interface publishes data true for open and data false for close
+        note: >-
+          the backend's bool interface publishes data true for open and data false for close; the car's bridge maps
+          data true to gripper_open_angle 120 and false to gripper_closed_angle 30 (gripper-bot-ws
+          src/esp_bridge/esp_bridge/motor_commands.py:39-40, :81)
     position_topic:
       value: /gripper/position
       evidence:
@@ -93,7 +131,12 @@ actuators:
         source: "hive:backend/server.py:867"
         contains: "create_publisher(Float32, GRIPPER_POSITION_TOPIC"
     node: {value: null, evidence: {class: unknown}}
-    qos_depth: {value: null, evidence: {class: unknown}}
+    qos_depth:
+      value: 10
+      evidence:
+        class: declared
+        source: "gripper-bot-ws:src/esp_bridge/esp_bridge/motor_commands.py:25-30"
+        contains: "self.gripper_open_callback,\n            10"
     starts_open: {value: null, evidence: {class: unknown}}
     actuation_s: {value: null, evidence: {class: unknown}}
     jaw_x_min_m: {value: null, evidence: {class: unknown}}

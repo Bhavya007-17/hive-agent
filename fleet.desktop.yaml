@@ -9,8 +9,8 @@
 # Reserved: ROS domain 77 = Hive, 99 = emulator control; ports 9091-9093 = one rosbridge per car,
 # 9094 = the rosbridge of the sim robot.
 #
-# PLACEHOLDERS: the real cars' IPs and ROS_DOMAIN_IDs are not known yet. A robot with
-# placeholder: true is refused by scripts/fleet_env.sh; its values are never used.
+# PLACEHOLDERS: a robot with placeholder: true is refused by scripts/fleet_env.sh; its values are never used.
+# The three cars were filled in B1 from Hive's saved robot settings and confirmed by their topics.
 # To fill a robot: set ip to the car's IPv4 address, set domain_id to the car's ROS_DOMAIN_ID
 # (and the same domain_id in fleet.laptop.yaml), then set placeholder: false.
 #
@@ -18,12 +18,12 @@
 #
 # car_rmw: the RMW_IMPLEMENTATION of every process here that talks to a car (scripts/ros_env.sh): one of
 # rmw_cyclonedds_cpp, rmw_fastrtps_cpp, rmw_fastrtps_dynamic_cpp (DDS: LOCALHOST discovery + ROS_STATIC_PEERS).
-# PLACEHOLDER: null until Phase D0 measures the cars' RMW; scripts/ros_env.sh refuses every car while it is null.
+# null = unset: scripts/ros_env.sh refuses every car while it is null.
 schema: hive.fleet.v1
 profile: desktop
 hive_domain_id: 77
 emulator_control_domain_id: 99
-car_rmw: null             # PLACEHOLDER: the real cars' RMW, measured in Phase D0
+car_rmw: rmw_fastrtps_cpp  # observed: S4's Hive workers reached all three cars on Fast DDS (hive-system DESKTOP.md S4 Network); B1: one topic list per car through ros_env.sh
 robots:
   - id: camera_01
     ip: 192.168.0.142     # declared by the operator (CAM session): the camera car on the lab router
@@ -31,13 +31,17 @@ robots:
     rosbridge_port: 9091
     emulated: false
     placeholder: false
-    repos: []
+    repos:
+      - name: cam-bot-ws
+        url: https://github.com/eshaqam23/cam-bot-ws
+        commit: cd2c969fdcf5681ac9a054eee7369573d340f2c6
+        role: car
   - id: lidar_01
-    ip: null              # PLACEHOLDER: the real car's IP
-    domain_id: 92         # PLACEHOLDER: must equal the real car's ROS_DOMAIN_ID; change fleet.laptop.yaml to match
+    ip: 192.168.0.143     # observed: Hive's S4 robot settings (backend log: stream ip=...143&domain_id=43, /scan); B1: /scan in its topic list
+    domain_id: 43         # observed: the same S4 log line; B1 topic list in domain 43; fleet.laptop.yaml matches
     rosbridge_port: 9092
     emulated: false
-    placeholder: true     # set false only when ip and domain_id are the real car's values
+    placeholder: false
     repos:
       - name: lid-bot-ws
         url: https://github.com/eshaqam23/lid-bot-ws
@@ -49,12 +53,16 @@ robots:
         role: dependency
         note: upstream HEAD on 2026-11-14; the commit on the car is unknown
   - id: gripper_01
-    ip: null              # PLACEHOLDER: the real car's IP
-    domain_id: 93         # PLACEHOLDER: must equal the real car's ROS_DOMAIN_ID; change fleet.laptop.yaml to match
+    ip: 192.168.0.144     # observed: Hive's S4 robot settings (backend log: stream ip=...144&domain_id=44); B1: its servo topic in its topic list
+    domain_id: 44         # observed: the same S4 log line; B1 topic list in domain 44; fleet.laptop.yaml matches
     rosbridge_port: 9093
     emulated: false
-    placeholder: true     # set false only when ip and domain_id are the real car's values
-    repos: []
+    placeholder: false
+    repos:
+      - name: gripper-bot-ws
+        url: https://github.com/eshaqam23/gripper-bot-ws
+        commit: e40d9d0c0740d3399efe3558bf38aa9ab7d83354
+        role: car
   # The SIMULATED robot of fleet.laptop.yaml (Gazebo, not hardware); not run on the desktop yet.
   - id: sim_amr_01
     ip: null

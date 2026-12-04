@@ -24,8 +24,8 @@ DOWN = SCRIPTS / "car_bridges_down.sh"
 JAZZY = Path("/opt/ros/jazzy/setup.bash")
 ROS_SITE = "/opt/ros/jazzy/lib/python3.12/site-packages"
 CAR_RMW = "rmw_cyclonedds_cpp"
-CARS = [("camera_01", 42, 9091, "192.168.50.11"), ("lidar_01", 92, 9092, "192.168.50.12"),
-        ("gripper_01", 93, 9093, "192.168.50.13")]
+CARS = [("camera_01", 42, 9091, "192.168.50.11"), ("lidar_01", 43, 9092, "192.168.50.12"),
+        ("gripper_01", 44, 9093, "192.168.50.13")]
 PORTS = [port for _, _, port, _ in CARS]
 # What a caller's shell may carry in: the bridge's environment must not keep any of it.
 STALE = {"RMW_IMPLEMENTATION": "stale_rmw", "ROS_DOMAIN_ID": "5", "ROS_LOCALHOST_ONLY": "1",

@@ -24,11 +24,12 @@ REAL_DESKTOP = REPO / "fleet.desktop.yaml"
 
 # (id, domain_id, rosbridge_port) of the three robots, in file order, for the in-memory fleets below.
 CARS = [("camera_01", 91, 9091), ("lidar_01", 92, 9092), ("gripper_01", 93, 9093)]
-# The same for the repo's real fleet files: camera_01 is the real camera car's domain since the CAM session.
-REAL_CARS = [("camera_01", 42, 9091), ("lidar_01", 92, 9092), ("gripper_01", 93, 9093)]
-# The robot of the real fleet.desktop.yaml that is filled in (CAM session), and one that is still a placeholder.
-REAL_DESKTOP_FILLED = {"camera_01": "192.168.0.142"}
-REAL_DESKTOP_PLACEHOLDER = "lidar_01"
+# The same for the repo's real fleet files: the real cars' domains (camera_01 since the CAM session, the others B1).
+REAL_CARS = [("camera_01", 42, 9091), ("lidar_01", 43, 9092), ("gripper_01", 44, 9093)]
+# The robots of the real fleet.desktop.yaml that are filled in (camera_01: CAM session; lidar_01, gripper_01: B1), and
+# the one that is still a placeholder (the simulated robot: no desktop run of the simulation).
+REAL_DESKTOP_FILLED = {"camera_01": "192.168.0.142", "lidar_01": "192.168.0.143", "gripper_01": "192.168.0.144"}
+REAL_DESKTOP_PLACEHOLDER = "sim_amr_01"
 
 
 # ---------------------------------------------------------------- in-memory fleet builders
@@ -331,7 +332,7 @@ def test_robot_env_refuses_fleet_that_does_not_validate():
 
 def test_load_fleet_rejects_duplicate_yaml_key(tmp_path):
     path = tmp_path / "fleet.laptop.yaml"
-    text = REAL_LAPTOP.read_text().replace("    domain_id: 92\n", "    domain_id: 92\n    domain_id: 94\n")
+    text = REAL_LAPTOP.read_text().replace("    domain_id: 50\n", "    domain_id: 50\n    domain_id: 94\n")
     assert text.count("\n    domain_id: ") == 5  # the duplicate key really is in the text (four robots + 1)
     path.write_text(text)
     with pytest.raises(fleet.FleetError, match="duplicate key"):
@@ -568,7 +569,7 @@ def test_cli_profile_from_env_file_when_var_unset(tmp_path):
     assert result.stdout == "laptop\n"
     result = run_cli("--root", str(root), "env", "gripper_01", env=base_env())
     assert result.returncode == 0, result.stderr
-    assert result.stdout.startswith("export ROS_DOMAIN_ID=93\n")
+    assert result.stdout.startswith("export ROS_DOMAIN_ID=44\n")
 
 
 def test_cli_env_var_wins_over_env_file(tmp_path):
@@ -757,7 +758,7 @@ def test_wrapper_sourced_success_keeps_caller_set_eu():
     result = run_bash(script, base_env(HIVE_FLEET="laptop"))
     lines = result.stdout.splitlines()
     assert "rc=0" in lines, result.stderr
-    assert "env ROS_DOMAIN_ID=92" in lines
+    assert "env ROS_DOMAIN_ID=43" in lines
     assert "flags unchanged" in lines
     assert "alive" in lines
 
@@ -780,7 +781,7 @@ def test_wrapper_sourced_profile_from_env_file(tmp_path):
     result = run_bash(script, base_env(HIVE_FLEET_ROOT=str(root)))
     lines = result.stdout.splitlines()
     assert "rc=0" in lines, result.stderr
-    assert "env ROS_DOMAIN_ID=93" in lines
+    assert "env ROS_DOMAIN_ID=44" in lines
     assert "fleet_env: HIVE_FLEET=laptop robot=gripper_01" in result.stderr
 
 
@@ -801,7 +802,7 @@ def test_wrapper_eval_form():
     script = PRE + 'eval "$(bash "$1" gripper_01)"; rc=$?\n' + REPORT
     result = run_bash(script, base_env(HIVE_FLEET="laptop", ROS_STATIC_PEERS="stale"))
     lines = result.stdout.splitlines()
-    assert "env ROS_DOMAIN_ID=93" in lines
+    assert "env ROS_DOMAIN_ID=44" in lines
     assert "env ROS_STATIC_PEERS unset" in lines
 
 
@@ -993,6 +994,11 @@ def with_repo_change(data, index=1, repo_index=0, drop=(), **changes):
 
 
 REPO_URL_MSG = "url must be"
+# B1: the camera and gripper cars' own repos (fleet pins)
+CAM_REPO = {"name": "cam-bot-ws", "url": "https://github.com/eshaqam23/cam-bot-ws",
+            "commit": "cd2c969fdcf5681ac9a054eee7369573d340f2c6", "role": "car"}
+GRIPPER_REPO = {"name": "gripper-bot-ws", "url": "https://github.com/eshaqam23/gripper-bot-ws",
+                "commit": "e40d9d0c0740d3399efe3558bf38aa9ab7d83354", "role": "car"}
 SIM_REPO = {"name": "synapse", "url": "https://github.com/Corebrum/corebrum-synapse",
             "commit": "6f7b7840e2b3345f66412a0fb800f294cb94667c", "role": "car", "path": "ros2_ws/src/synapse_sim",
             "note": "the simulation package of Corebrum Synapse ($SYNAPSE); only this subtree is the robot's code"}
@@ -1132,7 +1138,8 @@ def test_robot_repos_returns_new_dicts_and_empty_when_absent():
 def test_real_files_list_the_car_repos(path):
     data = fleet.load_fleet(path)
     repos = {r["id"]: r["repos"] for r in data["robots"]}
-    assert repos == {"camera_01": [], "lidar_01": [CAR_REPO, DEP_REPO], "gripper_01": [], "sim_amr_01": [SIM_REPO]}
+    assert repos == {"camera_01": [CAM_REPO], "lidar_01": [CAR_REPO, DEP_REPO], "gripper_01": [GRIPPER_REPO],
+                     "sim_amr_01": [SIM_REPO]}
     sim = next(r for r in data["robots"] if r["id"] == "sim_amr_01")
     assert (sim["sim"], sim["emulated"], sim["domain_id"], sim["rosbridge_port"]) == (True, False, 50, 9094)
 
@@ -1230,11 +1237,10 @@ def test_car_rmw_refused_while_unset_on_the_laptop_or_invalid_then_given():
     assert fleet.car_rmw(given, "desktop") == "rmw_fastrtps_cpp"
 
 
-def test_the_real_desktop_fleet_leaves_car_rmw_unset_until_phase_d0():
+def test_the_real_desktop_fleet_sets_car_rmw_to_the_cars_fast_dds():
+    """B1: S4's Hive workers reached all three cars on Fast DDS; B1 listed each car's topics through it."""
     data = fleet.load_fleet(REAL_DESKTOP)
-    assert "car_rmw" in data and data["car_rmw"] is None
-    with pytest.raises(fleet.FleetError, match="car_rmw is unset"):
-        fleet.car_rmw(data, "desktop")
+    assert fleet.car_rmw(data, "desktop") == "rmw_fastrtps_cpp"
     assert "car_rmw" not in fleet.load_fleet(REAL_LAPTOP)
 
 

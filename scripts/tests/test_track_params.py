@@ -104,9 +104,9 @@ def test_the_cli_refuses_with_exit_1(tmp_path, capsys):
 def test_the_laptop_gripper_builds_and_its_localizer_accepts_it():
     doc = track_params.build(REPO, "gripper_01", "lidar_01", "laptop")
     assert doc["schema"] == localizer_core.SCHEMA
-    assert doc["tracked"] == {"id": "gripper_01", "domain_id": 93, "cmd_vel_topic": "/cmd_vel",
+    assert doc["tracked"] == {"id": "gripper_01", "domain_id": 44, "cmd_vel_topic": "/cmd_vel",
                               "base_frame": "base_footprint"}
-    assert doc["observer"]["id"] == "lidar_01" and doc["observer"]["domain_id"] == 92
+    assert doc["observer"]["id"] == "lidar_01" and doc["observer"]["domain_id"] == 43
     assert doc["observer"]["scan_topic"] == "/scan" and doc["observer"]["base_frame"] == "base_footprint"
     assert doc["observer"]["lidar_frame"] == "laser"
     assert doc["tracked_box"] == {"length_m": 0.26, "width_m": 0.22}

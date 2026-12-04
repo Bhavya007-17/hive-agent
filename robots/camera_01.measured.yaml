@@ -1,0 +1,84 @@
+# Observed facts of camera_01 (schema hive.body-measured.v1): seen on the real car's live graph in B1, from the desktop
+# through scripts/ros_env.sh (Fast DDS, domain 42). Desktop profile only: the laptop's camera_01 is the emulator,
+# which runs on the body file and robots/camera_01.emulated.yaml (body/loader.py).
+# The camera values hold at the B1 runtime profile (color 424x240x15, depth 480x270x15; the ros2 param set commands
+# are in docs/DECISIONS.md, B1). The driver starts at its default 640x480 after a reboot (colour hfov 55.698 deg there)
+# until B2's perception_up.sh sets the profile again.
+schema: hive.body-measured.v1
+robot_id: camera_01
+facts:
+  camera.topic:
+    value: /camera/camera/color/image_raw
+    evidence: {class: observed, source: "knowledge/observed/camera_01.json: topics"}
+  camera.type:
+    value: sensor_msgs/msg/Image
+    evidence: {class: observed, source: "knowledge/observed/camera_01.json: topics /camera/camera/color/image_raw"}
+  camera.node:
+    value: /camera/camera
+    evidence: {class: observed, source: "knowledge/observed/camera_01.json: nodes, publisher of the colour image"}
+  camera.frame_id:
+    value: camera_color_optical_frame
+    evidence: {class: observed, source: "knowledge/observed/camera_01.json: /camera/camera/color/image_raw frame_id"}
+  camera.width:
+    value: 424
+    evidence: {class: observed, source: "knowledge/observed/camera_01.json: /camera/camera/color/image_raw sample"}
+  camera.height:
+    value: 240
+    evidence: {class: observed, source: "knowledge/observed/camera_01.json: /camera/camera/color/image_raw sample"}
+  camera.encoding:
+    value: rgb8
+    evidence: {class: observed, source: "knowledge/observed/camera_01.json: /camera/camera/color/image_raw sample"}
+  camera.rate_hz:
+    value: 13.9
+    evidence:
+      class: observed
+      source: "knowledge/observed/camera_01.json: /camera/camera/color/image_raw rate_hz"
+      note: an 8 s capture with every topic read at once; colour and depth alone gave 14.6 Hz over 20 s (B1)
+  camera.hfov_deg:
+    value: 69.987
+    evidence:
+      class: observed
+      source: "camera_01 /camera/camera/color/camera_info (B1)"
+      note: 2*atan(width/2/fx) with width 424, fx 302.8388 (fy 302.5784, cx 212.33, cy 129.96, plumb_bob, D zero)
+  depth.topic:
+    value: /camera/camera/depth/image_rect_raw
+    evidence: {class: observed, source: "knowledge/observed/camera_01.json: topics"}
+  depth.type:
+    value: sensor_msgs/msg/Image
+    evidence: {class: observed, source: "knowledge/observed/camera_01.json: topics /camera/camera/depth/image_rect_raw"}
+  depth.node:
+    value: /camera/camera
+    evidence: {class: observed, source: "knowledge/observed/camera_01.json: nodes, publisher of the depth image"}
+  depth.frame_id:
+    value: camera_depth_optical_frame
+    evidence: {class: observed, source: "knowledge/observed/camera_01.json: /camera/camera/depth/image_rect_raw frame_id"}
+  depth.width:
+    value: 480
+    evidence: {class: observed, source: "knowledge/observed/camera_01.json: /camera/camera/depth/image_rect_raw sample"}
+  depth.height:
+    value: 270
+    evidence: {class: observed, source: "knowledge/observed/camera_01.json: /camera/camera/depth/image_rect_raw sample"}
+  depth.encoding:
+    value: 16UC1
+    evidence:
+      class: observed
+      source: "knowledge/observed/camera_01.json: /camera/camera/depth/image_rect_raw sample"
+      note: unsigned 16-bit depth, millimetres in the RealSense driver
+  depth.rate_hz:
+    value: 15.0
+    evidence: {class: observed, source: "knowledge/observed/camera_01.json: /camera/camera/depth/image_rect_raw rate_hz"}
+  depth.hfov_deg:
+    value: 89.852
+    evidence:
+      class: observed
+      source: "camera_01 /camera/camera/depth/camera_info (B1)"
+      note: 2*atan(width/2/fx) with width 480, fx 240.6194 (fy 240.6194, cx 242.33, cy 133.09, plumb_bob, D zero)
+  depth.info_topic:
+    value: /camera/camera/depth/camera_info
+    evidence: {class: observed, source: "knowledge/observed/camera_01.json: topics"}
+  drive.debug_topics:
+    value: [/ros_data, /esp_data]
+    evidence:
+      class: observed
+      source: "knowledge/observed/camera_01.json: topics published by /motor_commands"
+      note: std_msgs/msg/String; cam-bot-ws src/esp_bridge/esp_bridge/motor_commands.py:23-24 declares both

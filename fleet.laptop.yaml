@@ -28,10 +28,14 @@ robots:
     # commit). Set it to the real car's topic and type once Phase D0 has observed them.
     camera_topic: /camera/camera/color/image_raw
     camera_type: sensor_msgs/msg/Image
-    repos: []
+    repos:
+      - name: cam-bot-ws
+        url: https://github.com/eshaqam23/cam-bot-ws
+        commit: cd2c969fdcf5681ac9a054eee7369573d340f2c6
+        role: car
   - id: lidar_01
     ip: 127.0.0.1
-    domain_id: 92
+    domain_id: 43         # the real LiDAR car's domain (fleet.desktop.yaml, B1): both files agree
     rosbridge_port: 9092
     emulated: true
     repos:
@@ -46,10 +50,14 @@ robots:
         note: upstream HEAD on 2026-11-14; the commit on the car is unknown
   - id: gripper_01
     ip: 127.0.0.1
-    domain_id: 93
+    domain_id: 44         # the real gripper car's domain (fleet.desktop.yaml, B1): both files agree
     rosbridge_port: 9093
     emulated: true
-    repos: []
+    repos:
+      - name: gripper-bot-ws
+        url: https://github.com/eshaqam23/gripper-bot-ws
+        commit: e40d9d0c0740d3399efe3558bf38aa9ab7d83354
+        role: car
   # A SIMULATED robot (Phase A5), not hardware and not the emulator: synapse_sim's 2-wheel AMR with a 2D lidar and
   # an RGB-D camera in Gazebo Harmonic, headless. Started by scripts/sim_up.sh (see docs/ADD_A_ROBOT.md).
   - id: sim_amr_01

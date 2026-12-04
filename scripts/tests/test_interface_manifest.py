@@ -172,7 +172,7 @@ def test_capture_refuses_an_empty_graph_and_writes_nothing(tmp_path, capsys):
     status, root, _ = run_capture(tmp_path, ["lidar_01"], capture_graph=empty)
     err = capsys.readouterr().err
     print("REJECTED:", err.strip())
-    assert status == 1 and "no node found in ROS domain 92 for lidar_01 (emulated)" in err
+    assert status == 1 and "no node found in ROS domain 43 for lidar_01 (emulated)" in err
     assert "is the robot (its emulator) running?" in err
     assert not (root / "knowledge").exists()
 
@@ -358,11 +358,11 @@ def test_capture_writes_the_default_path_of_the_evidence_class(tmp_path, capsys)
     assert status == 0, capsys.readouterr().err
     written = root / "knowledge" / "emulated" / "lidar_01.json"
     doc = json.loads(written.read_text(encoding="utf-8"))
-    assert (doc["robot_id"], doc["evidence"], doc["profile"], doc["domain_id"]) == ("lidar_01", "emulated", "laptop", 92)
+    assert (doc["robot_id"], doc["evidence"], doc["profile"], doc["domain_id"]) == ("lidar_01", "emulated", "laptop", 43)
     assert doc["capture"]["seconds"] == 2.0 and doc["nodes"] == ["/motor_commands", "/sllidar_node"]
     assert written.read_text(encoding="utf-8").endswith("}\n")
     assert environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] == "LOCALHOST" and "ROS_STATIC_PEERS" not in environ
-    assert "lidar_01 (emulated, domain 92): 2 nodes, 4 topics, 2 services" in capsys.readouterr().out
+    assert "lidar_01 (emulated, domain 43): 2 nodes, 4 topics, 2 services" in capsys.readouterr().out
 
 
 def test_capture_of_a_real_robot_is_observed_and_reaches_it_by_static_peer(tmp_path):

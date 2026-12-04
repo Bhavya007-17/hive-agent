@@ -603,7 +603,7 @@ OBSERVED_TOPIC = {"lidar.topic": {"value": "/scan", "evidence": {"class": "obser
 
 def test_observed_fact_without_an_observed_manifest_fails(tree, capsys):
     write_yaml(tree.robots / f"{ROVER}.measured.yaml", measured_overlay(ROVER, OBSERVED_TOPIC))
-    code, out = run(tree, capsys=capsys)
+    code, out = run(tree, "desktop", ROVER, capsys=capsys)
     line = assert_one_fail(code, out, ROVER, "lidar.topic", "observed")
     assert f"knowledge/observed/{ROVER}.json" in line and "does not exist" in line
 
@@ -612,12 +612,12 @@ def test_observed_fact_missing_from_the_observed_manifest_fails(tree, capsys):
     write_yaml(tree.robots / f"{ROVER}.measured.yaml", measured_overlay(ROVER, OBSERVED_TOPIC))
     write_json(tree.root / "knowledge" / "observed" / f"{ROVER}.json",
                manifest(ROVER, "observed", [("/cmd_vel", "geometry_msgs/msg/Twist")]))
-    code, out = run(tree, capsys=capsys)
+    code, out = run(tree, "desktop", ROVER, capsys=capsys)
     line = assert_one_fail(code, out, ROVER, "lidar.topic", "observed")
     assert "does not list" in line
     write_json(tree.root / "knowledge" / "observed" / f"{ROVER}.json",
                manifest(ROVER, "observed", [("/scan", "sensor_msgs/msg/LaserScan")]))
-    code, out = run(tree, capsys=capsys)
+    code, out = run(tree, "desktop", ROVER, capsys=capsys)
     assert fails(out) == [] and code == 0, "\n".join(out)
 
 
@@ -625,7 +625,7 @@ def test_observed_manifest_that_is_an_emulated_capture_fails(tree, capsys):
     write_yaml(tree.robots / f"{ROVER}.measured.yaml", measured_overlay(ROVER, OBSERVED_TOPIC))
     write_json(tree.root / "knowledge" / "observed" / f"{ROVER}.json",
                manifest(ROVER, "emulated", [("/scan", "sensor_msgs/msg/LaserScan")]))
-    code, out = run(tree, capsys=capsys)
+    code, out = run(tree, "desktop", ROVER, capsys=capsys)
     assert_one_fail(code, out, ROVER, "lidar.topic", "emulated")
 
 
@@ -635,8 +635,16 @@ def test_observed_type_must_be_the_type_of_the_groups_topic(tree, capsys):
     write_yaml(tree.robots / f"{ROVER}.measured.yaml", measured_overlay(ROVER, overlay))
     write_json(tree.root / "knowledge" / "observed" / f"{ROVER}.json",
                manifest(ROVER, "observed", [("/scan", "sensor_msgs/msg/LaserScan")]))
-    code, out = run(tree, capsys=capsys)
+    code, out = run(tree, "desktop", ROVER, capsys=capsys)
     assert_one_fail(code, out, ROVER, "lidar.type", "PointCloud2")
+
+
+def test_observed_fact_is_not_checked_on_the_laptop(tree, capsys):
+    """B1: the measured overlay is the real car's and applies on the desktop only; the laptop's view has no observed
+    fact, so no manifest of the real car is needed there."""
+    write_yaml(tree.robots / f"{ROVER}.measured.yaml", measured_overlay(ROVER, OBSERVED_TOPIC))
+    code, out = run(tree, "laptop", ROVER, capsys=capsys)
+    assert fails(out) == [] and code == 0, "\n".join(out)
 
 
 def test_emulated_value_needed_on_the_desktop_fails(tree, capsys):
@@ -800,14 +808,31 @@ def test_disabled_include_is_not_followed(tree, capsys):
     assert any(g.startswith(f"code fact the body ignores: 9 more facts in 5 files of {DEP}") for g in found), found
 
 
-def test_gap_report_lists_what_waits_on_d0(tree, capsys):
+def test_gap_report_lists_unknowns_with_the_phase_that_measures_them_and_what_waits_on_d0(tree, capsys):
     found = rover_gaps(tree, capsys)
-    assert "waits on D0: drive.pwm_start unknown (the laptop runs on the emulated value 60)" in found
-    assert "waits on D0: body.length_m unknown" in found
+    # B1: self-calibration (B3) measures the physical response; every other unknown is B5's
+    assert "unknown, measured in B3: drive.pwm_start (the laptop runs on the emulated value 60)" in found
+    assert "unknown, measured in B3: body.length_m" in found
+    assert not any(g.startswith("waits on D0: drive.pwm_start") or g.startswith("waits on D0: body.length_m")
+                   for g in found)
     assert f'waits on D0: lidar.topic = "/scan" rests on {DEP} @{DEP_COMMIT[:12]}, a dependency whose commit on ' \
            "the car is unknown" in found
     assert any(g.startswith("waits on D0: lidar.range_min_m = 0.15 inferred") and "CONFLICT" in g for g in found)
     assert not any("drive.wheel_base_m" in g for g in found if g.startswith("waits on D0"))
+
+
+def test_measuring_phase_is_b3_for_the_physical_response_else_b5():
+    assert all(body_lint.measuring_phase(k) == "B3" for k in ("deadband.wheel_start_mps", "drive.left_gain",
+                                                               "drive.pwm_start", "body.width_m", "camera.pitch_down_deg"))
+    assert all(body_lint.measuring_phase(k) == "B5" for k in ("gripper.starts_open", "lidar.noise_sigma_m",
+                                                               "body.color_rgb", "places.parked_at", "depth.qos_depth"))
+
+
+def test_a_conflict_settled_by_an_observed_value_is_not_reported(tree, capsys):
+    """B1: once the desktop view holds an observed value for the fact, its body note's CONFLICT is settled."""
+    settled = {"lidar.range_min_m": {"value": 0.05, "evidence": {"class": "observed", "source": "/scan on the car"}}}
+    write_yaml(tree.robots / f"{ROVER}.measured.yaml", measured_overlay(ROVER, settled))
+    assert not any(g.startswith("waits on D0: lidar.range_min_m") for g in rover_gaps(tree, capsys))
 
 
 def test_gap_report_has_no_unknown_blocks_when_requirements_are_known(tree, capsys):

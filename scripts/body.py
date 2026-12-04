@@ -7,7 +7,8 @@ strict pydantic schema hive.body.v1, and the loader the agent uses:
     <id>.yaml             hive.body.v1            the grouped body: sources, identity, morphology, sensors,
                                                   actuators, primitives, skills, safety, agenticros, ...; facts of
                                                   class declared / inferred / unknown
-    <id>.measured.yaml    hive.body-measured.v1   flat fact keys, classes measured / observed; win over the body
+    <id>.measured.yaml    hive.body-measured.v1   flat fact keys, classes measured / observed; win over the body,
+                                                  on the desktop profile only (B1: the real car's values)
     <id>.emulated.yaml    hive.body-emulated.v1   flat fact keys, class emulated (ASSUMED); fill only unknown facts,
                                                   and only on the laptop profile or for the emulator
     <id>.self.yaml        hive.body-self.v1       B0: flat fact keys, class self_measured, written only by
@@ -73,6 +74,9 @@ FACT_TYPES = {
     "camera.qos_depth": "int", "camera.width": "int", "camera.height": "int", "camera.encoding": "str",
     "camera.rate_hz": "float", "camera.hfov_deg": "float", "camera.mount_x_m": "float", "camera.mount_z_m": "float",
     "camera.pitch_down_deg": "float", "camera.noise_sigma": "float",
+    "depth.topic": "str", "depth.type": "str", "depth.node": "str", "depth.frame_id": "str", "depth.qos_depth": "int",
+    "depth.width": "int", "depth.height": "int", "depth.encoding": "str", "depth.rate_hz": "float",
+    "depth.hfov_deg": "float", "depth.info_topic": "str",
     "gripper.topic": "str", "gripper.type": "str", "gripper.open_value": "bool", "gripper.position_topic": "str",
     "gripper.position_type": "str", "gripper.node": "str",
     "gripper.qos_depth": "int", "gripper.starts_open": "bool", "gripper.actuation_s": "float",
@@ -81,7 +85,7 @@ FACT_TYPES = {
     "frames.base": "str",
     "places.parked_at": "str",
 }
-SENSOR_GROUPS = ("lidar", "camera", "gripper")
+SENSOR_GROUPS = ("lidar", "camera", "depth", "gripper")
 # Groups resolve(for_emulator=True) leaves out: commissioning results (written from emulator truth, never read by
 # it), the base frame and the place a car is parked at (the emulator has its own start poses).
 EMULATOR_EXCLUDED_GROUPS = ("deadband", "frames", "places")
@@ -96,7 +100,8 @@ _SOURCE_NAME_RE = re.compile(SOURCE_NAME_PATTERN)
 _HEAD_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _ROBOT_ID_RE = re.compile(fleet.ROBOT_ID_PATTERN)
 # The key prefix of a sensor's or actuator's facts, by its kind (the schema fixes an item's id to it).
-_KIND_PREFIX = {"lidar": "lidar", "camera": "camera", "differential_drive": "drive", "gripper": "gripper"}
+_KIND_PREFIX = {"lidar": "lidar", "camera": "camera", "depth": "depth", "differential_drive": "drive",
+                "gripper": "gripper"}
 _ITEM_FIELDS = ("id", "kind", "deadband")  # fields of an item that are not its facts
 
 parse_citation = schema.parse_citation
@@ -227,16 +232,15 @@ VALIDATORS = {"body": validate_body, "measured": validate_measured, "emulated": 
 
 
 def validate_shadowing(body, measured, emulated):
-    """Problems where valid files would let an emulated value replace a known (declared, inferred, measured,
-    observed) one; the same rule as the loader's."""
+    """Problems where valid files would let an emulated value replace a known (declared, inferred) one of the body
+    file; the same rule as the loader's. B1: the measured overlay is the desktop's, never applied with the emulated
+    one, so its values (measured is accepted for the call's shape) shadow nothing."""
+    del measured
     if emulated is None:
         return []
     robot_id = (body.get("identity") or {}).get("robot_id")
     known = {key: (_evidence(fact).get("class"), file_name(robot_id, "body"))
              for key, fact in file_facts(body).items() if _evidence(fact).get("class") != "unknown"}
-    if measured is not None:
-        known = {**known, **{key: (_evidence(fact).get("class"), file_name(robot_id, "measured"))
-                             for key, fact in file_facts(measured).items()}}
     return [
         f"fact {key!r}: the emulated overlay may only fill a fact that is unknown, but it is "
         f"{known[key][0]} in {known[key][1]}"

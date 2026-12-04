@@ -464,8 +464,6 @@ SHADOW_REJECTED = [
                  id="shadows_declared"),
     pytest.param(lambda: (body_data(), None, with_fact(emulated_data(), QOS, emulated(5))), QOS, "inferred",
                  id="shadows_inferred"),
-    pytest.param(lambda: (body_data(), measured_data(), with_fact(emulated_data(), LEFT, emulated(1.0))), LEFT,
-                 "measured", id="shadows_measured"),
 ]
 
 
@@ -476,6 +474,11 @@ def test_emulated_overlay_shadowing_rejected(build, key, evidence):
     assert len(problems) == 1
     assert repr(key) in problems[0]
     assert evidence in problems[0]
+
+
+def test_measured_value_never_shadows_an_emulated_one():
+    """B1: the measured overlay is the real car's (desktop only) and is never applied with the emulated one."""
+    assert body.validate_shadowing(body_data(), measured_data(), with_fact(emulated_data(), LEFT, emulated(1.0))) == []
 
 
 # ---------------------------------------------------------------- sanity of resolved facts: rejections
@@ -500,6 +503,7 @@ SANITY_REJECTED = [
                  id="jaw_swapped"),
     pytest.param({"camera.hfov_deg": 180.0}, "(0, 180)", id="hfov_180"),
     pytest.param({"camera.hfov_deg": 0.0}, "(0, 180)", id="hfov_0"),
+    pytest.param({"depth.hfov_deg": 180.0}, "'depth.hfov_deg': value must be in (0, 180)", id="depth_hfov_180"),
     pytest.param({FLOOR: -0.15}, "'deadband.wheel_start_mps': value must be > 0, got -0.15", id="floor_negative"),
     pytest.param({"deadband.w_start_radps": -1.2}, "'deadband.w_start_radps': value must be > 0",
                  id="w_start_negative"),
@@ -686,14 +690,19 @@ def test_resolve_for_emulator_applies_the_emulated_overlay_on_desktop(tmp_path):
     assert body.resolve(folder, "lidar_01", "desktop", for_emulator=True)[PWM_START]["value"] == 60
 
 
-def test_resolve_measured_wins_over_the_body_on_every_profile(tmp_path):
+def test_resolve_measured_wins_over_the_body_on_the_desktop_only(tmp_path):
+    """B1: measured / observed values are the real car's; the laptop's car is the emulator (body + emulated)."""
     overlay = with_fact(measured_data(), WHEEL, measured(0.205))
     folder = robots_dir(tmp_path, body_file=body_data(), measured_file=overlay, emulated_file=emulated_data())
-    for profile in ("desktop", "laptop"):
-        facts = body.resolve(folder, "lidar_01", profile)
-        assert facts[WHEEL] == {"value": 0.205, "evidence": "measured",
-                                "source": "runs/commissioning/2026-12-01/lidar_01.json", "note": None}
-        assert facts[LEFT]["value"] == 0.96
+    desktop = body.resolve(folder, "lidar_01", "desktop")
+    assert desktop[WHEEL] == {"value": 0.205, "evidence": "measured",
+                              "source": "runs/commissioning/2026-12-01/lidar_01.json", "note": None}
+    assert desktop[LEFT]["value"] == 0.96
+    for laptop in (body.resolve(folder, "lidar_01", "laptop"), body.resolve(folder, "lidar_01", "desktop",
+                                                                            for_emulator=True)):
+        assert laptop[WHEEL]["value"] == 0.2032 and laptop[WHEEL]["evidence"] == "declared"
+        assert laptop[LEFT] == {"value": None, "evidence": "unknown", "source": None, "note": None}
+        assert laptop[PWM_START]["evidence"] == "emulated"
 
 
 def test_resolve_result_is_json_serialisable_and_fresh(tmp_path):
@@ -747,9 +756,10 @@ def test_validators_accept_the_builders():
 
 
 def test_registry_matches_common_contract_2():
-    assert len(body.FACT_TYPES) == 71  # 19 drive/body + 21 lidar + 14 camera + 12 gripper + 3 deadband + 2
-    assert {body.fact_group(k) for k in body.FACT_TYPES} == {"drive", "lidar", "camera", "gripper", "deadband",
-                                                             "frames", "places"}
+    # 19 drive/body + 21 lidar + 14 camera + 11 depth (B1) + 12 gripper + 3 deadband + 2
+    assert len(body.FACT_TYPES) == 82
+    assert {body.fact_group(k) for k in body.FACT_TYPES} == {"drive", "lidar", "camera", "depth", "gripper",
+                                                             "deadband", "frames", "places"}
     assert body.group_keys("drive")[-4:] == ("body.length_m", "body.width_m", "body.height_m", "body.color_rgb")
     assert body.FACT_TYPES["body.color_rgb"] == "rgb"
     assert body.FACT_TYPES["lidar.services"] == "list[str]"
@@ -1182,11 +1192,13 @@ DRIVE_BODY_UNKNOWN = (
     "drive.pwm_start", "drive.pwm_dead", "drive.top_speed_mps", "drive.left_gain", "drive.right_gain",
     "drive.motor_time_constant_s", "body.length_m", "body.width_m", "body.height_m", "body.color_rgb",
 )
-SAME_BRIDGE_INFERRED = {
-    "drive.bridge_node": "motor_commands", "drive.cmd_qos_depth": 10, "drive.wheel_base_m": 0.2032,
-    "drive.pwm_full_scale_mps": 0.5, "drive.pwm_max": 255, "drive.holds_last_command": True,
-}
 TWIST = {"drive.cmd_topic": "/cmd_vel", "drive.cmd_type": "geometry_msgs/msg/Twist"}
+# B1: read in each car's own repo (cam-bot-ws, gripper-bot-ws), the same bridge as lid-bot-ws's
+CAR_BRIDGE_DECLARED = {
+    **TWIST, "drive.bridge_node": "motor_commands", "drive.cmd_qos_depth": 10, "drive.wheel_base_m": 0.2032,
+    "drive.pwm_full_scale_mps": 0.5, "drive.pwm_max": 255,
+}
+DEPTH_UNKNOWN = tuple(k for k in body.FACT_TYPES if k.startswith("depth."))  # B1: observed on the desktop only
 NEW_GROUPS_UNKNOWN = ("frames.base", "places.parked_at")  # hive.body.v1: unknown in every body file (but lidar_01's
 NAV_ROBOTS = ("lidar_01",)  # frames.base, A6; gripper_01's, A10) | A6: localization slam and the nav capabilities
 TRACKED_ROBOTS = {"gripper_01": "lidar_01"}  # A10: localization tracked, observer; nav_goal and path_check
@@ -1216,23 +1228,24 @@ SPEC_BODY = {
     },
     "camera_01": {
         **{k: ("declared", v) for k, v in {
-            **TWIST, "camera.topic": "/camera/camera/color/image_raw", "camera.type": "sensor_msgs/msg/Image"}.items()},
-        **{k: ("inferred", v) for k, v in SAME_BRIDGE_INFERRED.items()},
+            **CAR_BRIDGE_DECLARED, "camera.topic": "/camera/camera/color/image_raw",
+            "camera.type": "sensor_msgs/msg/Image"}.items()},
+        "drive.holds_last_command": ("inferred", True),
         **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + DEADBAND + NEW_GROUPS_UNKNOWN + (
             "camera.node", "camera.frame_id", "camera.qos_depth", "camera.width", "camera.height", "camera.encoding",
             "camera.rate_hz", "camera.hfov_deg", "camera.mount_x_m", "camera.mount_z_m", "camera.pitch_down_deg",
             "camera.noise_sigma",
-        )},
+        ) + DEPTH_UNKNOWN},
     },
     "gripper_01": {
         **{k: ("declared", v) for k, v in {
-            **TWIST, "gripper.topic": "/gripper_open", "gripper.type": "std_msgs/msg/Bool",
+            **CAR_BRIDGE_DECLARED, "gripper.topic": "/gripper_open", "gripper.type": "std_msgs/msg/Bool",
             "gripper.open_value": True, "gripper.position_topic": "/gripper/position",
-            "gripper.position_type": "std_msgs/msg/Float32"}.items()},
-        **{k: ("inferred", v) for k, v in SAME_BRIDGE_INFERRED.items()},
+            "gripper.position_type": "std_msgs/msg/Float32", "gripper.qos_depth": 10}.items()},
+        "drive.holds_last_command": ("inferred", True),
         "frames.base": ("inferred", "base_footprint"),  # A10: a frame of ours (the peer localizer publishes it)
         **{k: ("unknown", None) for k in ("drive.debug_topics",) + DRIVE_BODY_UNKNOWN + DEADBAND + ("places.parked_at",) + (
-            "gripper.node", "gripper.qos_depth", "gripper.starts_open", "gripper.actuation_s", "gripper.jaw_x_min_m",
+            "gripper.node", "gripper.starts_open", "gripper.actuation_s", "gripper.jaw_x_min_m",
             "gripper.jaw_x_max_m", "gripper.jaw_half_width_m",
         )},
     },
@@ -1242,7 +1255,7 @@ SPEC_BODY = {
 # first. rate_hz (the freshness bound) is not a requirement: on the desktop only the emulated overlay knows it, and
 # a desktop body needing an emulated value does not load; the skill precheck rejects not_ready while it is unknown.
 SPEC_GROUPS = {
-    "camera_01": (["camera"], ["drive"], ["read", "check_fresh", "snapshot", "timed_move", "stop", "wait"],
+    "camera_01": (["camera", "depth"], ["drive"], ["read", "check_fresh", "snapshot", "timed_move", "stop", "wait"],
                   {"capture_image": ["check_fresh", "snapshot", "camera.topic", "camera.type"],
                    "inspect_area": ["check_fresh", "snapshot", "camera.topic", "camera.type"],
                    # A13: the camera car turns and drives on a fresh sighting of its target
@@ -1292,7 +1305,7 @@ SPEC_EMULATED = {
     },
     "gripper_01": {
         **drive_overlay(58, 36, 0.44, 1.0, 0.97, 0.18, 0.11, [90, 50, 50]), "drive.debug_topics": [],
-        "gripper.node": "gripper_node", "gripper.qos_depth": 10, "gripper.starts_open": True,
+        "gripper.node": "gripper_node", "gripper.starts_open": True,  # B1: gripper.qos_depth is declared
         "gripper.actuation_s": 0.4, "gripper.jaw_x_min_m": 0.13, "gripper.jaw_x_max_m": 0.21,
         "gripper.jaw_half_width_m": 0.045,
     },
@@ -1304,7 +1317,8 @@ PARKED_AT = {"camera_01": "camera_post", "lidar_01": "lidar_post", "gripper_01":
 # every emulated overlay. The same on every emulated car, and what the emulator's motor model gives for the sweep.
 COMMISSIONED = {"deadband.v_start_mps": 0.15, "deadband.w_start_radps": 1.2, "deadband.wheel_start_mps": 0.15}
 
-SPEC_SOURCES = {"lidar_01": {"lid-bot-ws", "sllidar_ros2"}, "camera_01": {"hive"}, "gripper_01": {"hive"}}
+SPEC_SOURCES = {"lidar_01": {"lid-bot-ws", "sllidar_ros2"}, "camera_01": {"hive", "cam-bot-ws"},
+                "gripper_01": {"hive", "gripper-bot-ws"}}
 
 
 def require_checkouts(robot_ids=ROBOT_IDS):
@@ -1318,7 +1332,12 @@ def require_checkouts(robot_ids=ROBOT_IDS):
 def test_real_body_and_overlay_validate(robot_id):
     assert body.validate_body(body.load_body(REAL_ROBOTS, robot_id), robot_id) == []
     assert body.validate_emulated(body.load_emulated(REAL_ROBOTS, robot_id), robot_id) == []
-    assert body.load_measured(REAL_ROBOTS, robot_id) is None  # no commissioning run yet
+    # B1: what the real car showed on its graph (class observed, desktop only)
+    measured = body.load_measured(REAL_ROBOTS, robot_id)
+    assert body.validate_measured(measured, robot_id) == []
+    assert {f["evidence"]["class"] for f in measured["facts"].values()} == {"observed"}
+    assert all(f["evidence"]["source"].startswith(f"knowledge/observed/{robot_id}.json")
+               or f["evidence"]["source"].startswith(f"{robot_id} /") for f in measured["facts"].values())
 
 
 @pytest.mark.parametrize("robot_id", ROBOT_IDS)
@@ -1364,7 +1383,9 @@ def test_real_body_sources_are_the_specified_checkouts(robot_id):
     assert set(sources) == SPEC_SOURCES[robot_id]
     expected = {"lid-bot-ws": "87ba556ebeef13a058d1f2f0b5998de6a105ece0",
                 "sllidar_ros2": "34300099fadfc772965962dec837bf436706188f",
-                "hive": "b46e3252734c9b892b7fb4a040e640fbb18435e2"}  # A9: Hive feature/agent-integration
+                "hive": "b46e3252734c9b892b7fb4a040e640fbb18435e2",  # A9: Hive feature/agent-integration
+                "cam-bot-ws": "cd2c969fdcf5681ac9a054eee7369573d340f2c6",  # B1: the fleet pins
+                "gripper-bot-ws": "e40d9d0c0740d3399efe3558bf38aa9ab7d83354"}
     assert all(sources[name]["commit"].startswith(expected[name]) for name in sources)
 
 
@@ -1383,7 +1404,7 @@ def test_real_notes_record_the_open_conflicts():
     assert "no agent skill or primitive uses it" in position
     camera = body.file_facts(body.load_body(REAL_ROBOTS, "camera_01"))["camera.topic"]["evidence"]
     assert camera["source"] == "hive:src/fleet/presets.jsx:28"
-    assert "ec1df83" in camera["note"] and "/camera/raw" in camera["note"] and "Phase D0" in camera["note"]
+    assert "ec1df83" in camera["note"] and "/camera/raw" in camera["note"] and "B1 observed" in camera["note"]
 
 
 def test_real_body_files_match_the_laptop_fleet_ids():
@@ -1391,8 +1412,9 @@ def test_real_body_files_match_the_laptop_fleet_ids():
     ids = {robot["id"] for robot in robots}
     emulated = {robot["id"] for robot in robots if robot["emulated"]}  # a sim robot has no emulator overlay
     assert emulated and emulated != ids
-    assert {p.name for p in REAL_ROBOTS.glob("*.yaml")} == (
-        {f"{rid}.yaml" for rid in ids} | {f"{rid}.emulated.yaml" for rid in emulated})
+    assert {p.name for p in REAL_ROBOTS.glob("*.yaml")} - {f"{rid}.self.yaml" for rid in ids} == (
+        {f"{rid}.yaml" for rid in ids} | {f"{rid}.emulated.yaml" for rid in emulated}
+        | {f"{rid}.measured.yaml" for rid in emulated})  # B1: the real cars' observed facts
 
 
 @pytest.mark.parametrize("robot_id", ROBOT_IDS)
@@ -1400,6 +1422,20 @@ def test_real_desktop_deadband_facts_are_unknown(robot_id):
     facts = body.resolve(REAL_ROBOTS, robot_id, "desktop")
     assert all(facts[key] == {"value": None, "evidence": "unknown", "source": None, "note": None} for key in DEADBAND)
     assert facts["places.parked_at"]["value"] is None
+
+
+def test_real_observed_facts_apply_on_the_desktop_only():
+    """B1: the depth stream and the car's own range_min are the real car's; the emulator has no depth."""
+    desktop, laptop = (body.resolve(REAL_ROBOTS, "camera_01", p) for p in ("desktop", "laptop"))
+    assert desktop["depth.topic"]["value"] == "/camera/camera/depth/image_rect_raw"
+    assert desktop["depth.topic"]["evidence"] == desktop["camera.hfov_deg"]["evidence"] == "observed"
+    assert desktop["camera.width"]["value"] == 424 and laptop["camera.width"]["value"] == 640
+    assert all(laptop[key]["value"] is None for key in DEPTH_UNKNOWN)
+    lidar_desktop, lidar_laptop = (body.resolve(REAL_ROBOTS, "lidar_01", p) for p in ("desktop", "laptop"))
+    assert lidar_desktop["lidar.range_min_m"]["value"] == 0.05 and lidar_laptop["lidar.range_min_m"]["value"] == 0.15
+    gripper = body.resolve(REAL_ROBOTS, "gripper_01", "desktop")
+    assert gripper["gripper.node"]["value"] == "/motor_commands"
+    assert gripper["drive.debug_topics"]["value"] == ["/ros_data", "/esp_data"]
 
 
 def test_real_resolve_desktop_keeps_unknowns_and_laptop_fills_them():

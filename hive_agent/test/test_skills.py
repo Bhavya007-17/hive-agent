@@ -134,9 +134,14 @@ def test_precheck_without_perception_is_not_ready(root):
     assert pre({"route_id": "pickup_corridor"}, health("lidar"))[0] == "not_ready"
 
 
-def test_desktop_body_without_a_measured_rate_is_not_ready(root):
-    # the desktop body loads (rate_hz is no requirement) but has no freshness bound: never a default number
-    body = load_body(REPO / "robots", LIDAR, "desktop")
+def test_desktop_body_without_a_measured_rate_is_not_ready(root, tmp_path):
+    # the desktop body loads (rate_hz is no requirement) but has no freshness bound: never a default number.
+    # B1: the real car's rate is observed (robots/<id>.measured.yaml); without that overlay it is unknown.
+    robots = tmp_path / "robots_without_observed"
+    shutil.copytree(REPO / "robots", robots)
+    (robots / f"{LIDAR}.measured.yaml").unlink()
+    assert load_body(REPO / "robots", LIDAR, "desktop").facts["lidar.rate_hz"].evidence_class == "observed"
+    body = load_body(robots, LIDAR, "desktop")
     env = base.SkillEnv(robot_id=LIDAR, body=body, profile="laptop", root=root)
     code, message = registry.table(env)["scan_route"][2]({"route_id": "pickup_corridor"}, health("lidar"))
     assert code == "not_ready" and "rate_hz (unknown)" in message

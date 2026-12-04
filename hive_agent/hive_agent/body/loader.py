@@ -6,14 +6,17 @@
 robots/ holds up to four files per robot (schema.py has the format):
 
     <id>.yaml             hive.body.v1            classes declared / inferred / unknown / policy (B0)
-    <id>.measured.yaml    hive.body-measured.v1   classes measured / observed: win over the body file
+    <id>.measured.yaml    hive.body-measured.v1   classes measured / observed: the real car's, desktop only; win
+                                                  over the body file
     <id>.emulated.yaml    hive.body-emulated.v1   class emulated: fills only facts still unknown
     <id>.self.yaml        hive.body-self.v1       B0, class self_measured, written only by calibration code on one
                                                   profile's machine (gitignored, like its raw data under runs/calib/):
                                                   physical response values only; wins over every other file
 
-laptop  = body + measured (overrides) + emulated (fills only unknown facts; an emulated value for a fact that is
-          known in the body or the measured overlay is refused) + self (profile laptop; overrides).
+laptop  = body + emulated (fills only unknown facts; an emulated value for a fact that is known in the body is
+          refused) + self (profile laptop; overrides). B1: the measured overlay is validated and then left out: its
+          values were seen on (or measured with) the real car, and the laptop's car is the emulator, which runs on the
+          body file and its own emulated values (a real sensor it does not emulate stays unknown there).
 desktop = body + measured + self (profile desktop; overrides). The emulated overlay is never applied; it is opened
           only to judge, and only when a required fact (a skill's requires, a listed primitive's binding) is unknown:
           when the emulated overlay has a value for it, the body is refused, because on the desktop it would need an
@@ -108,12 +111,13 @@ def apply_facts(body, facts):
 
 
 def _shadowing_problems(robot_id, merged, overlays):
-    """The emulated overlay may only fill facts that are unknown after the body file and the measured overlay."""
-    facts, measured = schema.flatten(merged), overlays.get("measured", {})
+    """The emulated overlay may only fill facts that are unknown after the body file (on the laptop, where the
+    measured overlay is not applied, B1)."""
+    facts = schema.flatten(merged)
     return [
         (file_name(robot_id, "emulated"),
          f"fact {key!r}: the emulated overlay may only fill a fact that is unknown, but it is "
-         f"{facts[key].evidence_class} in {file_name(robot_id, 'measured' if key in measured else 'body')}")
+         f"{facts[key].evidence_class} in {file_name(robot_id, 'body')}")
         for key in overlays.get("emulated", {}) if facts[key].known
     ]
 
@@ -190,7 +194,8 @@ def load_body(robots_dir, robot_id, profile):
                                                                                          models["body"])
     if problems:
         _refuse(robot_id, problems)
-    merged, found = apply_facts(models["body"], overlays.get("measured", {}))
+    # B1: the real car's measured / observed values apply where the real car is, never to the emulator
+    merged, found = apply_facts(models["body"], overlays.get("measured", {}) if profile == "desktop" else {})
     problems = [(f"{robot_id} (resolved)", p) for p in found]
     if not problems and profile == "laptop":
         problems = _shadowing_problems(robot_id, merged, overlays)

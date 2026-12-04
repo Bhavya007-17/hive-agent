@@ -110,11 +110,6 @@ def test_overlay_fact_of_a_feature_the_body_lacks_refused(tmp_path, kind, fact):
 @pytest.mark.parametrize("key, cls, files", [
     pytest.param(WHEEL, "declared", {}, id="shadows_declared"),
     pytest.param("drive.cmd_qos_depth", "inferred", {}, id="shadows_inferred"),
-    pytest.param("drive.left_gain", "measured", {"measured_file": overlay("measured", {"drive.left_gain":
-                                                                                        measured(0.96)})},
-                 id="shadows_measured"),
-    pytest.param(HFOV, "observed", {"measured_file": overlay("measured", {HFOV: observed(69.0)})},
-                 id="shadows_observed"),
 ])
 def test_emulated_value_for_a_known_fact_refused(tmp_path, key, cls, files):
     value = {WHEEL: 0.25, "drive.cmd_qos_depth": 5, "drive.left_gain": 1.0, HFOV: 70.0}[key]
@@ -424,18 +419,38 @@ def test_bindings_are_judged_on_the_overlaid_body(tmp_path):
     assert "timed_move" in lb.primitives and lb.facts[WHEEL].value == 0.205
 
 
-def test_overlay_order_measured_wins_emulated_fills_only_unknown(tmp_path):
+def test_overlay_order_measured_wins_on_the_desktop_emulated_fills_only_unknown_on_the_laptop(tmp_path):
     files = {"measured_file": overlay("measured", {WHEEL: measured(0.205), "drive.left_gain": measured(0.96)}),
              "emulated_file": overlay("emulated", {"drive.pwm_start": emulated(60), "drive.right_gain": emulated(0.98)})}
-    for profile in ("laptop", "desktop"):
-        lb = load(tmp_path / profile, profile=profile, **files)
-        assert (lb.facts[WHEEL].value, lb.facts[WHEEL].evidence_class) == (0.205, "measured")
-        assert lb.facts[WHEEL].evidence.source == "runs/commissioning/test.json"
-        assert lb.facts["drive.left_gain"].value == 0.96
-        assert lb.facts["drive.cmd_qos_depth"].evidence_class == "inferred"
-        expected = (60, "emulated") if profile == "laptop" else (None, "unknown")
-        assert (lb.facts["drive.pwm_start"].value, lb.facts["drive.pwm_start"].evidence_class) == expected
-        assert lb.model.actuators[0].wheel_base_m.value == 0.205  # the model is the overlaid one
+    desktop = load(tmp_path / "desktop", profile="desktop", **files)
+    assert (desktop.facts[WHEEL].value, desktop.facts[WHEEL].evidence_class) == (0.205, "measured")
+    assert desktop.facts[WHEEL].evidence.source == "runs/commissioning/test.json"
+    assert desktop.facts["drive.left_gain"].value == 0.96
+    assert desktop.facts["drive.cmd_qos_depth"].evidence_class == "inferred"
+    assert (desktop.facts["drive.pwm_start"].value, desktop.facts["drive.pwm_start"].evidence_class) == (None, "unknown")
+    assert desktop.model.actuators[0].wheel_base_m.value == 0.205  # the model is the overlaid one
+    # B1: the measured overlay is the real car's; the laptop's car is the emulator (body + emulated only)
+    laptop = load(tmp_path / "laptop", profile="laptop", **files)
+    assert (laptop.facts[WHEEL].value, laptop.facts[WHEEL].evidence_class) != (0.205, "measured")
+    assert laptop.facts["drive.left_gain"].evidence_class == "unknown"
+    assert (laptop.facts["drive.pwm_start"].value, laptop.facts["drive.pwm_start"].evidence_class) == (60, "emulated")
+    assert laptop.model.actuators[0].wheel_base_m.value != 0.205
+
+
+@pytest.mark.parametrize("key, cls, value, files", [
+    pytest.param("drive.left_gain", "measured", 1.0,
+                 {"measured_file": overlay("measured", {"drive.left_gain": measured(0.96)})}, id="beside_measured"),
+    pytest.param(HFOV, "observed", 70.0, {"measured_file": overlay("measured", {HFOV: observed(69.0)})},
+                 id="beside_observed"),
+])
+def test_emulated_value_beside_a_measured_one_is_the_laptops(tmp_path, key, cls, value, files):
+    """B1: an emulated value for a fact the measured overlay knows is not a shadow: the two never meet (the measured
+    overlay applies on the desktop, the emulated one on the laptop)."""
+    emulated_file = overlay("emulated", {key: emulated(value)})
+    laptop = load(tmp_path / "laptop", profile="laptop", emulated_file=emulated_file, **files)
+    assert (laptop.facts[key].value, laptop.facts[key].evidence_class) == (value, "emulated")
+    desktop = load(tmp_path / "desktop", profile="desktop", emulated_file=emulated_file, **files)
+    assert desktop.facts[key].evidence_class == cls
 
 
 def test_an_observed_value_wins_like_a_measured_one(tmp_path):
@@ -592,7 +607,10 @@ def test_real_bodies_load_on_both_profiles(robot_id):
     assert laptop.kind == desktop.kind == "rover"
     assert dict(laptop.safety) == {"v_max_mps": 0.3, "w_max_radps": 2.0}
     assert laptop.digest != desktop.digest
-    assert all(f.evidence_class in ("declared", "inferred", "unknown") for f in desktop.facts.values())
+    assert all(f.evidence_class in ("declared", "inferred", "unknown") for f in laptop.facts.values()
+               if f.evidence_class != "emulated")
+    # B1: the real car's observed facts, desktop only
+    assert {f.evidence_class for f in desktop.facts.values()} == {"declared", "inferred", "unknown", "observed"}
 
 
 def test_real_bodies_copied_give_the_same_digest(tmp_path):
