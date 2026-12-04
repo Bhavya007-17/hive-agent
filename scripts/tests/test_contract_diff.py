@@ -376,3 +376,104 @@ def test_set_values():
     assert cd.set_values("A = {'x', 'y'}\nB = ('z',)\n", "A") == ["x", "y"]
     assert cd.set_values("A = {'x', 'y'}\nB = ('z',)\n", "B") == ["z"]
     assert cd.set_values("A = frozenset()\n", "A") is None and cd.set_values("", "A") is None
+
+
+# --- B7: the autonomy skills, reviewed with --phase B7 ----------------------------------------------------------
+
+MAP_AREA_BRANCH = ('        if skill == "map_area":\n'
+                   '            return Outcome("succeeded", {"area_id": "arena", "coverage": 0.95, "map_ref": {}},\n'
+                   '                           observations=[{"kind": "area_mapped", "entity_id": "arena"}])\n')
+FIND_BRANCH = ('        if skill == "find_object":\n'
+               '            return Outcome("succeeded", {"object_id": "o", "found": True, "xy_map": [1.0, 2.0]},\n'
+               '                           observations=[{"kind": "object_seen", "entity_id": "o", "attrs": {}}])\n')
+A8_CONTRACTS = CONTRACTS.replace('"place_object"]', '"place_object", "map_area"]')
+A8_FAKE_WORLD = FAKE_WORLD.replace("        raise ValueError(skill)", MAP_AREA_BRANCH + "        raise ValueError(skill)")
+B7_CONTRACTS = (A8_CONTRACTS.replace('"map_area"]', '"map_area", ' + ", ".join(f'"{s}"' for s in cd.B7_SKILLS) + "]")
+                + '\n\nPHRASE_PATTERN = "^[a-z]+( [a-z]+){0,5}$"\n\n\nclass FindObject(Strict):\n    query: str\n')
+B7_CATALOG = CATALOG + '\n\nAUTONOMY_SKILLS = frozenset({"find_object"})\n'
+B7_FAKE_WORLD = A8_FAKE_WORLD.replace("        raise ValueError(skill)", FIND_BRANCH + "        raise ValueError(skill)")
+
+
+def b7_verdicts(*ids, prefix="B7"):
+    return DECISIONS + "".join(f"- 2026-12-03 {prefix}: contract {i}: verdict for {i}.\n" for i in ids)
+
+
+@pytest.fixture
+def a8_pair(tmp_path):
+    """(old, new, decisions): old is an A8 tree (map_area in SkillKind and the fake world); tests edit new."""
+    def build(new_edits=None, decisions=DECISIONS):
+        old_files = dict(base_files(), **{cd.CONTRACTS: A8_CONTRACTS, cd.FAKE_WORLD: A8_FAKE_WORLD})
+        old = write_tree(tmp_path / "old", old_files)
+        new_files = dict(old_files, **(new_edits or {}))
+        new = write_tree(tmp_path / "new", {k: v for k, v in new_files.items() if v is not None})
+        return cd.Source(str(old)), cd.Source(str(new)), decisions
+    return build
+
+
+def run_b7(old, new, decisions):
+    report = cd.compare(old, new, decisions, "B7")
+    return report.ok, "\n".join(report.lines)
+
+
+B7_EDITS = {cd.CONTRACTS: B7_CONTRACTS, cd.CATALOG: B7_CATALOG, cd.FAKE_WORLD: B7_FAKE_WORLD}
+
+
+def test_b7_phase_passes_the_five_skills_with_b7_verdicts(a8_pair):
+    ok, out = run_b7(*a8_pair(B7_EDITS, decisions=b7_verdicts("autonomy")))
+    assert ok, out
+    assert "ENVELOPE SkillKind += fetch_object, find_object, locate_self, observe_object, watch_robot" in out
+    assert "OUTCOMES map_area: 1 identical" in out
+    assert "CHANGE autonomy:" in out and "fake world find_object (new skill):" in out
+    assert "FindObject (added)" in out and "AUTONOMY_SKILLS (added)" in out
+    assert "DECISIONS: verdict for autonomy." in out and "CONTRACT_DIFF: PASS" in out
+
+
+def test_b7_phase_needs_b7_lines_not_a9_ones(a8_pair):
+    ok, out = run_b7(*a8_pair(B7_EDITS, decisions=b7_verdicts("autonomy", prefix="A9")))
+    assert not ok
+    assert "FAIL  autonomy: no DECISIONS.md line 'B7: contract autonomy:'" in out
+
+
+def test_b7_phase_freezes_map_area_outcomes(a8_pair):
+    renamed = B7_FAKE_WORLD.replace('"coverage": 0.95', '"coverage_pct": 95')
+    ok, out = run_b7(*a8_pair(dict(B7_EDITS, **{cd.FAKE_WORLD: renamed}), decisions=b7_verdicts("autonomy")))
+    assert not ok
+    assert "FAIL  map_area outcomes differ" in out and "coverage_pct" in out
+
+
+def test_b7_phase_freezes_an_original_result_key(a8_pair):
+    renamed = B7_FAKE_WORLD.replace('"held": True', '"holding": True')
+    ok, out = run_b7(*a8_pair(dict(B7_EDITS, **{cd.FAKE_WORLD: renamed}), decisions=b7_verdicts("autonomy")))
+    assert not ok
+    assert "FAIL  pick_object outcomes differ" in out
+
+
+def test_b7_phase_refuses_a_skill_it_does_not_list(a8_pair):
+    fly = B7_CONTRACTS.replace('"fetch_object"]', '"fetch_object", "fly_to"]')
+    ok, out = run_b7(*a8_pair(dict(B7_EDITS, **{cd.CONTRACTS: fly}), decisions=b7_verdicts("autonomy")))
+    assert not ok
+    assert "FAIL  SkillKind added ['fly_to']" in out
+
+
+def test_b7_phase_does_not_review_map_area_changes(a8_pair):
+    edits = dict(B7_EDITS, **{cd.CATALOG: B7_CATALOG + '\n\nMAP_AREAS = ("arena", "yard")\n'})
+    ok, out = run_b7(*a8_pair(edits, decisions=b7_verdicts("autonomy", "map_area")))
+    assert not ok
+    assert "FAIL  unreviewed change in backend/hive_exec/catalog.py: MAP_AREAS (added)" in out
+
+
+def test_a9_phase_still_refuses_the_b7_skills(a8_pair):
+    old, new, decisions = a8_pair(B7_EDITS, decisions=verdicts("map_area"))
+    report = cd.compare(old, new, decisions)
+    out = "\n".join(report.lines)
+    assert not report.ok and "FAIL  SkillKind added" in out and "find_object" in out
+
+
+def test_main_phase_b7_exit_codes(tmp_path, capsys):
+    old = write_tree(tmp_path / "old", dict(base_files(), **{cd.CONTRACTS: A8_CONTRACTS, cd.FAKE_WORLD: A8_FAKE_WORLD}))
+    new = write_tree(tmp_path / "new", dict(base_files(), **B7_EDITS))
+    dec = tmp_path / "DECISIONS.md"
+    dec.write_text(b7_verdicts("autonomy"))
+    assert cd.main([str(old), str(new), "--decisions", str(dec), "--phase", "B7"]) == 0
+    assert "phase=B7" in capsys.readouterr().out
+    assert cd.main([str(old), str(new), "--decisions", str(dec)]) == 1  # A9 refuses the B7 skills
