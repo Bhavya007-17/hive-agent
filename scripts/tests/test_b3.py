@@ -1,0 +1,221 @@
+"""B3: the wiring around self-calibration and behaviours (configs, params, emulator texture, cross-checks, port)."""
+import asyncio
+import json
+import math
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import yaml
+
+import arena
+import body
+import car_params
+import gen_agenticros_config as gen
+import perception_params
+from hive_agent.act import behavior as port
+from hive_agent.body import loader, schema
+from hive_agent.calib import crosscheck, frames, overlay
+from hive_agent.core import instance
+from hive_agent.perception import freespace
+from hive_agent.perception.depth import Floor
+
+ROOT = Path(__file__).resolve().parents[2]
+CAM = "camera_01"     # isolation-ok: B3's camera robot (drive + camera + depth)
+LIDAR = "lidar_01"    # isolation-ok: a robot without camera + depth
+
+
+# ------------------------------------------------------------------------------------------ schema and body
+
+
+def test_new_self_measured_keys_exist_and_only_in_the_self_overlay():
+    for key in ("camera.roll_deg", "response.v_sign", "response.w_coast_s", "camera.mount_x_m"):
+        assert key in schema.SELF_MEASURED_KEYS and key in schema.FACT_TYPES
+    assert len(schema.FACT_TYPES) == 97 and tuple(body.FACT_TYPES) == tuple(schema.FACT_TYPES)
+    assert schema.sanity_problems({"response.v_sign": 0}) == ["fact 'response.v_sign': value must be +1 or -1, got 0"]
+    assert schema.sanity_problems({"response.v_sign": -1}) == []
+
+
+def test_behavior_primitive_needs_drive_camera_and_depth():
+    binding = schema.PRIMITIVE_BINDINGS["behavior"]
+    assert (binding.capability, binding.feature, binding.also) == ("behavior", "drive", ("camera", "depth"))
+    cam = loader.load_body(ROOT / "robots", CAM, "laptop")
+    assert "behavior" in cam.primitives and schema.binding_problems(cam.model) == []
+
+
+def test_emulator_never_reads_the_self_overlay(tmp_path):
+    shutil.copytree(ROOT / "robots", tmp_path / "robots", ignore=shutil.ignore_patterns("*.self.yaml"))
+    (tmp_path / "arena").mkdir()
+    shutil.copy2(ROOT / "arena" / "policy.yaml", tmp_path / "arena")
+    base = loader.load_body(tmp_path / "robots", CAM, "laptop", with_self=False)
+    facts = {"drive.motor_time_constant_s": overlay.self_fact(0.365, "t", "runs/calib/x", overlay.now_iso(), CAM)}
+    (tmp_path / "robots" / f"{CAM}.self.yaml").write_text(
+        yaml.safe_dump(overlay.build(CAM, "laptop", base.digest, facts)))
+    agent_view = body.resolve(tmp_path / "robots", CAM, "laptop")
+    emulator_view = body.resolve(tmp_path / "robots", CAM, "laptop", for_emulator=True)
+    assert agent_view["drive.motor_time_constant_s"]["value"] == 0.365
+    assert emulator_view["drive.motor_time_constant_s"]["value"] == 0.15      # the emulated truth stays
+    assert not any(key.startswith(("response.", "deadband.")) for key in emulator_view)
+
+
+# ------------------------------------------------------------------------------------------ AgenticROS wiring
+
+
+def test_behavior_capability_only_for_a_body_with_the_primitive():
+    cam = car_params.resolve(ROOT, CAM, "laptop")
+    lidar = car_params.resolve(ROOT, LIDAR, "laptop")
+    assert "behavior" in gen.allowlist_for(cam) and "behavior" not in gen.allowlist_for(lidar)
+    config = gen.build_config(cam)
+    assert "behavior" in config["robots"][0]["capabilities"]
+    bad = dict(cam, primitives=[p for p in cam["primitives"] if p != "behavior"])
+    assert gen.config_problems(config, bad), "a config allowing behavior for a body without it must be refused"
+    package = json.loads((ROOT / gen.SKILL_PATH / "package.json").read_text())
+    capability = next(c for c in package["synapse"]["capabilities"] if c["id"] == "behavior")
+    assert capability["implementation"] == {"kind": "external_ros_node", "service": port.START,
+                                            "msg_type": port.SERVICE_TYPE}
+
+
+def test_generated_laptop_config_is_current():
+    assert gen.main(["--profile", "laptop", "--check"], environ={"HIVE_FLEET": "laptop"}) == 0
+
+
+def test_instance_service_allowlist_follows_the_primitive():
+    cam = loader.load_body(ROOT / "robots", CAM, "laptop")
+    lidar = loader.load_body(ROOT / "robots", LIDAR, "laptop")
+    assert instance.service_allowlist(cam) == {"/hive/behavior/start": "hive_interfaces/srv/FleetControl",
+                                               "/hive/behavior/cancel": "hive_interfaces/srv/FleetControl"}
+    assert instance.service_allowlist(lidar) == {}
+
+
+class FakeCar:
+    def __init__(self, answers, states):
+        self.answers, self.states, self.calls = list(answers), list(states), []
+
+    async def service(self, name, type, args=None):
+        self.calls.append((name, type, args))
+        return SimpleNamespace(success=True, response=self.answers.pop(0))
+
+    async def read(self, topic, type, timeout_ms):
+        self.calls.append((topic, type))
+        return SimpleNamespace(message={"data": json.dumps(self.states.pop(0))})
+
+
+def test_behavior_port_refusal_then_run():
+    refused = FakeCar([{"ok": False, "result_json": json.dumps({"code": "calibration_due", "error": "x"})}], [])
+    with pytest.raises(port.BehaviorRefused, match="calibration_due"):
+        asyncio.run(port.start(refused, "turn", 90))
+    assert refused.calls[0] == (port.START, port.SERVICE_TYPE, {"command": "turn", "args_json": '{"deg": 90}'})
+    running = {"behavior": {"id": "b1", "status": "running"}, "last": None}
+    done = {"behavior": {"id": "b1", "status": "succeeded", "achieved": 90.4}, "last": None}
+    car = FakeCar([{"ok": True, "result_json": json.dumps({"id": "b1", "mode": "closed_loop"})}], [running, done])
+    final = asyncio.run(port.run(car, "turn", 90, timeout_s=5, poll_s=0.0))
+    assert final["achieved"] == 90.4 and car.calls[1] == (port.STATE, port.STATE_TYPE)
+
+
+# ------------------------------------------------------------------------------------------ perception + VO
+
+
+def test_vo_args_name_the_registered_streams():
+    doc = perception_params.build(ROOT, CAM, "laptop")
+    args = perception_params.vo_args(doc)
+    assert f"frame_id:={doc['image']['frame_id']}" in args and "publish_tf:=false" in args
+    assert f"rgb/image:={doc['topics']['color']}" in args and f"depth/image:={doc['topics']['depth']}" in args
+    assert "Odom/ResetCountdown:='1'" in args and "odom:=/hive/vo/odom" in args
+
+
+def test_freespace_view_needs_no_width():
+    floor = Floor(normal=(0.0, -1.0, 0.0), d=0.12, inlier_share=1.0, inliers=10, tilt_deg=0.0)
+    obstacle = np.array([[0.3, 0.0, 1.0], [0.0, 0.0, 2.0]])     # a point 0.3 m to the right at 1 m, one ahead at 2 m
+    floor_pts = np.array([[0.0, 0.12, z] for z in np.arange(0.3, 2.5, 0.1)])
+    fs = freespace.free_space(np.vstack([obstacle, floor_pts]), floor, hfov_deg=69, sector_deg=5,
+                              floor_clear_m=0.03, head_clear_m=0.05, floor_tol_m=0.02, width_m=None)
+    assert fs.corridor is None
+    assert fs.view == {"clear_m": 1.0, "nearest_obstacle_m": 1.0, "floor_seen_m": 2.4, "limited_by": "obstacle"}
+    narrow = freespace.free_space(np.vstack([obstacle, floor_pts]), floor, hfov_deg=69, sector_deg=5,
+                                  floor_clear_m=0.03, head_clear_m=0.05, floor_tol_m=0.02, width_m=0.22)
+    assert narrow.corridor["clear_m"] == 2.0   # the side point is outside a 0.22 m corridor, not outside the view
+
+
+def test_perception_state_carries_vo():
+    from hive_agent.perception.core import PerceptionCore
+    params = perception_params.build(ROOT, CAM, "laptop")
+    clock = [100.0]
+    core = PerceptionCore(params, detector=None, clock=lambda: clock[0])
+    assert core.state()["vo"] is None
+    core.on_vo(99.9, False, 120, 300, 800)
+    assert core.state()["vo"] == {"ok": True, "lost": False, "inliers": 120, "matches": 300, "features": 800,
+                                  "frame_stamp": 99.9, "age_s": 0.0}
+    clock[0] += params["vo"]["stale_s"] + 0.1
+    assert core.state()["vo"]["ok"] is False
+
+
+# ------------------------------------------------------------------------------------------ emulator texture
+
+
+def test_arena_texture_is_validated():
+    data = yaml.safe_load((ROOT / "arena" / "arena.laptop.yaml").read_text())
+    data["surfaces"]["texture"] = {"cell_m": 0.05, "shade": 1.5}
+    assert any("shade must be < 1" in p for p in arena._surface_problems(data["surfaces"]))
+    assert arena._texture_problems({"cell_m": 0.05}) and arena._texture_problems({"cell_m": -1, "shade": 0.2})
+    assert arena._texture_problems({"cell_m": 0.05, "shade": 0.25}) == []
+
+
+def scene_and_params():
+    from hive_car_emulator.camera import CameraParams
+    from hive_car_emulator.world import World
+    import emulator_config
+    return World(emulator_config.build(ROOT), 0).scene().without(CAM), CameraParams(640, 480, 69.0, 0.0, "rgb8")
+
+
+def test_texture_is_grey_only_and_anchored():
+    from dataclasses import replace
+    from hive_car_emulator.camera import CameraPose, render_with_depth
+    scene, params = scene_and_params()
+    pose = CameraPose(2.8, 1.6, 0.12, 0.0, math.radians(12))
+    rng = np.random.default_rng(0)
+    plain, d0 = render_with_depth(replace(scene, texture=None), pose, params, rng)
+    tex, d1 = render_with_depth(scene, pose, params, rng)
+    assert np.array_equal(d0, d1)                                   # the texture never changes depth
+    assert tex.std() > plain.std()
+    ratio = tex[400:, :, 0].astype(float) / np.maximum(plain[400:, :, 0], 1)
+    assert np.allclose(tex[400:, :, 0] / np.maximum(tex[400:, :, 1], 1),
+                       plain[400:, :, 0] / np.maximum(plain[400:, :, 1], 1), atol=0.05)   # hue kept
+    assert 0.7 < ratio.min() and ratio.max() < 1.3
+    again = render_with_depth(scene, pose, params, np.random.default_rng(0))[0]
+    assert np.array_equal(again, tex)                               # anchored, seeded
+
+
+def test_homography_yaw_cross_check_on_rendered_frames():
+    from hive_car_emulator.camera import CameraPose, render_with_depth
+    scene, params = scene_and_params()
+    k = np.array([[params.focal_px, 0, 319.5], [0, params.focal_px, 239.5], [0, 0, 1]])
+    up = frames.up_from_pitch_roll(12.0, 0.0)
+    rng = np.random.default_rng(0)
+    for r_axis in (0.0, 0.10):
+        imgs, deps = [], []
+        for i in range(8):
+            yaw = math.radians(8.0 * i)
+            img, dep = render_with_depth(scene, CameraPose(2.8 + r_axis * math.cos(yaw), 1.6 + r_axis * math.sin(yaw),
+                                                           0.12, yaw, math.radians(12)), params, rng)
+            imgs.append(img)
+            deps.append(dep)
+        refined = crosscheck.homography_yaw(imgs, k, up, 20, depths=deps, r_axis=r_axis)
+        assert math.degrees(refined.yaw_rad) == pytest.approx(56.0, abs=1.0), r_axis
+    raw = crosscheck.homography_yaw(imgs, k, up, 20)
+    assert math.degrees(raw.yaw_rad) > 57.0          # the camera off the turn axis: the raw homography reads more
+    blank = [np.zeros((480, 640, 3), np.uint8)] * 2
+    assert crosscheck.homography_yaw(blank, k, up, 20).yaw_rad is None
+
+
+def test_wall_distance_reads_the_central_band():
+    k = np.array([[300.0, 0, 160], [0, 300.0, 120], [0, 0, 1]])
+    up = frames.up_from_pitch_roll(0.0, 0.0)
+    depth = np.zeros((240, 320))
+    depth[:100, :] = 1.5                       # a wall above the floor rows (the camera is level, 0.12 m up)
+    got = crosscheck.wall_distance(depth, k, up, 0.12, band_frac=0.2, floor_clear_m=0.03, min_points=20)
+    assert got.distance_m == pytest.approx(1.5)
+    none = crosscheck.wall_distance(np.zeros((240, 320)), k, up, 0.12, band_frac=0.2, floor_clear_m=0.03,
+                                    min_points=20)
+    assert none.distance_m is None and "no depth" in none.why
