@@ -552,6 +552,9 @@ def _track_problem(track, now, stale_s):
     return None
 
 
+STAMP_EPS_S = 1e-3   # camera stamps closer than 1 ms count as the same instant (Approach's rest window)
+
+
 class Approach:
     """B4: drive up to a tracked object and stop stop_m from it, facing it (start_approach builds one).
 
@@ -611,6 +614,11 @@ class Approach:
         self.hist.append((vo.stamp, 0.0, 0.0))
         self.max_redetects = pol["behavior.max_corrections"]
         self.reseed_at = None   # when the node re-seeded the track (redetected ok)
+        # pulses as Behavior's legs (behavior.pulse_s, policy; None: continuous): at most pulse_s of motion, then a
+        # rest, then the approach goes on from a fresh track
+        self.pulse_s = pol.get("behavior.pulse_s")
+        self.pulse_t0 = None
+        self.pulses = 0
         self.timeout_s = None   # set by start_approach from the first range
         self.seen = deque(maxlen=400)   # the bumper's memory (Behavior._remembered_gap), cleared by every pivot
         self.last_range = None  # (range_m, VO progress at its frame): the track's last valid range
@@ -637,8 +645,9 @@ class Approach:
         if self.settle_since is None or now - self.settle_since < rest_s or len(self.hist) < 2:
             return False
         last = self.hist[-1][0]
-        window = [h for h in self.hist if h[0] >= last - rest_s]
-        if len(window) < 2 or window[-1][0] - window[0][0] < rest_s * 0.75:
+        # STAMP_EPS_S: a reading exactly rest_s before the last stays in the window when stamps carry float error
+        window = [h for h in self.hist if h[0] >= last - rest_s - STAMP_EPS_S]
+        if len(window) < 2 or window[-1][0] - window[0][0] < rest_s * 0.75 - STAMP_EPS_S:
             return False
         prog, head = [h[1] for h in window], [h[2] for h in window]
         return _settled(prog, self.pol["behavior.rest_m"]) and \
@@ -760,13 +769,19 @@ class Approach:
         return self._guarded(now, percept, self._pivot(mag, b))
 
     def _guarded(self, now, percept, cmd):
-        """cmd, or STOP when it moves forward and the bumper says so (as drive)."""
+        """cmd, or STOP when it moves forward and the bumper says so (as drive), or when its pulse is over."""
         if cmd[0] * self.v_sign > 0:
             hit = Behavior._bumper_check(self, now, percept, abs(self._rate()))
             if hit:
                 self._stop(now, hit)
                 if hit == "bumper_blind":
                     self._finish(FAILED, "bumper_blind")
+                return STOP
+        if self.pulse_s:
+            if self.pulse_t0 is None:
+                self.pulse_t0 = now
+            elif now - self.pulse_t0 >= self.pulse_s:
+                self._stop(now, "pulse")   # rest, then the next pulse (_step_stopped)
                 return STOP
         return cmd
 
@@ -805,6 +820,10 @@ class Approach:
             return None
         if self.end_reason == "bumper":
             self._finish(STOPPED, "bumper")
+            return None
+        if self.end_reason == "pulse":   # the pulse is over and the robot rests: the next one (not a correction)
+            self.pulses += 1
+            self.phase, self.settle_since, self.end_reason, self.pulse_t0 = CRUISE, None, None, None
             return None
         # the verdict reads a track frame newer than the stop
         if _track_problem(track, now, self.stale_s) is not None or track.frame_stamp is None or \
@@ -881,8 +900,9 @@ def start_approach(stop_m, query, cfg, now, vo, percept, track, guard_mode, iden
     rng = track.range_m if track.range_m is not None else stop_m + 1.0
     expected = max(rng - stop_m, 0.0) / max(a.v_rate_cruise, 1e-6) + math.pi / max(
         slf["cruise"]["w_achieved_radps"], 1e-6)
+    pulses = math.ceil(expected / a.pulse_s) if a.pulse_s else 0   # each pulse rests up to settle_max_s
     a.timeout_s = pol["behavior.timeout_factor"] * (expected + pol["calibration.settle_max_s"]) \
-        + (pol["behavior.max_corrections"] * 2 + 2) * pol["calibration.settle_max_s"]
+        + (pol["behavior.max_corrections"] * 2 + 2 + pulses) * pol["calibration.settle_max_s"]
     a.last_track = track
     return a
 

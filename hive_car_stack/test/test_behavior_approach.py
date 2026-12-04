@@ -218,3 +218,27 @@ def test_a_pivot_creeps_forward_and_clears_the_bumpers_memory():
     assert beh is not None and beh.phase == core.CRUISE
     v, w = robot.cmd
     assert w > 0 and v == pytest.approx(abs(w) * cfg()["wheel_base_m"] / 2) and len(beh.seen) <= 1
+
+
+@pytest.mark.parametrize("obj", [(1.2, 0.1), (0.9, -0.5), (1.6, 0.6)])   # (1.6, 0.6): float-drifted stamps
+def test_in_pulses_it_still_stops_stop_m_from_the_object_facing_it(obj):
+    c = cfg()
+    c["policy"] = {**c["policy"], "behavior.pulse_s": 0.3}   # B3: the real camera car loses VO moving continuously
+    beh, robot, _ = run(Robot2D(obj), c, until=90.0)
+    assert beh.status == core.SUCCEEDED, (beh.status, beh.reason)
+    assert beh.pulses >= 2 and beh.corrections <= 1
+    assert abs(robot.range() - 0.35) <= 0.10 and abs(robot.bearing()) <= 10.0
+
+
+@pytest.mark.parametrize("pulse_s", [None, 0.3])
+@pytest.mark.parametrize("rng", [0.6, 1.5, 3.0])
+def test_the_agents_wait_covers_the_approachs_own_timeout(pulse_s, rng):
+    from hive_agent.agent.runtime import CarRuntime
+    c = cfg()
+    if pulse_s:
+        c["policy"] = {**c["policy"], "behavior.pulse_s": pulse_s}
+    robot = Robot2D((rng, 0.0))
+    node = core.start_approach(0.35, "red box", c, 0.1, robot.vo(0.0), robot.percept(0.0, 0.1),
+                               robot.track(0.0, 0.1), "idle", "b1")
+    assert CarRuntime(None, c, None)._approach_timeout(rng, 0.35) >= node.timeout_s
+

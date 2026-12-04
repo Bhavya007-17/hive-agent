@@ -175,3 +175,14 @@ def test_no_robot_ids_in_the_agent_package():
     for path in (ROOT / "hive_agent" / "hive_agent" / "agent").glob("*.py"):
         text = path.read_text(encoding="utf-8")
         assert not any(rid in text for rid in ("camera_01", "lidar_01", "gripper_01")), path
+
+
+def test_the_runtime_waits_out_the_behaviour_nodes_pulses():
+    from agent_fakes import CFG
+    plain = agent_runtime.CarRuntime(None, CFG, limits())
+    pulsed_cfg = {**CFG, "policy": {**CFG["policy"], "behavior.pulse_s": 0.3}}
+    pulsed = agent_runtime.CarRuntime(None, pulsed_cfg, limits())
+    settle = CFG["policy"]["calibration.settle_max_s"]
+    expected = 1.0 / CFG["self"]["cruise"]["v_achieved_mps"]
+    assert pulsed._timeout("drive", 1.0) - plain._timeout("drive", 1.0) == pytest.approx(
+        math.ceil(expected / 0.3) * settle)

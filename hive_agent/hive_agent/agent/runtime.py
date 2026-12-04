@@ -158,15 +158,32 @@ class CarRuntime:
         return out
 
     # --------------------------------------------------------------------------------------------------- moves
+    def _pulses(self, expected):
+        """How many pulses of behavior.pulse_s a move of expected seconds takes (0: continuous); each rests up to
+        calibration.settle_max_s (behavior_core)."""
+        pulse_s = self.cfg["policy"].get("behavior.pulse_s")
+        return math.ceil(expected / pulse_s) if pulse_s else 0
+
     def _timeout(self, kind, value):
-        """A behaviour's wait: its own timeout (behavior.timeout_factor x (expected + settle) + corrections, as
-        behavior_core computes it) plus a margin for the transport."""
+        """A behaviour's wait: its own timeout (behavior.timeout_factor x (expected + settle) + the corrections' and
+        the pulses' settles, as behavior_core computes it) plus a margin for the transport."""
         slf, pol = self.cfg["self"], self.cfg["policy"]
         rate = slf["cruise"]["w_achieved_radps"] if kind == "turn" else slf["cruise"]["v_achieved_mps"]
         goal = math.radians(abs(value)) if kind == "turn" else abs(value)
         expected = goal / max(rate, 1e-6)
         return pol["behavior.timeout_factor"] * (expected + pol["calibration.settle_max_s"]) \
-            + pol["behavior.max_corrections"] * pol["calibration.settle_max_s"] + TIMEOUT_MARGIN_S
+            + (pol["behavior.max_corrections"] + self._pulses(expected)) * pol["calibration.settle_max_s"] \
+            + TIMEOUT_MARGIN_S
+
+    def _approach_timeout(self, rng, stop_m):
+        """The approach's wait: its own timeout as behavior_core.start_approach computes it (the drive to stop_m and a
+        half turn at the measured rates, the corrections', redetects' and pulses' settles) plus the transport margin."""
+        slf, pol = self.cfg["self"], self.cfg["policy"]
+        expected = max(rng - stop_m, 0.0) / max(slf["cruise"]["v_achieved_mps"], 1e-6) \
+            + math.pi / max(slf["cruise"]["w_achieved_radps"], 1e-6)
+        settles = pol["behavior.max_corrections"] * 2 + 2 + self._pulses(expected)
+        return pol["behavior.timeout_factor"] * (expected + pol["calibration.settle_max_s"]) \
+            + settles * pol["calibration.settle_max_s"] + TIMEOUT_MARGIN_S
 
     async def _behave(self, kind, value, timeout_s):
         self.on_move()
@@ -273,7 +290,7 @@ class CarRuntime:
                                                           f"state within {TRACK_WAIT_S:g} s: {track or 'no track'}"[:300]}
                 await asyncio.sleep(POLL_S)
             return await self._behave("approach", {"stop_m": stop_m, "query": query},
-                                      self._timeout("drive", max(rng - stop_m, 0.1)) * 2)
+                                      self._approach_timeout(rng, stop_m))
         finally:
             await asyncio.shield(self._track_stop())
 
