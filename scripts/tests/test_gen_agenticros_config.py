@@ -680,3 +680,28 @@ def test_the_peer_config_on_disk_passes_the_built_core():
     assert peer["ok"] and peer["stripped"] == [] and peer["mobileBase"] is False
     assert (peer["teleop"], peer["binding"], peer["fallback"]) == ("/hive/cmd_vel_in",) * 3
     assert peer["capabilities"] == ["take_snapshot", "subscribe_once"]
+
+
+
+def test_check_of_the_selected_robots_leaves_the_others_out(tmp_path, capsys):
+    """B4 desktop gate: fleet_up.sh --robot camera_01 refused because lidar_01 and gripper_01 could not be generated
+    (arena/arena.desktop.yaml is not on the desktop), though that fleet starts the camera car alone. --check with
+    --robot checks those robots' configs only (and no stray files: those are the whole fleet's)."""
+    root = written_root(tmp_path, capsys)
+    (config_dir(root) / "lidar_01.json").unlink()                              # another robot's problem
+    (config_dir(root) / "tank_07.json").write_text("{}\n", encoding="utf-8")   # a stray file
+    code, out, _ = run_main(capsys, "--root", str(root), "--profile", "laptop", "--check", "--robot", "camera_01")
+    show(capsys, out)
+    assert code == 0 and "lidar_01" not in out and "tank_07" not in out, out
+    assert out.rstrip().endswith("CONFIG CHECK: OK (2 checked, 0 skipped)"), out   # its config and its peer config
+    code, out, _ = run_main(capsys, "--root", str(root), "--profile", "laptop", "--check", "--robot", "lidar_01")
+    assert code == 1 and "FAIL  missing: agenticros/configs/laptop/lidar_01.json" in out, out
+    code, out, _ = run_main(capsys, "--root", str(root), "--profile", "laptop", "--check", "--robot", "tank_07")
+    assert code == 1 and "tank_07" in out, out                                 # a robot the fleet does not have
+    code, out, _ = run_main(capsys, "--root", str(root), "--profile", "laptop", "--check")
+    assert code == 1 and "lidar_01" in out and "tank_07" in out, out          # the whole fleet: both refused
+
+
+def test_fleet_up_checks_the_configs_of_the_robots_it_starts():
+    text = (REPO / "scripts" / "fleet_up.sh").read_text(encoding="utf-8")
+    assert '"$HERE/gen_agenticros_config.py" --check "${CAR_ARGS[@]}"' in text
