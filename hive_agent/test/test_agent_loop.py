@@ -314,3 +314,37 @@ def test_a_lasting_estop_is_waited_at_most_estop_wait_s_and_then_left_to_the_beh
     assert started == ["estop"]                                 # never bypassed: the node refuses it (guard_estop)
     assert 1000 - len(modes) <= 1 + rtm.ESTOP_WAIT_S / 0.1 + 1  # readings: the step's, then one per clock tick
 
+
+# ------------------------------------------------------------------ what a step costs (B4 laptop gate run 9, b)
+
+
+def test_each_history_line_says_how_long_its_step_took():
+    """B4 laptop gate run 9, b: the model used its 300 s in 10 steps (explores ~25 s, scans ~45 s, its decisions
+    ~1 s) without seeing what a step costs. Each history line now carries the seconds its step took, the decision
+    included."""
+    import re
+    sim = Sim(BOUNDS)
+    model = ScriptedModel(("look", {}), ("scan", {"step_deg": 45}), ("give_up", {"reason": "test over"}))
+    loop, _, _ = make_loop(sim, model)
+    asyncio.run(loop.run())
+    obs = json.loads(model.turns[2]["messages"][1]["content"])
+    secs = []
+    for line in obs["history"]:
+        m = re.match(r"^\d+ \[model\] \w+\(.*\) (\d+(?:\.\d+)?) s -> ", line)
+        assert m, line
+        secs.append(float(m.group(1)))
+    assert len(secs) == 2 and secs[1] > secs[0] >= 0, secs
+    assert sum(secs) <= obs["elapsed_s"] + 0.1, (secs, obs["elapsed_s"])
+
+
+def test_the_rules_tell_the_model_how_to_search_and_that_steps_cost_time():
+    """B4 laptop gate run 9, b: the model drove off before its first scan, then chose a short-clearance heading over
+    a 3.5 m one toward space it had not seen. The rules say how to search; the model still chooses every call."""
+    model = ScriptedModel(("give_up", {"reason": "test over"}))
+    loop, _, _ = make_loop(Sim(BOUNDS), model)
+    asyncio.run(loop.run())
+    system = model.turns[0]["messages"][0]["content"]
+    for text in ("scan where you stand first", "not looked at yet", "behind it", "how long each took",
+                 "time_budget_s"):
+        assert text in system, text
+

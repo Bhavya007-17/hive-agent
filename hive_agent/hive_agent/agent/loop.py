@@ -37,7 +37,10 @@ SYSTEM_RULES = (
     "goal succeeds only through finish(detection_id), which a verifier checks on a fresh camera frame; if it fails, "
     "keep going. Headings are degrees in the odometry frame (0 = where the robot faced at the start, counter-clockwise "
     "positive); bearings are degrees relative to the robot's current heading (positive = left). The object may be out "
-    "of view at the start: scan, explore open directions that are not visited yet, and look again. A refused call "
+    "of view at the start. To search: scan where you stand first (unless 'visited' shows a scan from this cell); then "
+    "pick, from the scan's clearances, a heading with long clearance toward space not looked at yet, or around the "
+    "open end of something close that may hide the object behind it; explore about 1 m that way and scan again. Every "
+    "step takes time (the history says how long each took): plan your steps against time_budget_s. A refused call "
     "says why: choose another. Stay within the time, path and radius budgets; give_up when the goal cannot be reached."
 )
 
@@ -109,8 +112,8 @@ class AgentLoop:
         dets = [{key: d.get(key) for key in ("id", "label", "bearing_deg", "range_m", "colour", "passes",
                                              "heading_deg", "xy", "step")} | {"current": d["id"] in w.current}
                 for d in w.detections.values()][-12:]
-        history = [f"{s[0]} [{s[1]}] {s[2]}({_short(s[3], 120)}) -> {_short(s[4], 200)}"
-                   for s in w.steps[-self.limits.history_steps:]]
+        history = [f"{s[0]} [{s[1]}] {s[2]}({_short(s[3], 120)}) {w.step_s.get(s[0], 0.0):g} s -> "
+                   f"{_short(s[4], 200)}" for s in w.steps[-self.limits.history_steps:]]
         return {
             "goal": self.goal, "object_query": self.query, "step": k, "max_steps": self.limits.max_steps,
             "elapsed_s": round(self.clock() - self.t0, 1), "time_budget_s": self.limits.time_budget_s,
@@ -147,7 +150,7 @@ class AgentLoop:
 
     # --------------------------------------------------------------------------------------------------- run
     async def run(self) -> LoopResult:
-        self.t0 = self.clock()
+        self.t0 = self._step_t0 = self.clock()
         k = 0
         try:
             while True:
@@ -160,6 +163,7 @@ class AgentLoop:
                     return self._end(ABORTED, f"mission.time_budget_s {self.limits.time_budget_s:g} s (policy) used",
                                      k)
                 k += 1
+                self._step_t0 = self.clock()
                 self.world.step_cells[k] = self.world.cell()
                 try:
                     name, args, source, meta = await asyncio.wait_for(self._decide(snap, k), self._remaining())
@@ -215,6 +219,7 @@ class AgentLoop:
 
     def _record(self, k, source, name, args, outcome, meta):
         self.world.steps.append((k, source, name, args, outcome))
+        self.world.step_s[k] = round(self.clock() - self._step_t0, 1)
         self.last = (name, args, outcome)
         record = {"k": k, "source": source, "tool": name, "args": args, "result": outcome,
                   "elapsed_s": round(self.clock() - self.t0, 2), **({"llm": meta} if meta else {})}

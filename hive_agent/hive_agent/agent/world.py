@@ -96,6 +96,7 @@ class World:
     current: tuple = ()                                # ids of the latest look, if nothing moved since
     steps: list = field(default_factory=list)          # (k, source, tool, args, outcome) of every step
     step_cells: dict = field(default_factory=dict)     # k -> the cell the robot was in when step k was decided
+    step_s: dict = field(default_factory=dict)         # k -> seconds step k took, its decision included
     stop_m: float | None = None                        # the stop distance of the last approach
 
     def cell_of_step(self, k: int):
