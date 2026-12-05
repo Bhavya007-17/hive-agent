@@ -50,15 +50,43 @@ PEER_RETRY_S = 2.0  # the wait before a peer session that ended or did not start
 # ------------------------------------------------------------------------------- the car side
 
 
+IMAGE_TYPES = frozenset({"sensor_msgs/msg/Image", "sensor_msgs/msg/CompressedImage"})
+CAMERA_INFO_TYPE = "sensor_msgs/msg/CameraInfo"
+
+
 def body_sensors(body):
-    """(sensor id, topic, type) of every body sensor whose topic and type are known."""
+    """(sensor id, topic, type) the health poller reads, for every body sensor whose topic and type are known.
+
+    An image sensor is read through a small topic its driver publishes with every frame, never the image itself
+    (B4 desktop gate, 2026-12-05): a read is a rosbridge subscription on the car's link, rosbridge keeps its reader
+    alive after the unsubscribe, and a real RealSense publishes RELIABLE + TRANSIENT_LOCAL, so one read of the colour
+    and the raw depth image made the car send both again over the lab Wi-Fi for the rest of the session and the
+    aligned depth perception reads stopped arriving. The small topic: the sensor's own info_topic when the body knows
+    it; for the camera, depth.registered_info_topic when the depth registered to it is a stream of its own
+    (registered_topic is not depth.topic: an align filter that needs every colour frame); otherwise the image."""
     out = []
     for sensor in body.summary().get("sensors", []):
         sid = sensor["id"]
-        topic, mtype = body.facts.get(f"{sid}.topic"), body.facts.get(f"{sid}.type")
-        if topic is not None and mtype is not None and topic.value is not None and mtype.value is not None:
-            out.append((sid, topic.value, mtype.value))
+        topic, mtype = _fact(body, f"{sid}.topic"), _fact(body, f"{sid}.type")
+        if topic is not None and mtype is not None:
+            out.append((sid,) + _check_topic(body, sid, sensor.get("kind"), topic, mtype))
     return tuple(out)
+
+
+def _fact(body, key):
+    fact = body.facts.get(key)
+    return None if fact is None else fact.value
+
+
+def _check_topic(body, sid, kind, topic, mtype):
+    if mtype not in IMAGE_TYPES:
+        return topic, mtype
+    info = _fact(body, f"{sid}.info_topic")
+    if info is None and kind == "camera":
+        registered, raw = _fact(body, "depth.registered_topic"), _fact(body, "depth.topic")
+        if registered is not None and registered != raw:
+            info = _fact(body, "depth.registered_info_topic")
+    return (info, CAMERA_INFO_TYPE) if info is not None else (topic, mtype)
 
 
 def _pose_topic(body, wanted):
