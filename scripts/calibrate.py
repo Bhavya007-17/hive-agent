@@ -307,7 +307,7 @@ class Calibration:
         # a w step is a pivot on the right wheel alone (the left one stopped): the robot's slowest turn, half an
         # in-place turn's; positive turns counter-clockwise and creeps forward, negative retraces it
         v, w = (cmd, 0.0) if axis == "v" else pivot_twist(cmd, self.cfg["wheel_base_m"])
-        forward = v * self.sign_guess("v") > 0
+        forward = self.needs_room(v)
         given = T is not None
         if forward and T is None:
             T, clear = self.room(axis, cmd, name)
@@ -359,9 +359,17 @@ class Calibration:
         latest = self.probe.latest_vo()
         if latest is not None and not latest[4]:
             self.radius_check(latest)
-            f, l_, _ = frames.floor_motion(ref[2], ref[3], latest[2], latest[3], self.up)
-            record["camera_motion"] = {"forward": f, "left": l_, "yaw": frames.yaw_between(ref[2], latest[2], self.up)}
+            record.update(self.motion_of(ref, latest))
         return record
+
+    def needs_room(self, v):
+        """A step whose twist has forward speed v needs the depth bumper's room (the camera looks ahead only)."""
+        return v * self.sign_guess("v") > 0
+
+    def motion_of(self, ref, latest):
+        """The step's motion of the sensor from ref to the newest reading, kept in the step record."""
+        f, l_, _ = frames.floor_motion(ref[2], ref[3], latest[2], latest[3], self.up)
+        return {"camera_motion": {"forward": f, "left": l_, "yaw": frames.yaw_between(ref[2], latest[2], self.up)}}
 
     def sign_guess(self, axis):
         return getattr(self, f"{axis}_sign", 1)
@@ -537,16 +545,7 @@ class Calibration:
                "levels": levels, "room": room_note}
         out["coast_s"] = round(sum(r["coast_s"] for r in records) / len(records), 4)
         if axis == "w":
-            # a pivot on the right wheel turns about the left wheel, b / 2 to the left of the axle midpoint; a camera m
-            # ahead of the midpoint then moves m sin(turn) + b / 2 (1 - cos(turn)) to the left (the cross-check uses it)
-            half = self.cfg["wheel_base_m"] / 2
-            rs = sorted((r["camera_motion"]["left"] - half * (1 - math.cos(r["camera_motion"]["yaw"])))
-                        / math.sin(r["camera_motion"]["yaw"]) for r in records
-                        if "camera_motion" in r and abs(math.sin(r["camera_motion"]["yaw"])) > 0.1)
-            if not rs:
-                raise Refused("no turn step turned far enough to measure the camera's offset from the turn axis")
-            out["mount_x_m"] = round(rs[len(rs) // 2], 4)
-            say(f"  camera {out['mount_x_m']:+.4f} m ahead of the axle midpoint (median of {len(rs)} turn steps)")
+            self.turn_offset(records, out)
         # the lag is the median over the steps the first-order model fits (residual within calibration.lag_fit_max_rel
         # of the step's motion); badly fitted steps (a short or late pulse, measured on the emulator up to 36 %) left out
         # (or within calibration.noise_factor x VO's standing-still noise: the real camera car's VO jitters +-1 cm at
@@ -564,6 +563,19 @@ class Calibration:
         say(f"  {axis} levels {[(l['cmd'], l['achieved']) for l in levels]}: lo {lo['cmd']:g}, hi {hi['cmd']:g}")
         out["data"] = self.save(f"gains_{axis}.json", {"levels": levels, "records": records, "summary": dict(out)})
         return out
+
+    def turn_offset(self, records, out):
+        """The camera's offset ahead of the axle midpoint from the pivot gain steps (out["mount_x_m"])."""
+        # a pivot on the right wheel turns about the left wheel, b / 2 to the left of the axle midpoint; a camera m
+        # ahead of the midpoint then moves m sin(turn) + b / 2 (1 - cos(turn)) to the left (the cross-check uses it)
+        half = self.cfg["wheel_base_m"] / 2
+        rs = sorted((r["camera_motion"]["left"] - half * (1 - math.cos(r["camera_motion"]["yaw"])))
+                    / math.sin(r["camera_motion"]["yaw"]) for r in records
+                    if "camera_motion" in r and abs(math.sin(r["camera_motion"]["yaw"])) > 0.1)
+        if not rs:
+            raise Refused("no turn step turned far enough to measure the camera's offset from the turn axis")
+        out["mount_x_m"] = round(rs[len(rs) // 2], 4)
+        say(f"  camera {out['mount_x_m']:+.4f} m ahead of the axle midpoint (median of {len(rs)} turn steps)")
 
     @staticmethod
     def _stamp_at(rec):
@@ -795,6 +807,30 @@ def reexec_in_car_env(root, robot_id, argv):
     os.execvp("bash", ["bash", "-c", cmd])
 
 
+def is_lidar_body(root, robot_id, profile):
+    """B5: a body with a lidar and a drive but no camera calibrates on its lidar (scripts/calibrate_lidar.py)."""
+    body = loader.load_body(Path(root) / "robots", robot_id, profile)
+    kinds = {getattr(s, "kind", None) for s in body.model.sensors}
+    return "lidar" in kinds and not kinds & {"camera", "depth"}
+
+
+def main_lidar(root, args, argv, profile):
+    import calibrate_lidar
+    try:
+        cfg = calibrate_lidar.lidar_config(root, args.robot_id, profile)
+    except (calibrate_lidar.LidarConfigError, calibrate_lidar.cl.MountError) as exc:
+        print(f"CALIBRATION: REFUSED {exc}")
+        return 1
+    if args.if_due and cfg["calibrated"]:
+        print(f"CALIBRATION: FRESH ({args.robot_id}, body_digest {cfg['body_digest'][:12]})")
+        return 0
+    if cfg["due"]:
+        say(f"calibration due: {cfg['due']}")
+    if os.environ.get(ENV_MARK) != args.robot_id:
+        reexec_in_car_env(root, args.robot_id, argv)
+    return calibrate_lidar.run(root, args.robot_id, profile, sys.stdin)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(prog="calibrate.py", description="HIVE Phase B3 self-calibration (a mission).")
@@ -805,6 +841,8 @@ def main(argv=None):
     root = Path(args.root).resolve()
     try:
         profile = fleet.resolve_profile(os.environ, root / ".env")
+        if is_lidar_body(root, args.robot_id, profile):
+            return main_lidar(root, args, argv, profile)
         cfg = behavior_config(root, args.robot_id, profile)
     except Exception as exc:
         print(f"calibrate.py: REFUSED: {exc}", file=sys.stderr)

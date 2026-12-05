@@ -35,6 +35,10 @@ REQUIRED_KEYS = (
 # What calibrate writes when it can (a step fits a first-order lag); not needed before a behaviour runs.
 OPTIONAL_KEYS = ("drive.motor_time_constant_s",)
 MEASURED_KEYS = REQUIRED_KEYS + OPTIONAL_KEYS
+# B5: what a lidar body's calibration (scripts/calibrate.py on its ICP odometry) must have measured before its nav
+# stack runs on it: the drive's response as above, and the lidar's mount instead of the camera's.
+LIDAR_REQUIRED_KEYS = tuple(k for k in REQUIRED_KEYS if not k.startswith("camera.")) + (
+    "lidar.mount_x_m", "lidar.mount_y_m", "lidar.mount_yaw_rad")
 
 
 class OverlayError(ValueError):
@@ -109,8 +113,9 @@ def _age_h(date: str, now: dt.datetime) -> float | None:
 
 
 def calibration_due(doc: dict | None, base_digest: str, profile: str, max_age_h: float,
-                    now: dt.datetime | None = None) -> str | None:
-    """None when the overlay is good for a mission on this profile and body, else the reason it is due."""
+                    now: dt.datetime | None = None, required: tuple = REQUIRED_KEYS) -> str | None:
+    """None when the overlay is good for a mission on this profile and body, else the reason it is due. required:
+    the keys the body's calibration must hold (REQUIRED_KEYS for a camera body, LIDAR_REQUIRED_KEYS for a lidar one)."""
     now = now or dt.datetime.now(dt.timezone.utc)
     if doc is None:
         return "no calibration: robots/<id>.self.yaml is absent"
@@ -120,10 +125,10 @@ def calibration_due(doc: dict | None, base_digest: str, profile: str, max_age_h:
         return (f"calibrated on another body (body_digest {str(doc.get('body_digest'))[:12]}, now "
                 f"{base_digest[:12]})")
     facts = doc.get("facts") or {}
-    missing = [key for key in REQUIRED_KEYS if (facts.get(key) or {}).get("value") is None]
+    missing = [key for key in required if (facts.get(key) or {}).get("value") is None]
     if missing:
         return f"the calibration lacks {', '.join(missing)}"
-    ages = [_age_h(((facts[key] or {}).get("evidence") or {}).get("date"), now) for key in REQUIRED_KEYS]
+    ages = [_age_h(((facts[key] or {}).get("evidence") or {}).get("date"), now) for key in required]
     if any(age is None for age in ages):
         return "a calibration value has no date with a UTC offset"
     oldest = max(ages)
