@@ -632,16 +632,26 @@ def test_source_names_no_model():
         assert name not in source, name
 
 
-def test_imports_only_stdlib_and_jsonschema():
-    tree = ast.parse(Path(llm_probe.__file__).read_text(encoding="utf-8"))
+def _imports(tree: ast.AST) -> set[str]:
     tops: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             tops |= {alias.name.split(".")[0] for alias in node.names}
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             tops.add(node.module.split(".")[0])
+    return tops
+
+
+def test_imports_only_stdlib_and_jsonschema():
+    """B4.1: --chain imports the agent's own client, loop and fixtures, inside _agent() only."""
+    tree = ast.parse(Path(llm_probe.__file__).read_text(encoding="utf-8"))
+    chain_only = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_agent"]
+    assert len(chain_only) == 1
+    tree.body = [n for n in tree.body if n not in chain_only]
+    tops = _imports(tree)
     assert "jsonschema" in tops
     assert tops - set(sys.stdlib_module_names) == {"jsonschema"}
+    assert _imports(chain_only[0]) - set(sys.stdlib_module_names) == {"agent_fakes", "hive_agent"}
 
 
 # --------------------------------------------------------------------------- real process
@@ -675,3 +685,117 @@ def test_cli_process_without_config_fails(tmp_path):
 
 def test_cli_process_usage_error_exits_2(tmp_path):
     assert run_script(tmp_path, {}, "--bogus").returncode == 2
+
+
+# --------------------------------------------------------------------------- B4.1: --chain
+KEY_B = "fake-second-key-not-a-secret-9876543210"
+ENDPOINTS_VAR = "HIVE_AGENT_LLM_ENDPOINTS"
+
+
+def tool_call_reply(rec: Recorded, model: str = MODEL, usage: Optional[dict[str, Any]] = None) -> Reply:
+    """A valid reply to the agent loop's request: one call of its look tool (no arguments in find mode)."""
+    assert "look" in [t["function"]["name"] for t in rec.body["tools"]]
+    call = {"id": "c1", "type": "function", "function": {"name": "look", "arguments": "{}"}}
+    return Reply(200, {"model": model, "choices": [{"index": 0, "finish_reason": "tool_calls",
+                                                    "message": {"role": "assistant", "content": None,
+                                                                "tool_calls": [call]}}],
+                       "usage": usage or {"prompt_tokens": 2100, "completion_tokens": 150, "total_tokens": 2250,
+                                          "prompt_tokens_details": {"cached_tokens": 1024}}})
+
+
+@pytest.fixture
+def second_server():
+    server = MockServer()
+    server.thread.start()
+    yield server
+    server.stopping.set()
+    server.httpd.shutdown()
+    server.httpd.server_close()
+
+
+def chain_env(*servers: MockServer) -> dict[str, str]:
+    names, keys = ("first", "second"), ("HIVE_LLM_KEY_FIRST", "HIVE_LLM_KEY_SECOND")
+    entries = [{"name": n, "base_url": s.base_url, "model": MODEL, "key_env": k} for n, s, k in zip(names, servers, keys)]
+    return {ENDPOINTS_VAR: json.dumps(entries), "HIVE_LLM_KEY_FIRST": KEY, "HIVE_LLM_KEY_SECOND": KEY_B}
+
+
+def run_chain(tmp_path: Path, capsys: pytest.CaptureFixture[str], environ: dict[str, str], *argv: str) -> Result:
+    env_file = tmp_path / "chain.env"
+    env_file.write_text("", encoding="utf-8")
+    code = llm_probe.main(["--chain", "--env-file", str(env_file), "--timeout", "5", *argv], environ=environ)
+    captured = capsys.readouterr()
+    return Result(code, captured.out, captured.err)
+
+
+def row(res: Result, name: str) -> str:
+    return res.line(f"{name} ")
+
+
+def test_chain_probe_measures_each_endpoint_and_prints_one_row_each(mock_server, second_server, tmp_path, capsys):
+    mock_server.route("GET", "/models", models_reply(MODEL, "mock-model-b"))
+    mock_server.route("POST", "/chat/completions", tool_call_reply)
+    second_server.route("GET", "/models", Reply(404, {"error": "no /models here"}))
+    second_server.route("POST", "/chat/completions", Reply(503, {"error": f"down; your key {KEY_B}"}))
+    res = run_chain(tmp_path, capsys, chain_env(mock_server, second_server), "--n", "3")
+    assert res.line("first: GET /models: 2 ids: ") == f"first: GET /models: 2 ids: {MODEL}, mock-model-b (model listed: yes)"
+    assert res.line("second: GET /models: ").startswith("second: GET /models: failed: ")
+    first, second = row(res, "first"), row(res, "second")
+    assert "3/3 valid" in first and "prompt 2100 completion 150 cached 1024" in first and "errors 0" in first
+    assert re.search(r"latency p50 \d+ ms p90 \d+ ms", first)
+    assert "0/3 valid" in second and "errors 3" in second and "HTTP 503" in second
+    assert len(mock_server.sent("POST", "/chat/completions")) == 3 == len(second_server.sent("POST", "/chat/completions"))
+    assert second_server.sent("POST", "/chat/completions")[0].headers["authorization"] == f"Bearer {KEY_B}"
+    assert res.code == 1 and res.lines[-1].startswith("LLM CHAIN PROBE: FAIL")
+    assert_no_key(res.out + res.err)
+    assert_no_key(res.out + res.err, KEY_B)
+
+
+def test_chain_probe_sends_the_agent_loops_own_prompt_and_camera_tools(mock_server, second_server, tmp_path, capsys):
+    fixtures = str(Path(llm_probe.__file__).resolve().parents[1] / "hive_agent" / "test")
+    if fixtures not in sys.path:
+        sys.path.insert(0, fixtures)
+    import agent_fakes as af
+    from hive_agent.agent.loop import SYSTEM_RULES
+
+    for server in (mock_server, second_server):
+        server.route("POST", "/chat/completions", tool_call_reply)
+    res = run_chain(tmp_path, capsys, chain_env(mock_server, second_server), "--n", "2")
+    assert res.code == 0 and res.lines[-1] == "LLM CHAIN PROBE: PASS", res.out
+    body = mock_server.sent("POST", "/chat/completions")[0].body
+    system, user = body["messages"]
+    assert system["role"] == "system" and system["content"].startswith(SYSTEM_RULES) and "Goal: find the" in system["content"]
+    obs = json.loads(user["content"])
+    assert obs["step"] == 1 and "free_space" in obs and "explore_leads" in obs
+    assert [t["function"]["name"] for t in body["tools"]] == [t["name"] for t in af.tool_list()]
+    assert body["tool_choice"] == "required" and body["model"] == MODEL
+    assert "2/2 valid" in row(res, "first") and "2/2 valid" in row(res, "second")
+
+
+def test_chain_probe_counts_an_invalid_reply_as_not_valid_without_an_error(mock_server, second_server, tmp_path, capsys):
+    mock_server.route("POST", "/chat/completions", chat_reply("I would look around first"))
+    second_server.route("POST", "/chat/completions", tool_call_reply)
+    res = run_chain(tmp_path, capsys, chain_env(mock_server, second_server), "--n", "2")
+    assert "0/2 valid" in row(res, "first") and "invalid 2" in row(res, "first") and res.code == 1
+
+
+def test_chain_probe_refuses_a_malformed_chain_naming_the_entry_not_its_key(tmp_path, capsys):
+    entries = [{"name": "arc", "base_url": f"https://u:{KEY}@llm-api.arc.vt.edu/api/v1", "model": "m",
+                "key_env": "HIVE_LLM_KEY_ARC"}]
+    res = run_chain(tmp_path, capsys, {ENDPOINTS_VAR: json.dumps(entries), "HIVE_LLM_KEY_ARC": KEY})
+    assert res.code == 1 and res.lines[-1].startswith("LLM CHAIN PROBE: FAIL") and "entry 0 (arc)" in res.lines[-1]
+    assert_no_key(res.out + res.err)
+
+
+def test_chain_probe_without_any_endpoint_fails(tmp_path, capsys):
+    res = run_chain(tmp_path, capsys, {})
+    assert res.code == 1 and "no endpoint" in res.lines[-1]
+
+
+def test_cli_process_chain(mock_server, second_server, tmp_path):
+    for server in (mock_server, second_server):
+        server.route("POST", "/chat/completions", tool_call_reply)
+    proc = run_script(tmp_path, chain_env(mock_server, second_server), "--chain", "--n", "1")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stdout.splitlines()[-1] == "LLM CHAIN PROBE: PASS"
+    assert_no_key(proc.stdout + proc.stderr)
+    assert_no_key(proc.stdout + proc.stderr, KEY_B)

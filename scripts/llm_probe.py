@@ -9,6 +9,14 @@ Steps (stop at the first failure): GET {base}/models must list the configured mo
 POST {base}/chat/completions with response_format json_schema (strict) must return content that
 parses with json.loads as-is, validates against PROBE_SCHEMA, and has the correct sum.
 Exit 0 = PASS, 1 = FAIL, 2 = usage error. The API key is never printed.
+
+--chain [--n 10] (B4.1): measure every endpoint of the agent's chain (HIVE_AGENT_LLM_ENDPOINTS, else the single
+endpoint above) before it is trusted. Per endpoint: GET /models (its ids, so .env names the exact one), then n tool
+calls through the agent's own client (hive_agent.llm.client.call_tools, one reply per call, no repair), each built
+with the agent loop's system_prompt() and observation() on the test fixture world (hive_agent/test/agent_fakes) and
+its camera tool list, so the prompt size and the tools are the real ones. One row per endpoint: valid replies / n,
+latency p50 / p90, prompt / completion / cached tokens (p50), invalid replies, errors. PASS when every endpoint
+answered n of n validly. No key is printed.
 """
 
 from __future__ import annotations
@@ -26,6 +34,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Sequence, TextIO
 
 import jsonschema
@@ -279,19 +288,168 @@ def run_probe(cfg: Config, out: TextIO | None = None, timeout: float = DEFAULT_T
     return 0
 
 
+# --------------------------------------------------------------------------- B4.1: --chain
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_N = 10
+CHAIN_QUERY = "red box"     # the fixture world's object (agent_fakes), as an operator would name it
+REASON_SNIPPET = 160
+_PREFIXES = re.compile(r"^(attempt \d+: )?(every endpoint of the chain is cooling or failed: )?")
+
+
+def _agent():
+    """The agent's own client, loop, policy and test fixtures, imported only for --chain: the single-endpoint probe
+    keeps needing nothing beyond the standard library and jsonschema."""
+    for path in (ROOT / "hive_agent", ROOT / "hive_agent" / "test"):
+        if str(path) not in sys.path:
+            sys.path.insert(0, str(path))
+    import agent_fakes
+    from hive_agent.agent.loop import AgentLoop
+    from hive_agent.llm import client
+    from hive_agent.policy import load_policy, policy_path
+    from hive_agent.skills import find_object
+    return SimpleNamespace(af=agent_fakes, AgentLoop=AgentLoop, lc=client, find_object=find_object,
+                           policy=load_policy(policy_path(ROOT)))
+
+
+def agent_request(agent: Any) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
+    """(messages, tools) of the agent loop's first decision on the fixture world: find_object's goal, its body brief
+    and camera tool list, the loop's system_prompt() and observation() serialised as AgentLoop._decide does."""
+    af = agent.af
+    lim = af.limits()
+    caps = {"camera", "depth", "drive"}
+    tool_list = af.tool_list(lim)
+    goal = f"find the {CHAIN_QUERY} and stop facing it, {lim.stop_m_default:g} m from it"   # find_object.run_agent
+    body = agent.find_object._body_brief(SimpleNamespace(body=SimpleNamespace(primitives=("behavior",))), af.CFG,
+                                         lim, caps)
+    loop = agent.AgentLoop(goal=goal, query=CHAIN_QUERY, tools=tool_list, runtime=None, verifier=None, limits=lim,
+                           body=body)
+    loop.t0 = loop.clock()
+    messages = [{"role": "system", "content": loop.system_prompt()},
+                {"role": "user", "content": json.dumps(loop.observation(af.snapshot(), 1), sort_keys=True,
+                                                       default=str)}]
+    return messages, tool_list
+
+
+def _rank(values: list[float], q: float) -> str:
+    """Nearest-rank percentile, '-' with no values."""
+    if not values:
+        return "-"
+    ordered = sorted(values)
+    return f"{ordered[max(math.ceil(q * len(ordered)) - 1, 0)]:.0f}"
+
+
+def _cached(usage: Any) -> Any:
+    details = usage.get("prompt_tokens_details") if isinstance(usage, dict) else None
+    if isinstance(details, dict) and isinstance(details.get("cached_tokens"), (int, float)):
+        return details["cached_tokens"]
+    return usage.get("cached_tokens") if isinstance(usage, dict) else None
+
+
+def _models_line(endpoint: Any, timeout: float) -> str:
+    try:
+        ids = _model_ids(http_json(Config(endpoint.base_url, endpoint.model, endpoint.api_key), "GET", "/models",
+                                   timeout))
+    except ProbeError as exc:
+        return f"GET /models: failed: {exc}"
+    omitted = f", ... ({len(ids) - MAX_LISTED_IDS} omitted)" if len(ids) > MAX_LISTED_IDS else ""
+    listed = "yes" if endpoint.model in ids else "no"
+    return (f"GET /models: {len(ids)} ids: {', '.join(ids[:MAX_LISTED_IDS]) or '(none)'}{omitted} "
+            f"(model listed: {listed})")
+
+
+def measure_endpoint(agent: Any, endpoint: Any, wait_max_s: float, messages: list, tools: list, n: int,
+                     timeout: float) -> tuple[int, str]:
+    """(valid replies, the row) of n calls to one endpoint. Each call gets a chain of this endpoint alone and fresh
+    (a cooldown from one call does not skip the next), with the agent's 429 wait (agent.llm_wait_max_s)."""
+    lc = agent.lc
+    calls = [lc.LlmClient(lc.LlmChain((endpoint,), wait_max_s), timeout_s=timeout).call_tools(messages, tools, 1)
+             for _ in range(n)]
+    replied = [c for c in calls if c.latency_ms is not None]
+    valid = sum(c.ok for c in calls)
+    errors = [c for c in calls if c.latency_ms is None]
+    usages = [c.usage for c in replied if isinstance(c.usage, dict)]
+
+    def p50(key: Callable[[dict], Any]) -> str:
+        return _rank([v for v in (key(u) for u in usages) if isinstance(v, (int, float))], 0.5)
+
+    reasons = sorted({_PREFIXES.sub("", c.errors[-1])[:REASON_SNIPPET] for c in calls if not c.ok and c.errors})
+    shown = f" ({reasons[0]}{f'; +{len(reasons) - 1} other' if len(reasons) > 1 else ''})" if reasons else ""
+    latencies = [c.latency_ms for c in replied]
+    return valid, (f"{endpoint.name:<8} {valid}/{n} valid  latency p50 {_rank(latencies, 0.5)} ms p90 "
+                   f"{_rank(latencies, 0.9)} ms  tokens p50 prompt {p50(lambda u: u.get('prompt_tokens'))} "
+                   f"completion {p50(lambda u: u.get('completion_tokens'))} cached {p50(_cached)}  "
+                   f"invalid {len(replied) - valid}  errors {len(errors)}{shown}")
+
+
+def run_chain_probe(environ: Mapping[str, str], env_file: Path | None, n: int, timeout: float,
+                    out: TextIO | None = None) -> int:
+    stream = out if out is not None else sys.stdout
+    secrets: list[str] = []
+
+    def emit(line: str) -> None:
+        for secret in secrets:
+            line = redact(line, secret)
+        stream.write(line + "\n")
+
+    emit("LLM CHAIN PROBE")
+    try:
+        agent = _agent()
+        lc = agent.lc
+        try:
+            chain = lc.load_config(environ, env_file, wait_max_s=agent.policy.value("agent.llm_wait_max_s"))
+        except lc.LlmError as exc:
+            emit(f"LLM CHAIN PROBE: FAIL - {exc}")
+            return 1
+        if chain is None:
+            emit(f"LLM CHAIN PROBE: FAIL - no endpoint configured ({lc.ENDPOINTS_VAR}, or {BASE_VAR} and {MODEL_VAR})")
+            return 1
+        secrets.extend(e.api_key for e in chain.endpoints if e.api_key)
+        messages, tools = agent_request(agent)
+        emit(f"chain: {chain.describe()}")
+        emit(f"each endpoint: GET /models, then {n} tool calls of the agent loop's first decision (prompt "
+             f"{sum(len(m['content']) for m in messages)} chars, {len(tools)} camera tools: "
+             f"{', '.join(t['name'] for t in tools)}), one reply per call, no repair, {timeout:g} s per call, "
+             f"429 waits up to {chain.wait_max_s:g} s")
+        short = []
+        rows = []
+        for endpoint in chain.endpoints:
+            emit(f"{endpoint.name}: {_models_line(endpoint, timeout)}")
+            valid, row = measure_endpoint(agent, endpoint, chain.wait_max_s, messages, tools, n, timeout)
+            rows.append(row)
+            if valid < n:
+                short.append(f"{endpoint.name} ({valid}/{n})")
+        for row in rows:
+            emit(row)
+    except Exception as exc:  # last line of defence: a clean, redacted FAIL instead of a traceback
+        emit(f"LLM CHAIN PROBE: FAIL - unexpected error: {type(exc).__name__}: {exc}")
+        return 1
+    if short:
+        emit(f"LLM CHAIN PROBE: FAIL - not every reply valid: {', '.join(short)}")
+        return 1
+    emit("LLM CHAIN PROBE: PASS")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="llm_probe.py", description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--env-file", type=Path, help=f"dotenv file (default: {DEFAULT_ENV_FILE}, if present)")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="per-request timeout, seconds")
+    parser.add_argument("--chain", action="store_true", help="measure every endpoint of the agent's chain (B4.1)")
+    parser.add_argument("--n", type=int, help=f"--chain: tool calls per endpoint (default {DEFAULT_N})")
     try:
         args = parser.parse_args(argv)
         if not (math.isfinite(args.timeout) and args.timeout > 0):
             parser.error("--timeout must be a positive number of seconds")
         if args.env_file is not None and not args.env_file.is_file():
             parser.error(f"--env-file {args.env_file} is not a file")
+        if args.n is not None and (not args.chain or args.n < 1):
+            parser.error("--n is a positive number of calls and goes with --chain")
     except SystemExit as exc:  # argparse exits 2 on usage errors, 0 on --help
         return exc.code if isinstance(exc.code, int) else 2
     env_file = args.env_file if args.env_file is not None else (DEFAULT_ENV_FILE if DEFAULT_ENV_FILE.is_file() else None)
+    if args.chain:
+        return run_chain_probe(os.environ if environ is None else environ, env_file, args.n or DEFAULT_N,
+                               args.timeout)
     try:
         cfg = load_config(os.environ if environ is None else environ, env_file)
     except ProbeError as exc:
