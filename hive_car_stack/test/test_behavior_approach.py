@@ -275,3 +275,54 @@ def test_a_pulsed_approach_that_moves_is_never_stalled():
     beh, _, _ = run(Robot2D((1.6, 0.3)), c, until=120.0)
     assert beh.status == core.SUCCEEDED and beh.stalled == 0, (beh.status, beh.reason)
 
+
+def _vo_at(stamp, d=0.0):
+    return core.Vo(stamp, stamp + 0.06, tuple(rot_about(UP, 0.0).ravel()), tuple(d * FWD), False)
+
+
+def _seen_at(now, frame_t, rng=1.5, ok=True):
+    track = core.Track(now, "tracking", 0.0, rng, frame_t, "d1-0")
+    clear = rng if ok else None
+    return core.Percept(now, frame_t, 0.1, clear, "view", ok, None if ok else "no floor fit"), track
+
+
+def test_a_state_without_a_floor_fit_before_any_usable_one_leaves_the_bumper_blind():
+    """Behavior._bumper_check, which the approach borrows, reads last_ok (the newest usable state); the approach never
+    set it, so a first forward step on a state without a floor fit raised AttributeError. As in drive: with no usable
+    state yet the bumper is blind; a usable one stands in for a later state without a fit."""
+    percept, track = _seen_at(1.0, 1.0)
+    beh = core.start_approach(0.35, "red box", cfg(), 1.0, _vo_at(1.0), percept, track, "idle", "b1")
+    no_fit, _ = _seen_at(1.05, 1.0, ok=False)
+    assert beh.step(1.05, _vo_at(1.0), no_fit, track, "idle") == core.STOP
+    assert (beh.status, beh.reason) == (core.FAILED, "bumper_blind")
+
+    beh = core.start_approach(0.35, "red box", cfg(), 1.0, _vo_at(1.0), percept, track, "idle", "b1")
+    assert beh.step(1.05, _vo_at(1.0), percept, track, "idle") not in (None, core.STOP)
+    no_fit, track = _seen_at(1.10, 1.05, ok=False)
+    assert beh.step(1.10, _vo_at(1.0), no_fit, track, "nav") not in (None, core.STOP)
+    assert beh.status == core.RUNNING
+
+
+def test_each_pulse_reads_its_own_vo_rate():
+    """B3's median VO rate (Behavior._rate, borrowed) reads the newest pairs of the current leg (leg_readings, reset
+    at each of Behavior's pulses). The approach never counted them (AttributeError); counted from its start, a pulse's
+    first moving reading sat among the rest's pairs and read 0, and the bumper's stop left out the coast."""
+    c = cfg()
+    c["policy"] = {**c["policy"], "behavior.pulse_s": 0.3}
+    percept, track = _seen_at(1.0, 1.0)
+    beh = core.start_approach(0.35, "red box", c, 1.0, _vo_at(1.0), percept, track, "idle", "b1")
+    assert beh.step(1.05, _vo_at(1.0), percept, track, "idle") not in (None, core.STOP)   # the pulse starts
+    frame, resumed = 1.2, False
+    while frame < 4.0 and not resumed:        # the robot never moves: the pulse ends, it rests, the next one starts
+        now = frame + 0.15
+        percept, track = _seen_at(now, frame)
+        beh.step(now, _vo_at(frame), percept, track, "nav" if beh.phase == core.CRUISE else "idle")
+        resumed = beh.phase == core.CRUISE and beh.pulses == 1
+        frame += 0.2
+    assert resumed, (beh.phase, beh.pulses, beh.status, beh.reason)
+    now = frame + 0.15
+    percept, track = _seen_at(now, frame)
+    assert beh.step(now, _vo_at(frame, d=0.03), percept, track, "idle") not in (None, core.STOP)
+    rate = 0.03 / 0.2
+    assert beh.bumper["stop_m"] == pytest.approx(c["bumper"]["margin_m"] + rate * 0.40, abs=2e-3)
+

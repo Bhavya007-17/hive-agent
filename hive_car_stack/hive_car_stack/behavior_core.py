@@ -604,6 +604,7 @@ class Approach:
         self.vo_stale_s = pol["behavior.vo_stale_periods"] / rate_hz
         self.stale_s = pol["behavior.bumper_stale_periods"] / pol["perception.state_hz"]
         self.bumper_stale_s = self.stale_s   # Behavior._bumper_check reads it
+        self.last_ok = None                  # and keeps the newest usable perception state here
         self.t0 = now
         self.mode = CLOSED
         self.status, self.phase, self.reason = RUNNING, CRUISE, None
@@ -627,6 +628,7 @@ class Approach:
         self.last_vo_stamp, self.last_vo_recv = vo.stamp, vo.recv
         self.progress, self.heading = 0.0, 0.0
         self.hist.append((vo.stamp, 0.0, 0.0))
+        self.leg_readings = 0   # VO readings since the current leg (a pulse, a correction) began: Behavior._rate
         self.max_redetects = pol["behavior.max_corrections"]
         self.reseed_at = None   # when the node re-seeded the track (redetected ok)
         # pulses as Behavior's legs (behavior.pulse_s, policy; None: continuous): at most pulse_s of motion, then a
@@ -648,6 +650,7 @@ class Approach:
         self.progress += float((self.r_prev.T @ (pos - self.p_prev)) @ self.fwd)
         self.r_prev, self.p_prev = rot, pos
         self.last_vo_stamp, self.last_vo_recv = vo.stamp, vo.recv
+        self.leg_readings += 1
         self.hist.append((vo.stamp, self.progress, self.heading))
         return True
 
@@ -721,7 +724,7 @@ class Approach:
         self.redetects += 1
         self.reseed_at = now
         self.last_range = None
-        self.phase, self.settle_since, self.end_reason = CRUISE, None, None
+        self.phase, self.settle_since, self.end_reason, self.leg_readings = CRUISE, None, None, 0
 
     # --- the step
     def _pivot(self, w_mag, bearing):
@@ -851,6 +854,7 @@ class Approach:
                 return None
             self.pulses += 1
             self.phase, self.settle_since, self.end_reason, self.pulse_t0 = CRUISE, None, None, None
+            self.leg_readings = 0
             return None
         # the verdict reads a track frame newer than the stop
         if _track_problem(track, now, self.stale_s) is not None or track.frame_stamp is None or \
@@ -873,7 +877,7 @@ class Approach:
             self._finish(FAILED, f"tolerance: range {track.range_m} m, bearing {track.bearing_deg} deg")
             return None
         self.corrections += 1
-        self.phase, self.settle_since, self.end_reason = CRUISE, None, None
+        self.phase, self.settle_since, self.end_reason, self.leg_readings = CRUISE, None, None, 0
         return None
 
     def take_redetect(self):
