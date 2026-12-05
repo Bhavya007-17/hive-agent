@@ -1388,3 +1388,56 @@ GATE:
 
 NEVER: ask me to measure; write the overlay from commanded values; a forward move with the bumper blind.
 ```
+
+## Phase B5 — lidar_01: calibrate itself, map the field, park to watch, locate other cars by motion (id pasted)
+
+```text
+PHASE B5 — lidar_01: calibrate itself, map the field, park to watch, locate other cars by motion
+
+TASK: The LiDAR car measures its own motion response, maps whatever field it is put in, parks where it can see the
+work, and finds and tracks a sensorless car without anyone typing that car's pose.
+
+LOAD FIRST: skills/{map_area.py,navigate.py}; scripts/{nav_up.sh,nav_params.py,track_up.sh,track_params.py,
+observer_place.py}; hive_car_stack/hive_car_stack/{peer_localizer.py,track_core.py,localizer_core.py}; docs/TRACKING.md
+("Confirmation", "Operator input"); B3's calibrate.py; arena/policy.yaml.
+
+BUILD:
+1. calibrate.py for a lidar body: the same ramps and sign checks as B3, measured by nav_up's icp_odometry instead of
+   VO; the overlay as in B3.
+2. map_area on the real car: the area comes from policy (a radius around the start pose); arena.desktop.yaml is
+   generated with no teach section; the map shows on the Map tab (A9's path).
+3. FIRST CHECK, before any tracking code: park the gripper car (I place it) 1, 2 and 3 m from lidar_01 and count the
+   scan points on it per scan. If there are none at 2 m, STOP and tell me (the fallback is camera-only guidance).
+4. The locator (track_core + peer_localizer):
+   - candidates: clusters not on the static map, size-gated by a generous policy box;
+   - the robot to be located runs a probe with its own agent (turn +25°, turn back, forward 0.08 m) and sends the
+     locator its command window;
+   - the candidate whose motion passes TRACKING.md's confirmation test is that robot. The locator returns its pose
+     (heading from the forward step) and its footprint (an oriented box fit over the probe, self_measured by
+     lidar_01);
+   - two candidates match, or none: one retry, else uncertain;
+   - it answers in the Hive domain (/hive/locator/locate, /hive/locator/state), reading scans in lidar_01's domain;
+   - it replaces track_up --initial in every mission path (track_up keeps --initial for tests).
+5. skills/locate_self.py, for any body with a drive: the probe plus the locator call. For a tracked body it then
+   starts the continuous track and runs short peer calibration ramps measured on the track (deadband, gains, signs →
+   its overlay, self_measured by lidar_01).
+6. skills/watch_robot.py (lidar), params {robot_id, object_xy?}:
+   - choose a parking pose on the saved map that sees the object's surroundings and the line from the robot to it
+     (observer_place's ray casting on that automatic route). The model picks from the top 3 scored poses; fallback
+     takes the best.
+   - navigate there by xy (navigate.py gets an internal xy goal; the catalog's location_id path stays unchanged);
+   - bring the locator up;
+   - succeed when parked and the locator is ready. The locator keeps running until the mission ends or is stopped.
+
+GATE:
+- laptop, emulator: locate finds gripper_01 from 5 random placements with a decoy box nearby (truth for the judge
+  only), with a wrong-cluster rate of 0; mutants of the locate test are killed.
+- desktop:
+  - lidar_01's self-cal overlay;
+  - the map of the field on the Map tab;
+  - the FIRST CHECK numbers;
+  - gripper_01 located from 3 placements I choose (track confirmed, its footprint), then a 1 m tracked drive.
+  Paste the logs.
+
+NEVER: a typed start pose in a mission; locating by guessing the nearest cluster; one robot commanding another.
+```
