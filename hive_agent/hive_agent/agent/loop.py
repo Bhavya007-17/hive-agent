@@ -37,7 +37,8 @@ SYSTEM_RULES = (
     "goal succeeds only through finish(detection_id), which a verifier checks on a fresh camera frame; if it fails, "
     "keep going. Headings are degrees in the odometry frame (0 = where the robot faced at the start, counter-clockwise "
     "positive); bearings are degrees relative to the robot's current heading (positive = left). The object may be out "
-    "of view at the start. To search: scan where you stand first (unless 'visited' shows a scan from this cell); then "
+    "of view at the start. To search: scan where you stand first (unless scanned_here is true: a scan started within "
+    "visited.cell_m of here); then "
     "explore about 1 m along the heading with the longest clearance that leads to space not looked at yet, and scan "
     "again there. A larger scan step_deg (up to scan_step_max_deg in Limits, the camera's field of view) takes fewer "
     "looks. Every step takes time (the history says how long each took): plan your steps against time_budget_s. A "
@@ -125,7 +126,7 @@ class AgentLoop:
                                                     if len(_short(self.last[2], 2000)) < 2000 else
                                                     _short(self.last[2])},
             "detections": dets, "free_space": free_summary(snap, self.limits),
-            "visited": w.visited_summary(), "history": history,
+            "visited": w.visited_summary(), "scanned_here": w.scan_near() is not None, "history": history,
             "sensor_problems": list(snap.problems),
         }
 
@@ -229,7 +230,7 @@ class AgentLoop:
 
     def _fold_refusal(self, name, args, refusal):
         if name == "explore" and refusal.code == "blocked":
-            self.world.blocked.setdefault(self.world.cell(), set()).add(self.world.heading_bin(args["heading_deg"]))
+            self.world.mark_blocked(self.world.cell(), args["heading_deg"])
 
     # -------------------------------------------------------------------------------------------- execution
     async def _execute(self, name, args, k):
@@ -255,7 +256,7 @@ class AgentLoop:
             w.moved()
             out = await rt.explore(args["heading_deg"], args["max_m"])
             if out.get("status") == "blocked":
-                w.blocked.setdefault(w.step_cells.get(k), set()).add(w.heading_bin(args["heading_deg"]))
+                w.mark_blocked(w.step_cells.get(k), args["heading_deg"])
             w.drove((out.get("drive") or {}).get("achieved"))
             return out
         if name == "approach":
@@ -287,7 +288,7 @@ class AgentLoop:
 
     def _fold_scan(self, out, k):
         w = self.world
-        cell = w.cell()
+        start = None if w.pose is None else (w.pose.x, w.pose.y)
         entries = out.pop("entries", [])
         headings = []
         for entry in entries:
@@ -298,5 +299,5 @@ class AgentLoop:
                 w.looked(heading)
                 headings.append((heading, entry.get("clear_m")))
             w.saw(entry.get("detections_raw", []), k)
-        if headings:
-            w.scans[cell] = headings
+        if headings and start is not None:
+            w.scan_from(start, headings)

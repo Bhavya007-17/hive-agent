@@ -21,9 +21,9 @@ GREEN = {"label": "box", "colour": "green", "xy": (2.5, 1.8)}
 
 
 def make_loop(sim, model=None, lim=None, mode=tools.FIND, goal="find the red box and stop facing it, 0.35 m from it",
-              query="red box", pivot_room_m=None):
+              query="red box", pivot_room_m=None, turn_shift_m=0.0):
     lim = lim or limits()
-    rt = SimRuntime(sim, lim, pivot_room_m=pivot_room_m)
+    rt = SimRuntime(sim, lim, pivot_room_m=pivot_room_m, turn_shift_m=turn_shift_m)
     log = []
 
     async def verifier(detection_id, det, stop_m, q):
@@ -350,4 +350,51 @@ def test_the_rules_tell_the_model_how_to_search_and_that_steps_cost_time():
                  "scan_step_max_deg", "how long each took", "time_budget_s"):
         assert text in system, text
     assert "open end" not in system
+
+
+# ------------------------------------------------------------------ a scan's pivots move the robot (B4 gate run 11, c)
+
+
+def test_the_fallback_does_not_scan_again_after_its_own_pivots_moved_it_into_the_next_cell():
+    """B4 laptop gate run 11, c: B3's turn pivots on one wheel, so a scan moves the robot a little; it ended in a new
+    0.25 m cell, which had no scan, and the fallback scanned again: three scans (~45 s each) before its first move. A
+    scan counts for the robot within one cell size of where it started."""
+    sim = Sim(BOUNDS, pose=(1.2, 1.0, 0.0))                     # 0.05 m from the next cell's edge
+    loop, rt, log = make_loop(sim, model=None, turn_shift_m=0.03)
+    asyncio.run(loop.run())
+    assert [t for t, _ in outcomes(log)[:2]] == ["scan", "explore"], outcomes(log)
+
+
+def test_a_scan_from_farther_than_a_cell_does_not_count():
+    from hive_agent.agent.world import Pose, World
+    w = World(cell_m=0.25)
+    w.at(Pose(1.2, 1.0, 0.0), 0)
+    w.scan_from((1.2, 1.0), [(0.0, 2.0)])
+    w.at(Pose(1.41, 1.0, 0.0), 1)
+    assert w.scan_near() == w.cell(Pose(1.2, 1.0, 0.0))
+    w.at(Pose(1.5, 1.0, 0.0), 2)
+    assert w.scan_near() is None
+
+
+def test_a_heading_found_blocked_counts_for_the_scan_in_use_too():
+    """An explore whose turn pivots the robot into the next cell and then finds its heading blocked: the heading is
+    blocked for the scan the policy chose it from, so the policy does not choose it again from there."""
+    from hive_agent.agent.world import Pose, World
+    w = World(cell_m=0.25)
+    w.at(Pose(1.2, 1.0, 0.0), 0)
+    w.scan_from((1.2, 1.0), [(0.0, 2.0), (90.0, 2.0)])
+    w.at(Pose(1.26, 1.0, 0.0), 1)
+    w.mark_blocked(w.cell(), 0.0)
+    w.at(Pose(1.31, 1.0, 0.0), 2)
+    assert 0.0 in w.blocked_here()
+
+
+def test_each_turn_tells_the_model_whether_it_scanned_here():
+    sim = Sim(BOUNDS, pose=(1.2, 1.0, 0.0))
+    model = ScriptedModel(("scan", {"step_deg": 45}), ("look", {}), ("give_up", {"reason": "test over"}))
+    loop, _, _ = make_loop(sim, model, turn_shift_m=0.03)
+    asyncio.run(loop.run())
+    assert json.loads(model.turns[0]["messages"][1]["content"])["scanned_here"] is False
+    assert json.loads(model.turns[1]["messages"][1]["content"])["scanned_here"] is True
+    assert "scanned_here" in model.turns[0]["messages"][0]["content"]
 

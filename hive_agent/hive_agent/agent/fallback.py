@@ -8,8 +8,9 @@ after two invalid replies, and labelled fallback wherever its steps are reported
 2. After an approach or a failed finish: look (the object is checked on a fresh frame, never an old one).
 3. No room to turn (under agent.turn_room_m ahead of the front) while a reverse retraces the leg just driven: back
    up as far as the turn room needs (safety.turn_room_back_m: the check that would refuse the turn).
-4. Not scanned from this 0.25 m cell yet: scan at scan.step_deg (policy).
-5. Otherwise explore toward the most open, least-visited heading of this cell's scan: room (the scan's clearance
+4. No scan started within one cell size (0.25 m) of here (a scan's own pivots move the robot, B3's turn pivots on
+   one wheel): scan at scan.step_deg (policy).
+5. Otherwise explore toward the most open, least-visited heading of that scan: room (the scan's clearance
    less front offset, coast and agent.turn_room_m, as the explore drives) up to agent.explore_max_m, less one cell
    per visited cell the leg crosses and
    one more when that heading was already explored from here; headings refused or found blocked are skipped.
@@ -51,13 +52,15 @@ def next_call(world, snap, limits, mode="find"):
     if cornered is not None:
         return "drive", {"m": -cornered[1]}
     cell = world.cell()
-    if cell not in world.scans:
+    here = world.scan_near()
+    if here is None:
         return "scan", {"step_deg": limits.scan_step_deg}
     best, best_score = None, None
     tried = {world.heading_bin(s[3]["heading_deg"]) for s in world.steps
-             if s[2] == "explore" and world.cell_of_step(s[0]) == cell}
-    for heading, clear in world.scans[cell]:
-        if world.heading_bin(heading) in world.blocked.get(cell, set()):
+             if s[2] == "explore" and world.cell_of_step(s[0]) in (cell, here)}
+    blocked = world.blocked_here()
+    for heading, clear in world.scans[here]:
+        if world.heading_bin(heading) in blocked:
             continue
         room = min(limits.explore_room(clear), limits.explore_max_m)
         if room < limits.min_drive_m:

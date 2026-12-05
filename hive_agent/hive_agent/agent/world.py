@@ -91,6 +91,7 @@ class World:
     cells: dict = field(default_factory=dict)          # (i, j) -> first step it was visited
     looks: dict = field(default_factory=dict)          # (i, j) -> set of heading bins (deg) looked at
     scans: dict = field(default_factory=dict)          # (i, j) -> [(heading_deg, clear_m or None), ...]
+    scan_xy: dict = field(default_factory=dict)        # (i, j) -> (x, y) where that cell's scan started
     blocked: dict = field(default_factory=dict)        # (i, j) -> set of heading bins refused / found blocked
     detections: dict = field(default_factory=dict)     # id -> record (every detection seen this goal)
     current: tuple = ()                                # ids of the latest look, if nothing moved since
@@ -193,6 +194,32 @@ class World:
             if c != here and c in self.cells:
                 hit.add(c)
         return len(hit)
+
+    # -------------------------------------------------------------------------------------------------- scans
+    def scan_from(self, xy, headings) -> None:
+        """A scan that started at xy (odometry frame) measured headings [(heading_deg, clear_m), ...]."""
+        cell = self.cell(Pose(xy[0], xy[1], 0.0))
+        self.scans[cell], self.scan_xy[cell] = headings, (xy[0], xy[1])
+
+    def scan_near(self, max_m: float | None = None):
+        """The cell key of the scan that started nearest here, within max_m (default one cell size): a scan's own
+        pivots move the robot (B3's turn pivots on one wheel), so its cell alone would ask for another scan. None
+        when no scan started that close."""
+        if self.pose is None:
+            return None
+        limit = self.cell_m if max_m is None else max_m
+        near = [(math.hypot(self.pose.x - x, self.pose.y - y), c) for c, (x, y) in self.scan_xy.items()]
+        near = [n for n in near if n[0] <= limit + 1e-9]
+        return min(near)[1] if near else None
+
+    def mark_blocked(self, cell, heading_deg: float) -> None:
+        """A heading refused or found blocked when decided in cell: blocked there and for the scan in use here."""
+        for key in {cell, self.scan_near()} - {None}:
+            self.blocked.setdefault(key, set()).add(self.heading_bin(heading_deg))
+
+    def blocked_here(self) -> set:
+        """Heading bins blocked for this cell or for the scan in use here."""
+        return set().union(*(self.blocked.get(key, set()) for key in {self.cell(), self.scan_near()} - {None}))
 
     # ----------------------------------------------------------------------------------------------- summary
     def visited_summary(self, max_cells: int = 60) -> dict:

@@ -440,7 +440,7 @@ class LlmClient:
 
 # ------------------------------------------------------------------ tool calling (B4)
 
-TOOLS_PROMPT_VERSION = "hive-agent-tools-v3"
+TOOLS_PROMPT_VERSION = "hive-agent-tools-v4"
 TOOL_MAX_TOKENS = 2000   # a reasoning model (gpt-oss) spends completion tokens on reasoning before its one call
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 _JSON_TYPES = {"number": (int, float), "integer": (int,), "string": (str,), "boolean": (bool,)}
