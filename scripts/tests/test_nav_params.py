@@ -221,7 +221,7 @@ def test_planner_allows_unknown_and_costmaps_use_the_body_footprint(built):
         assert json.loads(cm["footprint"]) == [[0.13175, 0.0835], [0.13175, -0.0835], [-0.13175, -0.0835], [-0.13175, 0.0835]]
     assert nav["global_costmap"]["global_costmap"]["ros__parameters"]["track_unknown_space"] is True
     vs = nav["velocity_smoother"]["ros__parameters"]
-    assert vs["max_velocity"] == [0.3, 0.0, 2.0] and vs["feedback"] == "OPEN_LOOP"
+    assert vs["max_velocity"] == [0.3, 0.0, 2.5] and vs["feedback"] == "OPEN_LOOP"   # the wheeled caps (e9094c9)
 
 
 def test_pose_publisher_params(built):
