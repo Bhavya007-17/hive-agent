@@ -801,6 +801,9 @@ def main(argv=None):
     parser.add_argument("robot_id")
     parser.add_argument("--root", default=str(ROOT_DEFAULT))
     parser.add_argument("--if-due", action="store_true", help="exit 0 at once when the calibration is not due")
+    parser.add_argument("--approved", action="store_true",
+                        help="inside a mission whose MISSION REQUEST already named the calibration and had its go "
+                             "(scripts/agent_console.py): no second request")
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
     try:
@@ -817,7 +820,7 @@ def main(argv=None):
         say(f"calibration due: {cfg['due']}")
     if os.environ.get(ENV_MARK) != args.robot_id:
         reexec_in_car_env(root, args.robot_id, argv)
-    return run(root, args.robot_id, profile)
+    return run(root, args.robot_id, profile, approved=args.approved)
 
 
 if __name__ == "__main__":

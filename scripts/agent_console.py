@@ -225,13 +225,15 @@ def goal_runner(robot_id, say, runs_dir):
 
 
 def calibrate_if_due(robot_id, say, step_dir):
-    """scripts/calibrate.py <robot> --if-due inside the mission; True when the calibration is good afterwards."""
+    """scripts/calibrate.py <robot> --if-due --approved inside the mission (its MISSION REQUEST named the calibration and
+    had its go: no second request), with no stdin (the console's reader thread owns it); True when the calibration
+    is good afterwards."""
     step_dir.mkdir(parents=True, exist_ok=True)
     log = step_dir / "calibrate.log"
     say(f"self-calibration (scripts/calibrate.py {robot_id} --if-due; log {log})")
     with log.open("w", encoding="utf-8") as fh:
-        proc = subprocess.run([sys.executable, str(HERE / "calibrate.py"), robot_id, "--if-due"], stdout=fh,
-                              stderr=subprocess.STDOUT, cwd=ROOT, check=False)
+        proc = subprocess.run([sys.executable, str(HERE / "calibrate.py"), robot_id, "--if-due", "--approved"],
+                              stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, cwd=ROOT, check=False)
     last = [ln for ln in log.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()][-1:]
     say(f"  {last[0] if last else 'no output'} (exit {proc.returncode})")
     return proc.returncode == 0
