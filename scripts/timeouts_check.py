@@ -139,7 +139,7 @@ def skill_bound(env, view, name):
     if name in ("pick_object", "place_object"):
         return pickplace.elapsed_bound(env, view, name), "every plan of one attempt, each loop at its most"
     if name in (find_object.FIND, find_object.PURSUE):
-        return find_object.elapsed_bound(env, view, name), "mission.time_budget_s (policy) + the final stop"
+        return find_object.elapsed_bound(env, view, name), "agent.time_budget_s (policy) + the final stop"
     if name in AGENT_ONLY:
         return seek.elapsed_bound(env, view, name), "every look plan of one attempt, each loop at its most"
     skill, note = registry.SKILLS[name], "A4 formula"

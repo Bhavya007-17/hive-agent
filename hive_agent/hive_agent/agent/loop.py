@@ -12,7 +12,7 @@ invalid replies (one call_tools: a reply and its repair), labelled fallback from
 call; a refusal is the step's result (the loop goes on). Otherwise the runtime runs it and returns what the sensors
 measured. finish runs the verifier on fresh sensor data: passed is the only success; failed is a result, the loop
 goes on. give_up ends not found; done (a free-text goal's) ends unverified. At most agent.max_steps steps (policy)
-and mission.time_budget_s. Every step is one `agent_step` line of the attempt log (the console prints them live).
+and agent.time_budget_s. Every step is one `agent_step` line of the attempt log (the console prints them live).
 """
 from __future__ import annotations
 
@@ -162,7 +162,7 @@ class AgentLoop:
                 if k >= self.limits.max_steps:
                     return self._end(ABORTED, f"agent.max_steps {self.limits.max_steps} (policy) reached", k)
                 if elapsed >= self.limits.time_budget_s:
-                    return self._end(ABORTED, f"mission.time_budget_s {self.limits.time_budget_s:g} s (policy) used",
+                    return self._end(ABORTED, f"agent.time_budget_s {self.limits.time_budget_s:g} s (policy) used",
                                      k)
                 k += 1
                 self._step_t0 = self.clock()
@@ -170,7 +170,7 @@ class AgentLoop:
                 try:
                     name, args, source, meta = await asyncio.wait_for(self._decide(snap, k), self._remaining())
                 except TimeoutError:
-                    return self._end(ABORTED, f"mission.time_budget_s {self.limits.time_budget_s:g} s (policy) used "
+                    return self._end(ABORTED, f"agent.time_budget_s {self.limits.time_budget_s:g} s (policy) used "
                                               f"while deciding step {k}", k - 1)
                 self.counts[source] += 1
                 refusal = safety.check(name, args, self.tools, snap, self.world, self.limits,
@@ -185,7 +185,7 @@ class AgentLoop:
                         stopped = await self._stop_quietly()
                         self._record(k, source, name, args, {"status": "cut", "reason": "the time budget ended during "
                                                              "this step: stopped", "stop": stopped}, meta)
-                        return self._end(ABORTED, f"mission.time_budget_s {self.limits.time_budget_s:g} s (policy) "
+                        return self._end(ABORTED, f"agent.time_budget_s {self.limits.time_budget_s:g} s (policy) "
                                                   f"used during step {k} ({name}): stopped", k)
                 self._record(k, source, name, args, outcome, meta)
                 if refusal is None:

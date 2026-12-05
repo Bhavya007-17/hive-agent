@@ -79,12 +79,14 @@ def goal_text(skill, params):
 
 
 def mission_request(robot_id, env, skill, params, due):
-    """The one MISSION REQUEST line (rule 9): caps from the body (= policy speed_caps), budget and radius from policy."""
+    """The one MISSION REQUEST line (rule 9): caps from the body (= policy speed_caps), budget and radius from policy
+    (the agent's skills run agent.time_budget_s, any other mission.time_budget_s)."""
     pol = load_policy(policy_path(env.root))
+    budget = pol.value("agent.time_budget_s" if skill in (fo.FIND, fo.PURSUE) else "mission.time_budget_s")
     caps = env.body.safety
     calib = "self-calibration, then " if due else ""
     return (f"MISSION REQUEST: {robot_id} {calib}{goal_text(skill, params)} v<={float(caps['v_max_mps']):g} m/s "
-            f"w<={float(caps['w_max_radps']):g} rad/s {pol.value('mission.time_budget_s'):g} s "
+            f"w<={float(caps['w_max_radps']):g} rad/s {budget:g} s "
             f"r<={pol.value('mission.radius_m'):g} m — hand near the power switch (the cars have no cmd_vel timeout)")
 
 

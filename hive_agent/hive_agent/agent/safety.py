@@ -48,7 +48,7 @@ class Limits:
 
     radius_m: float            # policy mission.radius_m
     path_budget_m: float       # policy mission.path_budget_m
-    time_budget_s: float       # policy mission.time_budget_s
+    time_budget_s: float       # policy agent.time_budget_s (as long as one goal envelope allows)
     max_steps: int             # policy agent.max_steps
     explore_max_m: float       # policy agent.explore_max_m
     turn_room_m: float         # policy agent.turn_room_m: clearance ahead of the front a turn needs
@@ -72,6 +72,7 @@ class Limits:
     cell_m: float              # policy agent.visited_cell_m
     history_steps: int         # policy agent.history_steps
     invalid_replies: int       # policy agent.invalid_replies
+    llm_timeout_s: float = 30.0  # policy agent.llm_timeout_s: the most one model decision may take
     sources: tuple = ()
 
     def forward_room(self, clear_m):
@@ -106,7 +107,7 @@ def limits_of(cfg: dict, policy, hfov_deg) -> Limits:
     scan_max = float(hfov_deg) if hfov_deg else p("scan.step_deg")
     return Limits(
         radius_m=p("mission.radius_m"), path_budget_m=p("mission.path_budget_m"),
-        time_budget_s=p("mission.time_budget_s"), max_steps=int(p("agent.max_steps")),
+        time_budget_s=p("agent.time_budget_s"), max_steps=int(p("agent.max_steps")),
         explore_max_m=p("agent.explore_max_m"), turn_room_m=p("agent.turn_room_m"),
         min_drive_m=p("behavior.drive_tol_m"), turn_tol_deg=turn_tol,
         scan_step_deg=min(p("scan.step_deg"), scan_max), scan_step_min_deg=2 * turn_tol, scan_step_max_deg=scan_max,
@@ -116,7 +117,7 @@ def limits_of(cfg: dict, policy, hfov_deg) -> Limits:
         front_offset_m=bumper["front_offset_m"] or 0.0, coast_m=round(coast, 4),
         perception_stale_s=p("behavior.bumper_stale_periods") / p("perception.state_hz"), basis=bumper["basis"],
         hfov_deg=scan_max, cell_m=p("agent.visited_cell_m"), history_steps=int(p("agent.history_steps")),
-        invalid_replies=int(p("agent.invalid_replies")),
+        invalid_replies=int(p("agent.invalid_replies")), llm_timeout_s=p("agent.llm_timeout_s"),
         sources=(("policy", "mission.*, agent.*, approach.*, behavior.drive_tol_m / turn_tol_deg, scan.step_deg, "
                             "vantage.max_m, depth_bumper.margin_m (the skills' margin), behavior.margin_m (the "
                             "behaviour node's, in stop_m_min)"),

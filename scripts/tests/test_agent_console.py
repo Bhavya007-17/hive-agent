@@ -115,3 +115,13 @@ def test_steps_are_printed_from_the_attempt_log(tmp_path):
     with attempt.open("a") as fh:
         fh.write(', "status": "found", "steps": 2}\n')
     assert tail.new_lines()[0]["kind"] == "agent_end"
+
+
+def test_an_agent_goal_gets_as_long_as_one_envelope_allows():
+    """The user, 2026-12-04: no fixed time limit of ours for the agent. The goal's timeout_s (the skill's bound + the
+    console's margin) is the envelope's maximum, and the request line names the agent's budget."""
+    from hive_agent.core.envelope import TIMEOUT_MAX_S
+    env = tc.env_of(REPO, "laptop", "camera_01")
+    assert ac.fo.elapsed_bound(env) + ac.MARGIN_S == TIMEOUT_MAX_S
+    budget = ac.load_policy(ac.policy_path(env.root)).value("agent.time_budget_s")
+    assert f" {budget:g} s " in ac.mission_request("camera_01", env, "find_object", {"query": "red box"}, None)

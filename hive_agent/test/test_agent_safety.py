@@ -172,3 +172,11 @@ def test_the_turn_room_is_policy_and_an_explore_leaves_it_ahead():
     clear = 1.5
     assert LIM.explore_room(clear) == pytest.approx(clear - LIM.front_offset_m - LIM.coast_m - LIM.turn_room_m)
     assert LIM.explore_room(clear) < LIM.forward_room(clear) and LIM.explore_room(None) == 0.0
+
+
+def test_the_agent_has_its_own_time_budget_and_a_model_call_timeout():
+    """The user, 2026-12-04: no fixed time limit of ours for the agent, model latency is expected. The loop's budget
+    is policy agent.time_budget_s (as long as one goal envelope allows), longer than mission.time_budget_s, which
+    the other missions keep; each model call may take agent.llm_timeout_s."""
+    assert LIM.time_budget_s == policy().value("agent.time_budget_s") > policy().value("mission.time_budget_s")
+    assert LIM.llm_timeout_s == policy().value("agent.llm_timeout_s") > 30.0

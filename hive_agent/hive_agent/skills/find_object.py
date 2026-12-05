@@ -184,9 +184,17 @@ class PursueGoal(_AgentSkill):
 
 
 def elapsed_bound(env, view=None, name=FIND):
-    """The worst-case seconds of one attempt: the loop cuts any decision or step at mission.time_budget_s (policy),
+    """The worst-case seconds of one attempt: the loop cuts any decision or step at agent.time_budget_s (policy),
     then stops the car; END_MARGIN_S covers that stop and the outcome."""
-    return load_policy(policy_path(env.root)).value("mission.time_budget_s") + END_MARGIN_S
+    return load_policy(policy_path(env.root)).value("agent.time_budget_s") + END_MARGIN_S
+
+
+def model_client(env, limits, log):
+    """The model of one attempt, None without a configured endpoint: each decision may take agent.llm_timeout_s."""
+    if env.llm_config is None:
+        return None
+    return llm.LlmClient(env.llm_config, log=log, timeout_s=limits.llm_timeout_s,
+                         **({"transport": env.llm_transport} if env.llm_transport else {}))
 
 
 # ------------------------------------------------------------------ the verifier
@@ -267,10 +275,7 @@ async def run_agent(skill, env, ctx, params):
             else params["goal"].strip())
     client = RecordingClient(ctx.client, log)
     runtime = CarRuntime(client, cfg, limits, log=log.write, on_move=ctx.mark_effect)
-    model = None
-    if env.llm_config is not None:
-        model = llm.LlmClient(env.llm_config, log=log.llm,
-                              **({"transport": env.llm_transport} if env.llm_transport else {}))
+    model = model_client(env, limits, log.llm)
     log.write("agent_setup", mode=mode, goal=goal, query=query, limits=limits.as_dict(),
               sources=[list(s) for s in limits.sources], tools=tools.names(tool_list),
               model=None if model is None else env.llm_config.model)

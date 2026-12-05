@@ -267,3 +267,12 @@ def test_the_agent_skills_judge_their_readiness_on_the_cached_limits(calib_repo,
             assert code == "calibration_due" and "scripts/calibrate.py" in message
     assert len(calls) == 1                      # both skills, three rounds: one build
 
+
+def test_the_model_client_waits_agent_llm_timeout_s_for_a_call(bodies):
+    from hive_agent.llm import client as lc
+    cfg = lc.load_config({lc.BASE_VAR: "http://127.0.0.1:9/v1", lc.MODEL_VAR: "m", lc.KEY_VAR: ""}, None)
+    env = base.SkillEnv(robot_id="camera_01", body=bodies["camera_01"], profile="laptop", root=ROOT, llm_config=cfg)
+    model = find_object.model_client(env, limits(), log=None)
+    assert model._timeout == limits().llm_timeout_s
+    assert find_object.model_client(base.SkillEnv(robot_id="camera_01", body=bodies["camera_01"], profile="laptop",
+                                                  root=ROOT), limits(), log=None) is None
