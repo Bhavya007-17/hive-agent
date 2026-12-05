@@ -292,7 +292,7 @@ def run_probe(cfg: Config, out: TextIO | None = None, timeout: float = DEFAULT_T
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_N = 10
 CHAIN_QUERY = "red box"     # the fixture world's object (agent_fakes), as an operator would name it
-REASON_SNIPPET = 160
+REASON_SNIPPET = 300        # the client's whole error text: a 429's message names its limit (per minute, per day)
 _PREFIXES = re.compile(r"^(attempt \d+: )?(every endpoint of the chain is cooling or failed: )?")
 
 

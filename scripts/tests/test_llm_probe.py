@@ -799,3 +799,14 @@ def test_cli_process_chain(mock_server, second_server, tmp_path):
     assert proc.stdout.splitlines()[-1] == "LLM CHAIN PROBE: PASS"
     assert_no_key(proc.stdout + proc.stderr)
     assert_no_key(proc.stdout + proc.stderr, KEY_B)
+
+
+def test_chain_probe_row_names_which_rate_limit_refused(mock_server, second_server, tmp_path, capsys):
+    """A 429's message says which limit (Groq: tokens per minute or per day); the row keeps it."""
+    mock_server.route("POST", "/chat/completions", tool_call_reply)
+    message = ("Rate limit reached for model `openai/gpt-oss-120b` in organization `org_0000000000000000000000` "
+               "service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 7900, Requested 2100. "
+               "Please try again in 9.5s.")
+    second_server.route("POST", "/chat/completions", Reply(429, {"error": {"message": message}}))
+    res = run_chain(tmp_path, capsys, chain_env(mock_server, second_server), "--n", "1")
+    assert "errors 1" in row(res, "second") and "tokens per minute (TPM)" in row(res, "second"), res.out

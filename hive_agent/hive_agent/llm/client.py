@@ -537,7 +537,7 @@ class LlmClient:
 
     def _cool(self, endpoint, seconds, exc, note, failed):
         self.chain.cooling.cool(endpoint.name, self._clock() + seconds)
-        failed.append(f"{endpoint.name} ({' '.join(str(exc).split())[:160]})")
+        failed.append(f"{endpoint.name} ({' '.join(str(exc).split())[:300]})")   # http_json's text: ~250 chars
         note(endpoint, f"endpoint {endpoint.name} gave no answer, cooling {seconds:g} s; the call moves on: {exc}")
 
     @property
