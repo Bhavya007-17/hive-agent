@@ -14,7 +14,10 @@ come from its calibration (response.v_sign / w_sign: what +v / +w did on VO).
 
 Turns are pivots on one wheel (the inner wheel stopped, the outer one forward): the slowest turn the robot makes,
 and they creep forward. A turn needs a bumper that sees (a floor fit, a fresh state), except a turn back the way the
-robot came (blind_ok, the agent's call: the user, 2026-12-05), but the depth gap never stops it: the user's call at the real camera car, 2026-12-05 (a small field, a small rover: a car 2 cm from a toy could not
+robot came (blind_ok, the agent's call: the user, 2026-12-05), but the depth gap never stops it. An escape move
+(blind_ok: that turn back, or a reverse away from a wall) always runs open loop, timed at the self-measured rate:
+next to the white wall the odometry was lost and jumped, and a closed-loop turn back reported success at -2.98 of
+-17.7 deg. Also: the user's call at the real camera car, 2026-12-05 (a small field, a small rover: a car 2 cm from a toy could not
 turn away from it).
 Closed loop (VO fresh and not lost at the start): cruise at cfg's cruise level (never below the self-measured floor),
 stop once the predicted rest reaches the target (predicted_rest: the newest reading + speed x (its age since arrival
@@ -163,7 +166,7 @@ class Behavior:
 
     blind_ok = False   # a turn back the way the robot came: no seeing bumper needed (module doc)
 
-    def __init__(self, kind, target, cfg, now, vo, ident):
+    def __init__(self, kind, target, cfg, now, vo, ident, open_loop=False):
         self.kind, self.target, self.cfg, self.ident = kind, float(target), cfg, ident
         pol, slf = cfg["policy"], cfg["self"]
         self.pol, self.slf = pol, slf
@@ -201,7 +204,7 @@ class Behavior:
         self.vo_stale_s = pol["behavior.vo_stale_periods"] / rate_hz
         self.bumper_stale_s = pol["behavior.bumper_stale_periods"] / pol["perception.state_hz"]  # its source's rate
         self.t0 = now
-        self.mode = CLOSED if _vo_ok(vo, now, self.vo_stale_s) else OPEN
+        self.mode = CLOSED if _vo_ok(vo, now, self.vo_stale_s) and not open_loop else OPEN
         self.status, self.phase, self.reason = RUNNING, CRUISE, None
         self.corrections = 0
         self.leg_dir = 1 if self.goal > 0 else -1    # the direction of the current leg (cruise or a correction)
@@ -948,11 +951,13 @@ def start_approach(stop_m, query, cfg, now, vo, percept, track, guard_mode, iden
 
 def start(kind, target, cfg, now, vo, percept, guard_mode, ident, blind_ok=False) -> Behavior:
     """A new Behavior, or Refused(code, message): bad_target, calibration_due, guard_<mode>, bumper_blind.
-    blind_ok: a turn back the way the robot came, which needs no seeing bumper (module doc); a turn only."""
+    blind_ok: an escape move (a turn back the way the robot came, a reverse away from a wall): no seeing bumper,
+    open loop (module doc); never a forward drive."""
     if kind not in (TURN, DRIVE):
         raise Refused("bad_target", f"kind must be {TURN!r} or {DRIVE!r}, got {kind!r}")
-    if blind_ok is not False and (blind_ok is not True or kind != TURN):
-        raise Refused("bad_target", f"blind_ok is true for a turn only, got {blind_ok!r} for {kind!r}")
+    if blind_ok is not False and (blind_ok is not True or (kind == DRIVE and not target < 0)):
+        raise Refused("bad_target", f"blind_ok is true for a turn or a reverse only, got {blind_ok!r} for {kind!r} "
+                                    f"{target!r}")
     if not isinstance(target, (int, float)) or isinstance(target, bool) or not math.isfinite(target) or target == 0:
         raise Refused("bad_target", f"the target must be a nonzero finite number, got {target!r}")
     limit = MAX_TURN_DEG if kind == TURN else cfg["policy"]["mission.radius_m"]
@@ -964,7 +969,7 @@ def start(kind, target, cfg, now, vo, percept, guard_mode, ident, blind_ok=False
         raise Refused("guard_absent", "no /hive/guard_state: the cmd guard is not running")
     if guard_mode in GUARD_BLOCKING:
         raise Refused(f"guard_{guard_mode}", f"the cmd guard is in {guard_mode}")
-    behavior = Behavior(kind, target, cfg, now, vo, ident)
+    behavior = Behavior(kind, target, cfg, now, vo, ident, open_loop=blind_ok)
     behavior.blind_ok = blind_ok
     if behavior._forward() and not blind_ok:
         problem = _percept_problem(percept, now, behavior.bumper_stale_s)

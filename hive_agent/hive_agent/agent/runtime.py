@@ -233,7 +233,10 @@ class CarRuntime:
             self.last_turn = {"deg": float(done) if isinstance(done, (int, float)) else float(deg), "back": back}
         return out
 
-    async def drive(self, m):
+    async def drive(self, m, escape=False):
+        """escape: a reverse away from a wall that fills the view, which the behaviour runs open loop."""
+        if escape:
+            return await self._behave("drive", m, self._timeout("drive", m), extra={"blind_ok": True})
         return await self._behave("drive", m, self._timeout("drive", m))
 
     async def scan(self, step_deg, query):

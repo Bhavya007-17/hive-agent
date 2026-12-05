@@ -252,7 +252,8 @@ class AgentLoop:
         if name in ("turn", "drive"):
             w.moved()
             back = name == "turn" and safety.is_turn_back(args, w, self.limits)
-            out = await (rt.turn(args["deg"], back=back) if name == "turn" else rt.drive(args["m"]))
+            escape = name == "drive" and args["m"] < 0 and rt.last is not None and safety.front_blind(rt.last)
+            out = await (rt.turn(args["deg"], back=back) if name == "turn" else rt.drive(args["m"], escape=escape))
             w.last_turn = rt.last_turn
             if name == "drive" and args["m"] < 0:
                 w.reversed(out.get("achieved"), self._retrace, asked_m=args["m"])

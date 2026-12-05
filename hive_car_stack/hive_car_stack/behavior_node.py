@@ -149,7 +149,7 @@ class BehaviorNode:
             if key is None and set(args) != {"stop_m", "query"}:
                 raise core.Refused("bad_target", f"approach takes exactly {{'stop_m': number, 'query': text}}, got "
                                                  f"{sorted(args)}")
-            optional = {"blind_ok"} if kind == "turn" else set()
+            optional = {"blind_ok"} if kind in ("turn", "drive") else set()
             if key is not None and not {key} <= set(args) <= {key} | optional:
                 raise core.Refused("bad_target", f"{kind} takes exactly {{{key!r}: number}}"
                                                  f"{' and maybe blind_ok' if optional else ''}, got {sorted(args)}")
