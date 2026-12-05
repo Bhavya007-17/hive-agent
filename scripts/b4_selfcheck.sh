@@ -12,8 +12,9 @@
 #       stopped facing the block within approach.bearing_tol_deg and stop_m + approach.range_tol_m (plus judge slack,
 #       scripts/b4_checks.py), not touching it, every step labelled model. The judge first refuses a hand-made bad
 #       case (rule 2).
-# c     the fallback: the same scene, the fleet restarted with HIVE_AGENT_LLM_BASE_URL= HIVE_AGENT_LLM_MODEL= (no
-#       model configured), judged the same, every step labelled fallback
+# c     the fallback: the same scene, the fleet restarted with HIVE_AGENT_LLM_ENDPOINTS= HIVE_AGENT_LLM_BASE_URL=
+#       HIVE_AGENT_LLM_MODEL= (no model configured: an empty variable in the environment wins over .env, B4.1),
+#       judged the same, every step labelled fallback
 # d     regressions: the rule-7 grep, check_isolation.sh
 #
 # Emulator truth is read by scripts/b4_checks.py and a13_checks.py only (domain 99), never by an agent.
@@ -166,7 +167,7 @@ find_run b_model model && pass b || fail b "the model run"
 # ===== c. the fallback
 say "===== c. $GOAL: the same scene, no model configured (fallback)"
 down_all
-if up HIVE_AGENT_LLM_BASE_URL= HIVE_AGENT_LLM_MODEL=; then
+if up HIVE_AGENT_LLM_ENDPOINTS= HIVE_AGENT_LLM_BASE_URL= HIVE_AGENT_LLM_MODEL=; then
   find_run c_fallback fallback && pass c || fail c "the fallback run"
 else
   fail c "the fleet without a model did not come up"

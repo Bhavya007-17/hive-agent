@@ -13,7 +13,7 @@ GOOD_GEO = {"car": [0.62, 2.1, 92.0], "blocked": False, "block": [0.6, 2.6], "be
 
 def transcript(tmp_path, source="fallback", found=True, labels=None):
     labels = labels or [source, source]
-    agent = "model openai/gpt-oss-120b" if source == "model" else \
+    agent = "endpoints default (openai/gpt-oss-120b)" if source == "model" else \
         "no model configured: the deterministic policy (fallback)"
     lines = ["EMULATED: camera_01; the instance's agent decides", "goal: find_object {query: red box}",
              f"  agent: {agent}; tools look, scan; goal: find the red box"]
@@ -45,6 +45,20 @@ def test_bad_off_bearing_too_far_touching_or_mislabelled(tmp_path, capsys):
     assert not bc.judge(GOOD_GEO, transcript(tmp_path, "model", labels=["model", "fallback"]), "model", 0.35)
     assert not bc.judge(GOOD_GEO, transcript(tmp_path, found=False), "fallback", 0.35)
     assert not bc.judge({**GOOD_GEO, "block": None, "bearing_deg": None, "front_gap_m": None}, path, "fallback", 0.35)
+
+
+def test_a_model_run_whose_steps_name_their_endpoint_passes(tmp_path):
+    """B4.1: the console prints the chain on the agent line and each model step's endpoint and reported model."""
+    path = tmp_path / "console.txt"
+    path.write_text("\n".join([
+        "  agent: endpoints arc (gpt-oss-120b) > groq (openai/gpt-oss-120b); tools look, scan; goal: find the red box",
+        "   1 [model arc: gpt-oss-120b] scan {\"step_deg\": 45} -> {}",
+        "   2 [model groq: openai/gpt-oss-120b] look {} -> {}",
+        "FOUND box (red box): 0.38 m at 1.2 deg, xy_odom [1, 2]; 2 steps, 80.1 s, model; image x.jpg"]) + "\n")
+    assert bc.judge(GOOD_GEO, path, "model", 0.35)
+    assert not bc.judge(GOOD_GEO, path, "fallback", 0.35)
+    _, _, _, _, steps = bc._console(path)
+    assert len(steps) == 2
 
 
 def test_the_cli_bad_flag_fails_a_good_run(tmp_path):

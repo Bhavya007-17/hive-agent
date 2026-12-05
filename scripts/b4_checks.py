@@ -33,6 +33,8 @@ import a13_checks  # noqa: E402
 TRUTH_BEARING_SLACK_DEG = 3.0
 TRUTH_RANGE_SLACK_M = 0.05
 TOUCH_GAP_M = 0.02      # the car's front this close to the block's near face counts as touching
+# a console step line: "  3 [fallback] ..." or (B4.1) "  3 [model arc: gpt-oss-120b] ..." (the endpoint that answered)
+STEP = re.compile(r"^\s+\d+ \[(model|fallback)(?: [^\]]*)?\] ")
 
 
 def say(ok, item, text):
@@ -75,7 +77,7 @@ def _console(path):
     found = [ln for ln in text.splitlines() if ln.startswith("FOUND ")]
     ended = [ln for ln in text.splitlines() if ln.startswith(("NOT FOUND", "ENDED"))]
     agent = [ln for ln in text.splitlines() if ln.strip().startswith("agent: ")]
-    steps = [ln for ln in text.splitlines() if re.match(r"^\s+\d+ \[(model|fallback)\] ", ln)]
+    steps = [ln for ln in text.splitlines() if STEP.match(ln)]
     return text, found, ended, agent, steps
 
 
@@ -87,9 +89,9 @@ def judge(geo, console_path, source, stop_m):
     ok &= say(len(found) == 1, "console", found[0] if found else "no FOUND line")
     if found:
         ok &= say(f", {source}; image " in found[0], "source", f"the FOUND line names {source}")
-    want = "no model configured" if source == "fallback" else "model "
+    want = "no model configured" if source == "fallback" else "endpoints "   # B4.1: the chain, in the order tried
     ok &= say(bool(agent) and want in agent[0], "agent", agent[0].strip() if agent else "no agent line")
-    labels = {re.match(r"^\s+\d+ \[(\w+)\]", s).group(1) for s in steps}
+    labels = {STEP.match(s).group(1) for s in steps}
     ok &= say(labels == {source}, "steps", f"{len(steps)} steps labelled {sorted(labels)}")
     near_face = geo["front_gap_m"] + geo["half_length_m"] - geo["mount_x_m"] if geo.get("front_gap_m") is not None \
         else None
