@@ -351,15 +351,23 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 # from the laptop), and a dead address (ARC's IPv6 from the laptop's WSL drops every SYN) then costs this, not the
 # whole request timeout. The read timeout stays the call's share of its time.
 CONNECT_TIMEOUT_S = 3.0
+_PREFERRED = {}     # (host, port) -> the address that connected last in this process (_connect)
+_PREFERRED_LOCK = threading.Lock()
 
 
 def _connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None, *args, **kwargs):
-    """socket.create_connection, each address in the resolver's order given at most CONNECT_TIMEOUT_S to connect;
-    the connected socket then reads with `timeout`. The last address's error when none connects."""
+    """socket.create_connection, each address given at most CONNECT_TIMEOUT_S to connect, in the resolver's order
+    except that the address which connected last for this host is tried first (the desktop drops about half the
+    IPv6 SYNs to ARC: without it every call paid the bound); the first that connects becomes that address, so one
+    that stops answering is demoted after one slow connect. The connected socket then reads with `timeout`. The last
+    address's error when none connects."""
     host, port = address
     bounded = timeout if isinstance(timeout, (int, float)) else None
+    with _PREFERRED_LOCK:
+        preferred = _PREFERRED.get((host, port))
+    infos = sorted(socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM), key=lambda info: info[4] != preferred)
     error = None
-    for family, kind, proto, _, sockaddr in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
+    for family, kind, proto, _, sockaddr in infos:
         sock = socket.socket(family, kind, proto)
         try:
             sock.settimeout(CONNECT_TIMEOUT_S if bounded is None else min(CONNECT_TIMEOUT_S, bounded))
@@ -367,6 +375,8 @@ def _connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=Non
                 sock.bind(source_address)
             sock.connect(sockaddr)
             sock.settimeout(bounded)
+            with _PREFERRED_LOCK:
+                _PREFERRED[(host, port)] = sockaddr
             return sock
         except OSError as exc:
             error = exc

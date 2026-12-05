@@ -394,13 +394,14 @@ class _FakeSock:
     made = []
 
     def __init__(self, family, type_, proto):
-        self.timeouts, self.closed, self.addr = [], False, None
+        self.timeouts, self.closed, self.addr, self.tried = [], False, None, None
         _FakeSock.made.append(self)
 
     def settimeout(self, t):
         self.timeouts.append(t)
 
     def connect(self, addr):
+        self.tried = addr
         if addr[0] == "dead":
             raise TimeoutError("timed out")
         self.addr = addr
@@ -443,3 +444,35 @@ def test_the_client_transport_connects_through_the_bound():
     assert len(https) == 1 and type(https[0]).__name__ == "_HTTPSHandler" and len(http_) == 1
     assert lc._HTTPSConnection("llm-api.arc.vt.edu")._create_connection is lc._connect
     assert lc._HTTPConnection("127.0.0.1", 11434)._create_connection is lc._connect
+
+
+# B4.1 desktop probe (bhavy-d3, 2026-12-05, on ef29627): the desktop drops about half the IPv6 SYNs to ARC, so with the
+# connect bound alone every ARC call paid ~3 s (p50 3994 ms; 898 ms with IPv4 forced). The address that last connected
+# is tried first, so a dropping address costs at most one more slow call before the working one leads.
+
+
+def test_the_address_that_connected_last_is_tried_first(monkeypatch):
+    monkeypatch.setattr(lc, "_PREFERRED", {})
+    monkeypatch.setattr(lc.socket, "getaddrinfo", _addresses("dead", "live"))
+    monkeypatch.setattr(lc.socket, "socket", _FakeSock)
+    _FakeSock.made = []
+    lc._connect(("llm-api.arc.vt.edu", 443), 90.0)
+    assert [s.tried for s in _FakeSock.made] == [("dead", 443), ("live", 443)]     # the resolver's order, once
+    _FakeSock.made = []
+    lc._connect(("llm-api.arc.vt.edu", 443), 90.0)
+    assert [s.tried for s in _FakeSock.made] == [("live", 443)]                    # no 3 s on the dropping address
+
+
+def test_a_remembered_address_that_stops_answering_is_demoted_by_the_next_that_connects(monkeypatch):
+    monkeypatch.setattr(lc, "_PREFERRED", {("llm-api.arc.vt.edu", 443): ("dead", 443)})
+    monkeypatch.setattr(lc.socket, "getaddrinfo", _addresses("live", "dead"))
+    monkeypatch.setattr(lc.socket, "socket", _FakeSock)
+    _FakeSock.made = []
+    sock = lc._connect(("llm-api.arc.vt.edu", 443), 90.0)
+    assert [s.tried for s in _FakeSock.made] == [("dead", 443), ("live", 443)] and sock.addr == ("live", 443)
+    assert lc._PREFERRED[("llm-api.arc.vt.edu", 443)] == ("live", 443)
+    # a remembered address the resolver no longer gives is ignored: the resolver's order
+    monkeypatch.setattr(lc, "_PREFERRED", {("llm-api.arc.vt.edu", 443): ("gone", 443)})
+    _FakeSock.made = []
+    lc._connect(("llm-api.arc.vt.edu", 443), 90.0)
+    assert [s.tried for s in _FakeSock.made] == [("live", 443)]
