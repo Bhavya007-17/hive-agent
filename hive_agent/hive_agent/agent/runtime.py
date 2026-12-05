@@ -235,6 +235,7 @@ class CarRuntime:
             snap = self.last
             passing = [d["id"] for d in look["detections"] if d["passes"]]
             entries.append({"pose": look.get("pose"), "clear_m": snap.clear_ahead(self.limits.basis) if snap else None,
+                            "sectors": ((snap.free() or {}).get("sectors") if snap else None),
                             "detections_raw": look.get("detections_raw", []),
                             "heading_deg": None if look.get("pose") is None else
                             round(math.degrees(look["pose"].yaw), 1), "passing": passing,

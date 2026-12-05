@@ -412,3 +412,104 @@ def test_a_robot_whose_turn_crept_it_up_to_a_wall_backs_out_and_turns():
     assert outcomes(log)[:6] == [("drive", "succeeded"), ("turn", "succeeded"), ("turn", "no_turn_room"),
                                  ("drive", "succeeded"), ("turn", "succeeded"), ("drive", "blind_reverse")], \
         outcomes(log)
+
+
+
+# ------------------------------------------------------- search toward space no look has seen (B4 gate run 12, c)
+
+# The B4 gate's scene (arena/arena.laptop.yaml, scripts/b4_selfcheck.sh) in the odometry frame: the car starts at arena
+# (2.0, 2.5) facing +x; the divider x 1.2, y 2.1-3.0; crate_1 (2.6, 2.05) 0.30 x 0.20; post_1 (2.4, 1.0); the block
+# hidden at (0.6, 2.6).
+GATE_BOUNDS = (-2.0, -2.5, 2.0, 0.5)
+GATE_WALLS = [(-0.82, -0.4, -0.78, 0.5), (0.45, -0.55, 0.75, -0.35), (0.34, -1.56, 0.46, -1.44)]
+GATE_RED = {"label": "box", "colour": "red", "xy": (-1.4, 0.1)}
+
+
+def test_without_a_model_the_fallback_finds_the_gate_block_behind_the_divider_after_one_leg():
+    """B4 laptop gate run 12, c: the fallback explored along the most open heading, which is where its scans had
+    already looked: six scans over the east and south of the arena, never around the divider. It now explores toward
+    the ground no look has seen yet."""
+    sim = Sim(GATE_BOUNDS, walls=GATE_WALLS, objects=[GATE_RED])
+    for deg in range(0, 360, 15):                              # hidden from the start, whichever way the car faces
+        sim.yaw = math.radians(deg)
+        assert not sim.visible(0), deg
+    sim.yaw = 0.0
+    loop, rt, log = make_loop(sim, model=None)
+    res = asyncio.run(loop.run())
+    assert res.status == agent_loop.FOUND and res.source == "fallback", (res, outcomes(log))
+    used = [e["tool"] for e in steps(log)]
+    assert used.count("explore") == 1 and used.count("scan") == 2, outcomes(log)   # was east, back west, then south
+
+
+def test_a_look_marks_the_ground_it_saw_and_where_depth_found_an_obstacle():
+    from hive_agent.agent.world import Pose, World
+    w = World(cell_m=0.25)
+    w.at(Pose(0.1, 0.1, 0.0), 0)
+    w.viewed(Pose(0.1, 0.1, 0.0), [{"bearing_deg": 0.0, "nearest_m": 1.0, "floor_seen_m": 0.9},
+                                    {"bearing_deg": 30.0, "nearest_m": None, "floor_seen_m": 3.0},
+                                    {"bearing_deg": -30.0, "nearest_m": None, "floor_seen_m": None}], reach_m=2.0)
+    assert {(0, 0), (2, 0), (4, 0)} <= w.seen and (4, 0) in w.hits and (5, 0) not in w.seen
+    assert (7, 4) in w.seen and (8, 5) not in w.seen          # the 30 deg sector, out to reach_m 2.0 only
+    assert not any(c[1] < 0 for c in w.seen)                   # the -30 deg sector measured nothing
+    assert limits().seen_m == policy_value("agent.seen_m")
+
+
+def test_what_a_scan_could_newly_see_stops_at_obstacles_and_at_the_mission_radius():
+    from hive_agent.agent.world import Pose, World
+    w = World(cell_m=0.25)
+    w.at(Pose(0.1, 0.1, 0.0), 0)
+    everything = w.unseen_from(0.1, 0.1, 1.0)
+    w.hits.update({(2, j) for j in range(-6, 7)})               # a wall 0.5-0.75 m east
+    walled = w.unseen_from(0.1, 0.1, 1.0)
+    assert 0 < walled < everything
+    assert w.unseen_from(0.1, 0.1, 1.0, radius_m=0.4) < walled
+    w.viewed(Pose(0.1, 0.1, 0.0), [{"bearing_deg": float(b), "nearest_m": None, "floor_seen_m": 3.0}
+                                    for b in range(0, 360, 2)], reach_m=2.0)
+    assert w.unseen_from(0.1, 0.1, 1.0) == 0
+
+
+def test_with_no_open_heading_the_fallback_backs_along_its_leg_before_it_gives_up():
+    """B4 laptop gate run 12, c: a leg ended beside a wall, the scan's first turn stopped on the bumper, its one
+    heading had no room, and the fallback gave up with the 0.9 m leg it had just driven still behind it."""
+    from hive_agent.agent import fallback
+    from hive_agent.agent.world import Pose, World
+    from agent_fakes import snapshot
+    lim = limits()
+    w = World(cell_m=lim.cell_m)
+    w.at(Pose(0.0, 0.0, 0.0), 0)
+    w.at(Pose(0.9, 0.0, 0.0), 1)
+    w.drove(0.9)
+    w.at(Pose(0.9, 0.0, 0.0), 2)
+    w.scan_from((0.9, 0.0), [(0.0, 0.35)])
+    snap = snapshot(clear_m=0.35, pose=Pose(0.9, 0.0, 0.0))
+    assert fallback.next_call(w, snap, lim) == ("drive", {"m": -0.9})
+    w.reversed(-0.9)
+    assert fallback.next_call(w, snap, lim)[0] == "give_up"
+
+
+def test_after_a_scan_the_model_sees_each_open_heading_and_the_unseen_ground_it_leads_to():
+    sim = Sim(GATE_BOUNDS, walls=GATE_WALLS, objects=[GATE_RED])
+    model = ScriptedModel(("scan", {"step_deg": 45}), ("give_up", {"reason": "test over"}))
+    loop, _, _ = make_loop(sim, model)
+    asyncio.run(loop.run())
+    assert json.loads(model.turns[0]["messages"][1]["content"])["explore_leads"] == []
+    leads = json.loads(model.turns[1]["messages"][1]["content"])["explore_leads"]
+    assert leads and all({"heading_deg", "room_m", "new_cells"} <= set(lead) for lead in leads), leads
+    assert len({lead["new_cells"] for lead in leads}) > 1, leads
+    system = model.turns[0]["messages"][0]["content"]
+    assert "explore_leads" in system and "new_cells" in system and "seen_m" in system
+
+
+def policy_value(key):
+    from agent_fakes import policy
+    return policy().value(key)
+
+
+
+def test_a_scan_counts_where_it_ended_too_when_its_pivots_carried_the_robot_off():
+    """Each pivot moved the robot 0.06 m the same way: 0.42 m over a scan, past one cell from where it started, and
+    the fallback scanned again, and again, to agent.max_steps. A scan counts near where it ended as well."""
+    sim = Sim(BOUNDS, pose=(1.2, 1.0, 0.0))
+    loop, rt, log = make_loop(sim, model=None, turn_shift_m=0.06)
+    asyncio.run(loop.run())
+    assert [t for t, _ in outcomes(log)[:2]] == ["scan", "explore"], outcomes(log)

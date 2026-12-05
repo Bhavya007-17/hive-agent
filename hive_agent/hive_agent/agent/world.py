@@ -93,7 +93,10 @@ class World:
     looks: dict = field(default_factory=dict)          # (i, j) -> set of heading bins (deg) looked at
     scans: dict = field(default_factory=dict)          # (i, j) -> [(heading_deg, clear_m or None), ...]
     scan_xy: dict = field(default_factory=dict)        # (i, j) -> (x, y) where that cell's scan started
+    scan_end: dict = field(default_factory=dict)       # (i, j) -> (x, y) where that cell's scan ended
     blocked: dict = field(default_factory=dict)        # (i, j) -> set of heading bins refused / found blocked
+    seen: set = field(default_factory=set)             # cells a look saw (within agent.seen_m)
+    hits: set = field(default_factory=set)             # cells where a look's depth found an obstacle
     detections: dict = field(default_factory=dict)     # id -> record (every detection seen this goal)
     current: tuple = ()                                # ids of the latest look, if nothing moved since
     steps: list = field(default_factory=list)          # (k, source, tool, args, outcome) of every step
@@ -202,19 +205,22 @@ class World:
         return len(hit)
 
     # -------------------------------------------------------------------------------------------------- scans
-    def scan_from(self, xy, headings) -> None:
-        """A scan that started at xy (odometry frame) measured headings [(heading_deg, clear_m), ...]."""
+    def scan_from(self, xy, headings, end_xy=None) -> None:
+        """A scan that started at xy (odometry frame), and ended at end_xy (None: there), measured headings
+        [(heading_deg, clear_m), ...]."""
         cell = self.cell(Pose(xy[0], xy[1], 0.0))
         self.scans[cell], self.scan_xy[cell] = headings, (xy[0], xy[1])
+        self.scan_end[cell] = (xy[0], xy[1]) if end_xy is None else (end_xy[0], end_xy[1])
 
     def scan_near(self, max_m: float | None = None):
-        """The cell key of the scan that started nearest here, within max_m (default one cell size): a scan's own
-        pivots move the robot (B3's turn pivots on one wheel), so its cell alone would ask for another scan. None
-        when no scan started that close."""
+        """The cell key of the scan that started or ended nearest here, within max_m (default one cell size): a
+        scan's own pivots move the robot (B3's turn pivots on one wheel), so its cell alone would ask for another
+        scan. None when no scan started or ended that close."""
         if self.pose is None:
             return None
         limit = self.cell_m if max_m is None else max_m
-        near = [(math.hypot(self.pose.x - x, self.pose.y - y), c) for c, (x, y) in self.scan_xy.items()]
+        near = [(min(math.hypot(self.pose.x - x, self.pose.y - y) for x, y in (xy, self.scan_end.get(c, xy))), c)
+                for c, xy in self.scan_xy.items()]
         near = [n for n in near if n[0] <= limit + 1e-9]
         return min(near)[1] if near else None
 
@@ -226,6 +232,53 @@ class World:
     def blocked_here(self) -> set:
         """Heading bins blocked for this cell or for the scan in use here."""
         return set().union(*(self.blocked.get(key, set()) for key in {self.cell(), self.scan_near()} - {None}))
+
+    # -------------------------------------------------------------------------------------------------- views
+    def _ray_cells(self, x: float, y: float, angle_rad: float, length_m: float) -> list:
+        """The cells a straight ray from (x, y) crosses out to length_m, in order (sampled every half cell)."""
+        n = max(1, int(math.ceil(length_m / (self.cell_m / 2))))
+        out = []
+        for k in range(n + 1):
+            d = length_m * k / n
+            c = self.cell(Pose(x + d * math.cos(angle_rad), y + d * math.sin(angle_rad), 0.0))
+            if not out or out[-1] != c:
+                out.append(c)
+        return out
+
+    def viewed(self, pose: Pose | None, sectors, reach_m: float) -> None:
+        """One look from pose: each free-space sector (its bearing from the camera's axis, along the robot's heading)
+        saw the ground out to its nearest obstacle, else as far as it saw the floor; up to reach_m (agent.seen_m)
+        counts as looked at. An obstacle's cell is remembered at any range: a scan's view ends there."""
+        if pose is None:
+            return
+        for s in sectors or ():
+            near, floor = s.get("nearest_m"), s.get("floor_seen_m")
+            reach = near if near is not None else floor
+            if reach is None or s.get("bearing_deg") is None:
+                continue
+            a = pose.yaw + math.radians(s["bearing_deg"])
+            self.seen.update(self._ray_cells(pose.x, pose.y, a, min(reach, reach_m)))
+            if near is not None:
+                self.hits.add(self.cell(Pose(pose.x + near * math.cos(a), pose.y + near * math.sin(a), 0.0)))
+
+    def unseen_from(self, x: float, y: float, reach_m: float, radius_m: float | None = None,
+                    step_deg: float = 5.0) -> int:
+        """How many cells a full scan from (x, y) could newly see: rays every step_deg out to reach_m, each ending at a
+        cell where depth found an obstacle (past the first cell), counting cells no look has seen yet and, with
+        radius_m, whose centre lies within radius_m of the start."""
+        origin = self.cell(Pose(x, y, 0.0))
+        new = set()
+        for i in range(int(round(360.0 / step_deg))):
+            for c in self._ray_cells(x, y, math.radians(i * step_deg), reach_m):
+                if c in self.hits and c != origin:
+                    break
+                if c in self.seen or c in new:
+                    continue
+                if radius_m is not None and self.start is not None and                         math.hypot((c[0] + 0.5) * self.cell_m - self.start.x,
+                                   (c[1] + 0.5) * self.cell_m - self.start.y) > radius_m:
+                    continue
+                new.add(c)
+        return len(new)
 
     # ----------------------------------------------------------------------------------------------- summary
     def visited_summary(self, max_cells: int = 60) -> dict:

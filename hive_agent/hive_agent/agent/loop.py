@@ -38,12 +38,12 @@ SYSTEM_RULES = (
     "keep going. Headings are degrees in the odometry frame (0 = where the robot faced at the start, counter-clockwise "
     "positive); bearings are degrees relative to the robot's current heading (positive = left). The object may be out "
     "of view at the start. To search: scan where you stand first (unless scanned_here is true: a scan started within "
-    "visited.cell_m of here); then "
-    "explore about 1 m along the heading with the longest clearance that leads to space not looked at yet, and scan "
-    "again there. A larger scan step_deg (up to scan_step_max_deg in Limits, the camera's field of view) takes fewer "
-    "looks. Every step takes time (the history says how long each took): plan your steps against time_budget_s. A "
-    "refused call "
-    "says why: choose another. Stay within the time, path and radius budgets; give_up when the goal cannot be reached."
+    "visited.cell_m of here); then explore about 1 m along the heading in explore_leads (that scan's open headings) "
+    "with the most new_cells: the ground within seen_m (Limits) of that leg's end not looked at yet, where the object "
+    "can still be; the longest clearance is often where the camera already looked. Scan again there. A larger scan "
+    "step_deg (up to scan_step_max_deg in Limits, the camera's field of view) takes fewer looks. Every step takes time "
+    "(the history says how long each took): plan your steps against time_budget_s. A refused call says why: choose "
+    "another. Stay within the time, path and radius budgets; give_up when the goal cannot be reached."
 )
 
 
@@ -126,7 +126,8 @@ class AgentLoop:
                                                     if len(_short(self.last[2], 2000)) < 2000 else
                                                     _short(self.last[2])},
             "detections": dets, "free_space": free_summary(snap, self.limits),
-            "visited": w.visited_summary(), "scanned_here": w.scan_near() is not None, "history": history,
+            "visited": w.visited_summary(), "scanned_here": w.scan_near() is not None,
+            "explore_leads": fallback_policy.leads(w, self.limits), "history": history,
             "sensor_problems": list(snap.problems),
         }
 
@@ -240,6 +241,8 @@ class AgentLoop:
         if name == "look":
             out = await rt.look(query)
             self._fold_look(out, k)
+            snap = rt.last
+            w.viewed(w.pose, (snap.free() or {}).get("sectors") if snap is not None else None, self.limits.seen_m)
             return out
         if name == "scan":
             out = await rt.scan(args["step_deg"], query)
@@ -298,7 +301,8 @@ class AgentLoop:
             if w.pose is not None:
                 heading = math.degrees(w.pose.yaw)
                 w.looked(heading)
+                w.viewed(w.pose, entry.get("sectors"), self.limits.seen_m)
                 headings.append((heading, entry.get("clear_m")))
             w.saw(entry.get("detections_raw", []), k)
         if headings and start is not None:
-            w.scan_from(start, headings)
+            w.scan_from(start, headings, None if w.pose is None else (w.pose.x, w.pose.y))

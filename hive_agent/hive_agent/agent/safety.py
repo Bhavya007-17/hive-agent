@@ -74,6 +74,7 @@ class Limits:
     invalid_replies: int       # policy agent.invalid_replies
     llm_timeout_s: float = 30.0  # policy agent.llm_timeout_s: the most one model decision may take
     escape_back_m: float = 0.0   # policy agent.escape_back_m: blind back-up out of a corner per forward leg
+    seen_m: float = 2.0          # policy agent.seen_m: how far a look counts the ground as looked at
     sources: tuple = ()
 
     def forward_room(self, clear_m):
@@ -119,7 +120,7 @@ def limits_of(cfg: dict, policy, hfov_deg) -> Limits:
         perception_stale_s=p("behavior.bumper_stale_periods") / p("perception.state_hz"), basis=bumper["basis"],
         hfov_deg=scan_max, cell_m=p("agent.visited_cell_m"), history_steps=int(p("agent.history_steps")),
         invalid_replies=int(p("agent.invalid_replies")), llm_timeout_s=p("agent.llm_timeout_s"),
-        escape_back_m=p("agent.escape_back_m"),
+        escape_back_m=p("agent.escape_back_m"), seen_m=p("agent.seen_m"),
         sources=(("policy", "mission.*, agent.*, approach.*, behavior.drive_tol_m / turn_tol_deg, scan.step_deg, "
                             "vantage.max_m, depth_bumper.margin_m (the skills' margin), behavior.margin_m (the "
                             "behaviour node's, in stop_m_min)"),
