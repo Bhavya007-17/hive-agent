@@ -17,6 +17,7 @@
 # d     regressions: the rule-7 grep, check_isolation.sh
 #
 # Emulator truth is read by scripts/b4_checks.py and a13_checks.py only (domain 99), never by an agent.
+# Needs systemd-timesyncd stopped (KNOWN_FLAKES: the WSL clock steps break the freshness and pose-age gates), as A10/A11.
 # Raw output: runs/selfcheck/b4/<timestamp>/selfcheck.log. Last line: B4 SELF-CHECK: PASS or FAIL.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -119,6 +120,11 @@ dirty="$(git status --porcelain --untracked-files=no)"
 [ -z "$dirty" ] || { say "the tree is not clean:"; echo "$dirty"; say "commit or stash first"; echo "B4 SELF-CHECK: FAIL"; exit 1; }
 busy="$(pgrep -af 'hive_car_emulator|perception_node|behavior_node|hive_fake_robots' | grep -v pgrep || true)"
 [ -z "$busy" ] || { say "the laptop's emulator or nodes are in use:"; echo "$busy"; echo "B4 SELF-CHECK: FAIL"; exit 1; }
+if systemctl is-active --quiet systemd-timesyncd; then
+  say "systemd-timesyncd is active: its steps of the slow WSL clock break the freshness and pose-age gates"
+  say "(KNOWN_FLAKES 2026-11-28 and 2026-12-04); stop it first: sudo systemctl stop systemd-timesyncd"
+  echo "B4 SELF-CHECK: FAIL"; exit 1
+fi
 # shellcheck source=scripts/ros_local_env.sh
 source "$HERE/ros_local_env.sh"
 set +u; source "$HOME/hive_ws/install/setup.bash"; set -u
