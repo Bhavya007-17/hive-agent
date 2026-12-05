@@ -13,8 +13,8 @@ counter-clockwise seen from above, a drive target metres forward (negative: back
 come from its calibration (response.v_sign / w_sign: what +v / +w did on VO).
 
 Turns are pivots on one wheel (the inner wheel stopped, the outer one forward): the slowest turn the robot makes,
-and they creep forward. A turn needs a bumper that sees (a floor fit, a fresh state), but the depth gap never stops
-it: the user's call at the real camera car, 2026-12-05 (a small field, a small rover: a car 2 cm from a toy could not
+and they creep forward. A turn needs a bumper that sees (a floor fit, a fresh state), except a turn back the way the
+robot came (blind_ok, the agent's call: the user, 2026-12-05), but the depth gap never stops it: the user's call at the real camera car, 2026-12-05 (a small field, a small rover: a car 2 cm from a toy could not
 turn away from it).
 Closed loop (VO fresh and not lost at the start): cruise at cfg's cruise level (never below the self-measured floor),
 stop once the predicted rest reaches the target (predicted_rest: the newest reading + speed x (its age since arrival
@@ -160,6 +160,8 @@ def _percept_problem(p, now, stale_s):
 
 class Behavior:
     """One running behaviour (module doc). Build it with start()."""
+
+    blind_ok = False   # a turn back the way the robot came: no seeing bumper needed (module doc)
 
     def __init__(self, kind, target, cfg, now, vo, ident):
         self.kind, self.target, self.cfg, self.ident = kind, float(target), cfg, ident
@@ -334,7 +336,7 @@ class Behavior:
         problem = _percept_problem(percept, now, self.bumper_stale_s)
         self.bumper["blind"] = problem
         if problem:
-            return "bumper_blind"
+            return None if getattr(self, "blind_ok", False) else "bumper_blind"   # an approach has none
         if open_travel is not None:
             travelled = open_travel(percept)
         elif self.kind == TURN:   # a pivot: no VO metres of its own; what it crept since that frame at its speed
@@ -944,10 +946,13 @@ def start_approach(stop_m, query, cfg, now, vo, percept, track, guard_mode, iden
     return a
 
 
-def start(kind, target, cfg, now, vo, percept, guard_mode, ident) -> Behavior:
-    """A new Behavior, or Refused(code, message): bad_target, calibration_due, guard_<mode>, bumper_blind."""
+def start(kind, target, cfg, now, vo, percept, guard_mode, ident, blind_ok=False) -> Behavior:
+    """A new Behavior, or Refused(code, message): bad_target, calibration_due, guard_<mode>, bumper_blind.
+    blind_ok: a turn back the way the robot came, which needs no seeing bumper (module doc); a turn only."""
     if kind not in (TURN, DRIVE):
         raise Refused("bad_target", f"kind must be {TURN!r} or {DRIVE!r}, got {kind!r}")
+    if blind_ok is not False and (blind_ok is not True or kind != TURN):
+        raise Refused("bad_target", f"blind_ok is true for a turn only, got {blind_ok!r} for {kind!r}")
     if not isinstance(target, (int, float)) or isinstance(target, bool) or not math.isfinite(target) or target == 0:
         raise Refused("bad_target", f"the target must be a nonzero finite number, got {target!r}")
     limit = MAX_TURN_DEG if kind == TURN else cfg["policy"]["mission.radius_m"]
@@ -960,7 +965,8 @@ def start(kind, target, cfg, now, vo, percept, guard_mode, ident) -> Behavior:
     if guard_mode in GUARD_BLOCKING:
         raise Refused(f"guard_{guard_mode}", f"the cmd guard is in {guard_mode}")
     behavior = Behavior(kind, target, cfg, now, vo, ident)
-    if behavior._forward():
+    behavior.blind_ok = blind_ok
+    if behavior._forward() and not blind_ok:
         problem = _percept_problem(percept, now, behavior.bumper_stale_s)
         if problem:
             raise Refused("bumper_blind", f"a forward drive needs the depth bumper: {problem}")

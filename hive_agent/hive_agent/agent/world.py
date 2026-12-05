@@ -89,6 +89,7 @@ class World:
     leg_yaw_deg: float | None = None                   # that leg's heading (the first pose after it)
     leg_pending: bool = False                          # a leg just ended: the next pose gives its heading
     escape_used_m: float = 0.0                         # blind back-up out of a corner since the last forward leg
+    last_turn: dict | None = None                      # the runtime's last turn {deg, back} (safety.turn_back_deg)
     approach_from: tuple | None = None                 # (path_m, yaw_deg, tol_deg) when an approach just ended
     cells: dict = field(default_factory=dict)          # (i, j) -> first step it was visited
     looks: dict = field(default_factory=dict)          # (i, j) -> set of heading bins (deg) looked at

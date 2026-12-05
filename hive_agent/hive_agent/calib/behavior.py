@@ -83,7 +83,7 @@ def behavior_config(root, robot_id: str, profile: str, now=None) -> dict:
         "caps": caps, "wheel_base_m": value("drive.wheel_base_m"),
         "camera": {"rate_hz": value("camera.rate_hz"), "frame_id": value("camera.frame_id")},
         "bumper": {"margin_m": policy.value("behavior.margin_m"), "basis": "corridor" if width else "view",
-                   "width_m": width, "front_offset_m": front,
+                   "width_m": width, "length_m": length, "front_offset_m": front,
                    "reference": "body_front" if front is not None else "from_camera"},
         "policy": {**{f"behavior.{k}": policy.value(f"behavior.{k}") for k in BEHAVIOR_POLICY},
                    **{f"calibration.{k}": policy.value(f"calibration.{k}") for k in CALIBRATION_POLICY},

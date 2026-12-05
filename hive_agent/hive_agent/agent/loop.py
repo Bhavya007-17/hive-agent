@@ -246,11 +246,14 @@ class AgentLoop:
             return out
         if name == "scan":
             out = await rt.scan(args["step_deg"], query)
+            w.last_turn = rt.last_turn
             self._fold_scan(out, k)
             return out
         if name in ("turn", "drive"):
             w.moved()
-            out = await (rt.turn(args["deg"]) if name == "turn" else rt.drive(args["m"]))
+            back = name == "turn" and safety.is_turn_back(args, w, self.limits)
+            out = await (rt.turn(args["deg"], back=back) if name == "turn" else rt.drive(args["m"]))
+            w.last_turn = rt.last_turn
             if name == "drive" and args["m"] < 0:
                 w.reversed(out.get("achieved"), self._retrace, asked_m=args["m"])
             elif name == "drive":
@@ -259,6 +262,7 @@ class AgentLoop:
         if name == "explore":
             w.moved()
             out = await rt.explore(args["heading_deg"], args["max_m"])
+            w.last_turn = rt.last_turn
             if out.get("status") == "blocked" or (out.get("status") == "failed" and "turn" in out):
                 w.mark_blocked(w.step_cells.get(k), args["heading_deg"])   # its turn stopped: not from here
             w.drove((out.get("drive") or {}).get("achieved"))

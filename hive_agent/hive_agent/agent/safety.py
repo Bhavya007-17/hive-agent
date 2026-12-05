@@ -23,6 +23,12 @@ odometry. Then a reverse of up to agent.escape_back_m (policy) since the last fo
 leg to retrace and open loop when the odometry is lost (the behaviour times it at the self-measured rate, unverified);
 a turn is sent back first (front_blind), every other move stays refused.
 
+The user's two ways out, 2026-12-05 (turn_back_deg, seen_back_m): turned into a wall, the robot turns back the way it
+came: the turn that undoes its last turn needs neither the floor nor the odometry (the behaviour runs it blind_ok,
+timed when the odometry is lost), and a turn back is never undone in its turn. And it backs up into ground it
+remembers free: with the odometry's pose its rear (body.length_m behind the camera, declared) may move back over
+cells a look saw, keeping half the body's width plus depth_bumper.margin_m from every obstacle return any look found.
+
 Limits gathers the numbers, each labelled by where it comes from (policy, self_measured, declared / observed)."""
 from __future__ import annotations
 
@@ -31,6 +37,8 @@ import re
 from dataclasses import dataclass
 
 from hive_agent.llm.client import tool_schema_problem
+
+from .world import Pose
 
 from .tools import MAX_TURN_DEG
 from .world import wrap_deg
@@ -81,6 +89,8 @@ class Limits:
     invalid_replies: int       # policy agent.invalid_replies
     llm_timeout_s: float = 30.0  # policy agent.llm_timeout_s: the most one model decision may take
     escape_back_m: float = 0.0   # policy agent.escape_back_m: blind back-up out of a corner per forward leg
+    body_length_m: float = 0.0   # body.length_m (declared), 0 when unknown: the rear sits that far behind the camera
+    body_width_m: float = 0.0    # body.width_m (declared), 0 when unknown
     seen_m: float = 2.0          # policy agent.seen_m: how far a look counts the ground as looked at
     detour_deg: float = 45.0     # policy agent.detour_deg: the fallback's detour off a blocked line to an object
     detour_m: float = 0.5        # policy agent.detour_m: that detour's leg
@@ -126,6 +136,7 @@ def limits_of(cfg: dict, policy, hfov_deg) -> Limits:
         stop_m_max=p("vantage.max_m"), range_tol_m=p("approach.range_tol_m"),
         bearing_tol_deg=p("approach.bearing_tol_deg"), margin_m=margin,
         front_offset_m=bumper["front_offset_m"] or 0.0, coast_m=round(coast, 4),
+        body_length_m=bumper.get("length_m") or 0.0, body_width_m=bumper.get("width_m") or 0.0,
         perception_stale_s=p("behavior.bumper_stale_periods") / p("perception.state_hz"), basis=bumper["basis"],
         hfov_deg=scan_max, cell_m=p("agent.visited_cell_m"), history_steps=int(p("agent.history_steps")),
         invalid_replies=int(p("agent.invalid_replies")), llm_timeout_s=p("agent.llm_timeout_s"),
@@ -165,19 +176,22 @@ def check(name, args, tools, snap, world, limits: Limits, elapsed_s, *, query=No
         problem = _move_problem(snap, limits)
         if problem is not None and problem.code == "vo_not_ok":
             back = escape_m(snap, world, limits) if front_blind(snap) else 0.0
-            if back >= limits.min_drive_m:
-                if name == "drive" and 0.0 < -args["m"] <= back + 1e-9:
-                    problem = None   # away from the wall, open loop (module doc); the drive checks follow
-                else:
-                    return _refuse("vo_not_ok", f"{problem.message}; the view ahead has no floor (a wall fills it): "
-                                                f"back up first: drive m={-_cm_floor(back):.2f} at most "
-                                                f"(agent.escape_back_m, policy)")
+            if name == "turn" and is_turn_back(args, world, limits):
+                problem = None   # back the way it came (module doc)
+            elif name == "drive" and back >= limits.min_drive_m and 0.0 < -args["m"] <= back + 1e-9:
+                problem = None   # away from the wall, open loop (module doc); the drive checks follow
+            else:
+                way = _way_out(snap, world, limits)
+                if way:
+                    return _refuse("vo_not_ok", f"{problem.message}; {way}")
         if problem:
             return problem
     if name == "turn":
         if abs(args["deg"]) < limits.turn_tol_deg:
             return _refuse("too_small", f"|{args['deg']}| deg is under the turn tolerance {limits.turn_tol_deg:g} deg "
                                         f"(policy): it cannot be judged")
+        if is_turn_back(args, world, limits):
+            return None
         return _turn_room_problem(snap, world, limits)
     elif name == "scan":
         return _turn_room_problem(snap, world, limits)
@@ -242,6 +256,59 @@ def _cm_floor(m):
     return math.floor(m * 100) / 100
 
 
+def turn_back_deg(world, limits):
+    """The turn back the way the robot came: minus its last turn (the runtime's, measured, else asked); None when it
+    had none, that turn was itself a turn back, or it is under behavior.turn_tol_deg (module doc)."""
+    last = getattr(world, "last_turn", None)
+    if not last or last.get("back") or not isinstance(last.get("deg"), (int, float)) \
+            or abs(last["deg"]) < limits.turn_tol_deg:
+        return None
+    return round(-last["deg"], 1)
+
+
+def is_turn_back(args, world, limits) -> bool:
+    """The turn args are the turn back (within behavior.turn_tol_deg of turn_back_deg)."""
+    back, deg = turn_back_deg(world, limits), args.get("deg")
+    return back is not None and isinstance(deg, (int, float)) and abs(deg - back) <= limits.turn_tol_deg
+
+
+SEEN_STEP_M = 0.02   # a remembered reverse is walked back in 2 cm steps
+
+
+def seen_back_m(snap, world, limits) -> float:
+    """How far a reverse may go into ground earlier looks saw free (module doc): along the heading behind the rear
+    (body.length_m behind the camera's pose), every step's point keeps half body.width_m plus depth_bumper.margin_m from
+    every obstacle return a look found, and the ground depth_bumper.margin_m past it lies in a cell a look saw; at
+    most agent.explore_max_m. 0 without the odometry's pose or the body's size."""
+    p = snap.pose
+    if p is None or limits.body_length_m <= 0.0 or limits.body_width_m <= 0.0:
+        return 0.0
+    keep = limits.body_width_m / 2 + limits.margin_m
+    dx, dy = -math.cos(p.yaw), -math.sin(p.yaw)
+    room = 0.0
+    while room + SEEN_STEP_M <= limits.explore_max_m + 1e-9:
+        t = limits.body_length_m + room + SEEN_STEP_M
+        past = t + limits.margin_m
+        if world.cell(Pose(p.x + dx * past, p.y + dy * past, 0.0)) not in world.seen \
+                or world.clearance(p.x + dx * t, p.y + dy * t) < keep:
+            break
+        room += SEEN_STEP_M
+    return round(room, 2)
+
+
+def _way_out(snap, world, limits):
+    """What a refusal tells a robot facing a wall or without odometry to do first: the turn back, else a back-up
+    (blind away from the wall, or into ground it saw free), else None."""
+    back_turn = turn_back_deg(world, limits)
+    if back_turn is not None:
+        return f"turn back the way it came first: turn deg={back_turn:g} (that turn needs neither the floor nor the odometry)"
+    back = max(escape_m(snap, world, limits) if front_blind(snap) else 0.0, seen_back_m(snap, world, limits))
+    if back >= limits.min_drive_m and front_blind(snap):
+        return (f"the view ahead has no floor (a wall fills it): back up first: drive m={-_cm_floor(back):.2f} at "
+                f"most (agent.escape_back_m or ground a look saw free, policy)")
+    return None
+
+
 def escape_m(snap, world, limits) -> float:
     """How far a reverse may back out blind when there is no leg to retrace (the robot turned since it drove, or
     never drove): out of a corner, with less than agent.turn_room_m ahead of the front, what agent.escape_back_m
@@ -268,8 +335,9 @@ def turn_room_back_m(snap, world, limits):
     if clear is None:
         return None
     gap = clear - limits.front_offset_m
-    retrace = retrace_m(snap, world, limits)
+    retrace, seen = retrace_m(snap, world, limits), seen_back_m(snap, world, limits)
     allowed, how = ((retrace, "retraces the leg just driven") if retrace >= limits.min_drive_m else
+                    (seen, "backs into ground a look saw free") if seen >= limits.min_drive_m else
                     (escape_m(snap, world, limits), "backs out of the corner blind (agent.escape_back_m)"))
     if gap >= limits.turn_room_m or allowed < limits.min_drive_m:
         return None
@@ -278,12 +346,11 @@ def turn_room_back_m(snap, world, limits):
 
 
 def _turn_room_problem(snap, world, limits):
-    if front_blind(snap):   # the behaviour's bumper refuses a turn it cannot see for: back away from the wall first
-        back = escape_m(snap, world, limits)
-        if back >= limits.min_drive_m:
+    if front_blind(snap):   # the behaviour's bumper refuses a turn it cannot see for: a way out first
+        way = _way_out(snap, world, limits)
+        if way:
             return _refuse("front_blind", f"the view ahead has no floor (a wall fills it) and a turn needs the "
-                                          f"bumper to see: back up first: drive m={-_cm_floor(back):.2f} at most "
-                                          f"(agent.escape_back_m, policy)")
+                                          f"bumper to see: {way}")
         return None
     need = turn_room_back_m(snap, world, limits)
     if need is None:
@@ -298,15 +365,15 @@ def _drive_problem(m, snap, world, limits):
     if abs(m) < limits.min_drive_m:
         return _refuse("too_small", f"|{m}| m is under the drive tolerance {limits.min_drive_m:g} m (policy)")
     retrace = retrace_m(snap, world, limits) if m < 0 else 0.0
-    escape = escape_m(snap, world, limits) if m < 0 else 0.0
+    escape = max(escape_m(snap, world, limits), seen_back_m(snap, world, limits)) if m < 0 else 0.0
     if m < 0 and -m > max(retrace, escape) + 1e-9:
         why = ("shorter than asked" if max(retrace, escape) > 0.0 else
                "the robot turned since that leg" if world.last_forward_m > 0.0 else "no leg to retrace")
         return _refuse("blind_reverse", f"no sensor sees behind: a reverse may only retrace the leg just driven "
                                         f"forward, facing its heading, or back out of a corner (under "
                                         f"agent.turn_room_m ahead) or away from a wall that fills the view, up to "
-                                        f"agent.escape_back_m since that leg ({max(retrace, escape):.2f} m now: "
-                                        f"{why})")
+                                        f"agent.escape_back_m since that leg, or into ground a look saw free "
+                                        f"({max(retrace, escape):.2f} m now: {why})")
     if m > 0:
         clear = snap.clear_ahead(limits.basis)
         room = limits.forward_room(clear)

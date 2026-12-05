@@ -69,6 +69,8 @@ def _fc_body(result):
 
 
 class CarRuntime:
+    last_turn = None   # {deg: what the last turn turned (achieved, else asked), back: it was a turn back}
+
     def __init__(self, car, cfg, limits, *, clock=time.monotonic, wall=time.time, log=None, on_move=None):
         self.car, self.cfg, self.limits, self.clock, self.wall = car, cfg, limits, clock, wall
         self.log = log or (lambda kind, **fields: None)
@@ -198,11 +200,12 @@ class CarRuntime:
             if (await self.refresh()).guard_mode != "estop":
                 return
 
-    async def _behave(self, kind, value, timeout_s):
+    async def _behave(self, kind, value, timeout_s, extra=None):
         self.on_move()
         await self._estop_cleared()
         try:
-            final = await behavior_port.run(self.car, kind, value, timeout_s=timeout_s)
+            final = await (behavior_port.run(self.car, kind, value, timeout_s=timeout_s, extra=extra) if extra else
+                           behavior_port.run(self.car, kind, value, timeout_s=timeout_s))
         except behavior_port.BehaviorRefused as exc:
             return {"status": "refused", "reason": f"{exc.code}: {exc}"[:300], "code": exc.code}
         except TimeoutError as exc:
@@ -220,8 +223,15 @@ class CarRuntime:
         except Exception:  # noqa: BLE001
             pass
 
-    async def turn(self, deg):
-        return await self._behave("turn", deg, self._timeout("turn", deg))
+    async def turn(self, deg, back=False):
+        """back: the turn back the way the robot came (safety.turn_back_deg), which the behaviour runs blind."""
+        timeout = self._timeout("turn", deg)
+        out = await (self._behave("turn", deg, timeout, extra={"blind_ok": True}) if back else
+                     self._behave("turn", deg, timeout))
+        if out.get("status") != "refused":
+            done = out.get("achieved")
+            self.last_turn = {"deg": float(done) if isinstance(done, (int, float)) else float(deg), "back": back}
+        return out
 
     async def drive(self, m):
         return await self._behave("drive", m, self._timeout("drive", m))

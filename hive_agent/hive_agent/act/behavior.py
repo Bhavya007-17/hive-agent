@@ -43,12 +43,14 @@ def _response(result):
     return bool(result.success) and bool(resp.get("ok")), body
 
 
-async def start(car, kind, value):
+async def start(car, kind, value, extra=None):
+    """extra: more args for the node (a turn back: {"blind_ok": true})."""
     if kind not in ARG:
         raise ValueError(f"kind must be one of {sorted(ARG)}, got {kind!r}")
     args = value if ARG[kind] is None else {ARG[kind]: value}
     if not isinstance(args, dict):
         raise ValueError(f"{kind} takes an args object, got {value!r}")
+    args = {**args, **(extra or {})}
     result = await car.service(START, SERVICE_TYPE, {"command": kind, "args_json": json.dumps(args)})
     ok, body = _response(result)
     if not ok:
@@ -67,10 +69,10 @@ async def cancel(car):
     return _response(result)[1]
 
 
-async def run(car, kind, value, *, timeout_s, poll_s=0.2, on_state=None):
+async def run(car, kind, value, *, timeout_s, poll_s=0.2, on_state=None, extra=None):
     """Start one behaviour and wait for its end: its final state entry (the node's `last` with that id, or the
     current entry once it ended). Cancels it and raises TimeoutError after timeout_s."""
-    accepted = await start(car, kind, value)
+    accepted = await start(car, kind, value, extra)
     ident = accepted["id"]
     end = time.monotonic() + timeout_s
     while time.monotonic() < end:

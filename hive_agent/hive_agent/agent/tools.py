@@ -77,10 +77,12 @@ def build(caps, primitives, limits, mode=FIND) -> list:
               ["step_deg"])),
         ("turn", f"Turn by deg degrees (counter-clockwise positive), closed loop on visual odometry. It pivots on "
                  f"one wheel, so the front swings forward: it needs {lim.turn_room_m:g} m clear ahead of the front; "
-                 f"closer to something, back up first (a negative drive).",
+                 f"closer to something, back up first (a negative drive). Turned into a wall (no floor seen, or the "
+                 f"odometry lost): turn back by minus the last turn; that turn runs blind.",
          _obj({"deg": _num(-MAX_TURN_DEG, MAX_TURN_DEG, "degrees, counter-clockwise positive")}, ["deg"])),
         ("drive", f"Drive straight m metres, closed loop on visual odometry; a depth bumper stops a forward drive "
-                  f"before an obstacle. Negative backs up: along the leg just driven forward, or blind up to "
+                  f"before an obstacle. Negative backs up: along the leg just driven forward, into ground earlier looks "
+                  f"saw free, or blind up to "
                   f"{lim.escape_back_m:g} m out of a corner or away from a wall that fills the view (no floor "
                   f"seen), open loop when the odometry is lost there.",
          _obj({"m": _num(-lim.radius_m, lim.radius_m, "metres, forward positive")}, ["m"])),

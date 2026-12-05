@@ -244,7 +244,7 @@ class SimRuntime(CarRuntime):
         return {"detections": dets, "rejected": rejected, "frame_stamp": s.tick(), "image": f"runs/sim/{s.n}.jpg",
                 "backend": "sim", "emulated": True}
 
-    async def _behave(self, kind, value, timeout_s):
+    async def _behave(self, kind, value, timeout_s, extra=None):   # extra: blind_ok, no matter in the sim
         self.on_move()
         s = self.sim
         self.moves.append((kind, value))
