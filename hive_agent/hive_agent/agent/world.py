@@ -89,6 +89,7 @@ class World:
     leg_yaw_deg: float | None = None                   # that leg's heading (the first pose after it)
     leg_pending: bool = False                          # a leg just ended: the next pose gives its heading
     escape_used_m: float = 0.0                         # blind back-up out of a corner since the last forward leg
+    approach_from: tuple | None = None                 # (path_m, yaw_deg, tol_deg) when an approach just ended
     cells: dict = field(default_factory=dict)          # (i, j) -> first step it was visited
     looks: dict = field(default_factory=dict)          # (i, j) -> set of heading bins (deg) looked at
     scans: dict = field(default_factory=dict)          # (i, j) -> [(heading_deg, clear_m or None), ...]
@@ -133,6 +134,12 @@ class World:
                 self.cells.setdefault(c, step)
         self.pose = pose
         self.cells.setdefault(self.cell(pose), step)
+        if self.approach_from is not None:
+            path0, yaw0, tol = self.approach_from
+            self.approach_from = None
+            yaw = math.degrees(pose.yaw)
+            if abs(wrap_deg(yaw - yaw0)) <= tol and self.path_m > path0:
+                self.last_forward_m, self.leg_yaw_deg, self.escape_used_m = self.path_m - path0, yaw, 0.0
 
     def from_start_m(self, x: float, y: float) -> float:
         return 0.0 if self.start is None else math.hypot(x - self.start.x, y - self.start.y)
@@ -163,6 +170,14 @@ class World:
         along = back if retrace_m is None else min(back, retrace_m)
         self.escape_used_m += back - along
         self.last_forward_m = max(0.0, self.last_forward_m - back)
+
+    def approached(self, tol_deg: float) -> None:
+        """An approach just ended (the pose is still the one before it): the next pose says how far it drove. When it
+        kept its heading within tol_deg, that straight stretch is a forward leg a reverse may retrace, like a drive's
+        (B4 gate run 15, c: an approach the bumper stopped short left the robot unable to back up or turn); else
+        none."""
+        self.last_forward_m, self.leg_pending = 0.0, False
+        self.approach_from = None if self.pose is None else (self.path_m, math.degrees(self.pose.yaw), tol_deg)
 
     def moved(self) -> None:
         """Any motion: detections of earlier looks are no longer current (bearings and ranges changed)."""

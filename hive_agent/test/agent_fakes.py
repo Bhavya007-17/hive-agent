@@ -15,6 +15,7 @@ from hive_agent.policy import load_policy, policy_path
 ROOT = Path(__file__).resolve().parents[2]
 HFOV = 69.0
 SEE_M = 3.0      # the sim's detector and depth reach
+CORRIDOR_HALF_M = 0.12   # the sim's approach stops on a wall this close to its line (the emulator's corridor bumper)
 
 CFG = {"calibrated": True, "due": None, "caps": {"v_max_mps": 0.3, "w_max_radps": 2.0}, "camera": {"rate_hz": 5.0},
        "bumper": {"margin_m": 0.15, "basis": "view", "width_m": None, "front_offset_m": None,
@@ -245,6 +246,17 @@ class SimRuntime(CarRuntime):
         rng, brg = s.rel(s.track[1])
         s.yaw += math.radians(brg)
         m = rng - value["stop_m"]
+        rays = [(o, s.ray(o, objects=False)) for o in range(-30, 31)]
+        room = min((d * math.cos(math.radians(o)) for o, d in rays
+                    if d * math.sin(math.radians(abs(o))) <= CORRIDOR_HALF_M), default=math.inf) - self.limits.margin_m
+        if room < m:                       # a wall in the corridor: the bumper stops the approach short
+            m = max(0.0, room)
+            s.x += m * math.cos(s.yaw)
+            s.y += m * math.sin(s.yaw)
+            s.tick()
+            rng, brg = s.rel(s.track[1])
+            return {"status": "stopped", "reason": "bumper", "achieved": None, "range_m": round(rng, 3),
+                    "bearing_deg": round(brg, 2)}
         s.x += m * math.cos(s.yaw)
         s.y += m * math.sin(s.yaw)
         s.tick()

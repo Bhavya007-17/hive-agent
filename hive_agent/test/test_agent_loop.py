@@ -513,3 +513,54 @@ def test_a_scan_counts_where_it_ended_too_when_its_pivots_carried_the_robot_off(
     loop, rt, log = make_loop(sim, model=None, turn_shift_m=0.06)
     asyncio.run(loop.run())
     assert [t for t, _ in outcomes(log)[:2]] == ["scan", "explore"], outcomes(log)
+
+
+
+# ------------------------------------------- a seen object whose line clips an obstacle (B4 gate run 15, c)
+
+CLIP_WALL = (0.55, 0.15, 0.65, 1.2)     # its lower end 0.02 m off the straight line from the start to CLIP_RED
+CLIP_RED = {"label": "box", "colour": "red", "xy": (1.4, 0.3)}
+
+
+def test_without_a_model_the_fallback_detours_when_the_line_to_the_object_clips_an_obstacle():
+    """B4 laptop gate run 15, c: the fallback found the block past the divider's end, but the straight line to it
+    clipped that end: the approach stopped on the bumper 0.88 m short, the next was refused (an obstacle 0.13 m
+    ahead) and it gave up. It now checks depth along the line first and detours to the clearer side, then faces
+    where it saw the object and looks again."""
+    sim = Sim(BOUNDS, walls=[CLIP_WALL], objects=[CLIP_RED])
+    assert sim.visible(0)
+    loop, rt, log = make_loop(sim, model=None)
+    res = asyncio.run(loop.run())
+    assert res.status == agent_loop.FOUND, outcomes(log)
+    used = [t for t, _ in outcomes(log)]
+    assert "explore" in used[:used.index("approach")], outcomes(log)
+    assert ("approach", "stopped") not in outcomes(log), outcomes(log)
+
+
+def test_refused_approaches_do_not_count_toward_giving_up():
+    """B4 laptop gate run 15, c: '3 approaches did not end within stop distance', but one was refused (no
+    perception state read) and one refused blocked: only one had run."""
+    from hive_agent.agent import fallback
+    from hive_agent.agent.world import Pose, World
+    from agent_fakes import snapshot
+    lim = limits()
+    w = World(cell_m=lim.cell_m)
+    w.at(Pose(0.0, 0.0, 0.0), 0)
+    for k in (1, 2, 3):
+        w.steps.append((k, "fallback", "approach", {"detection_id": "d1", "stop_m": 0.35},
+                        {"refused": "perception_stale", "message": "no perception state read"}))
+    w.saw([{"id": "d9", "label": "box", "bearing_deg": 0.0, "range_m": 1.5, "passes": True}], 4)
+    assert fallback.next_call(w, snapshot(clear_m=3.0), lim)[0] == "approach"
+
+
+def test_an_approach_that_kept_its_heading_is_a_leg_a_reverse_may_retrace():
+    """After an approach the bumper stopped short, the robot could neither back up (no leg) nor turn (no room)."""
+    from hive_agent.agent.world import Pose, World
+    w = World(cell_m=0.25)
+    w.at(Pose(0.0, 0.0, 0.0), 0)
+    w.approached(10.0)
+    w.at(Pose(0.6, 0.05, math.radians(4.0)), 1)
+    assert w.last_forward_m == pytest.approx(math.hypot(0.6, 0.05)) and w.leg_yaw_deg == pytest.approx(4.0)
+    w.approached(10.0)
+    w.at(Pose(0.9, 0.5, math.radians(40.0)), 2)
+    assert w.last_forward_m == 0.0

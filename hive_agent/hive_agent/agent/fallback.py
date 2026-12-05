@@ -5,7 +5,13 @@ after two invalid replies, and labelled fallback wherever its steps are reported
 
 1. A passing detection of the latest look (nothing moved since): finish when it is within stop distance and centred
    (approach.stop_distance_m + range_tol_m, bearing_tol_deg; policy), else approach it at approach.stop_distance_m.
-2. After an approach or a failed finish: look (the object is checked on a fresh frame, never an old one).
+   Before an approach, depth along the line to it: an obstacle nearer than the object less the stop distance
+   (line_blocked) would stop the approach short (B4 gate run 15, c: the line clipped the divider's end). Then back up
+   first if there is no room to turn (rule 3), else detour: explore agent.detour_m at agent.detour_deg off the
+   object's heading, to the side whose depth sees farther (the other side when that heading is blocked here).
+   Approaches that were refused do not count toward giving up.
+2. After an approach or a failed finish: look (the object is checked on a fresh frame, never an old one). After an
+   explore with an object seen before it: turn to face where it was seen, then look.
 3. No room to turn (under agent.turn_room_m ahead of the front) while a reverse may back up (along the leg just
    driven, else out of the corner, agent.escape_back_m): back up as far as the turn room needs
    (safety.turn_room_back_m: the check that would refuse the turn).
@@ -43,19 +49,28 @@ def next_call(world, snap, limits, mode="find"):
         if close and abs(best["bearing_deg"]) <= limits.bearing_tol_deg:
             if not (last_tool == "finish" and not last_out.get("verified") and last_out.get("detection_id") == best["id"]):
                 return "finish", {"detection_id": best["id"]}
-        approaches = sum(1 for s in world.steps if s[2] == "approach")
+        approaches = sum(1 for s in world.steps if s[2] == "approach" and not s[4].get("refused"))
         if approaches >= GIVE_UP_APPROACHES and not close:
             return "give_up", {"reason": f"{approaches} approaches did not end within stop distance of the object"}
         if close:   # within stop distance but off centre, or its finish just failed: face it again
             if abs(best["bearing_deg"]) >= limits.turn_tol_deg:
                 return "turn", {"deg": round(best["bearing_deg"], 1)}
             return "look", {}
+        if line_blocked(best, snap, limits) is not None:
+            return _detour(world, snap, limits, best)
         return "approach", {"detection_id": best["id"], "stop_m": limits.stop_m_default}
     if last_tool in ("approach", "finish") or (last_tool == "turn" and world.detections):
         return "look", {}
     cornered = turn_room_back_m(snap, world, limits)
     if cornered is not None:
         return "drive", {"m": -cornered[1]}
+    seen = _last_passing(world)
+    if last_tool == "explore" and seen is not None and seen.get("xy") is not None and world.pose is not None:
+        rel = wrap_deg(math.degrees(math.atan2(seen["xy"][1] - world.pose.y, seen["xy"][0] - world.pose.x))
+                       - math.degrees(world.pose.yaw))
+        if abs(rel) >= limits.turn_tol_deg:
+            return "turn", {"deg": round(rel, 1)}
+        return "look", {}
     cell = world.cell()
     here = world.scan_near()
     if here is None:
@@ -76,6 +91,60 @@ def next_call(world, snap, limits, mode="find"):
         return "give_up", {"reason": "no heading with room to drive from here (every scanned heading blocked)"}
     best = max(options, key=score)
     return "explore", {"heading_deg": best["heading_deg"], "max_m": best["room_m"]}
+
+
+def line_blocked(det, snap, limits):
+    """The nearest obstacle depth sees on the straight line to det, nearer than det less the stop distance and range
+    tolerance (the approach would stop on it short of det), within the approach's corridor around det's bearing (half
+    the corridor's width and the bumper margin to each side; a 5 deg band when the width is unknown); None if none."""
+    free = snap.free()
+    if free is None or det.get("range_m") is None or det.get("bearing_deg") is None:
+        return None
+    width = (free.get("corridor") or {}).get("width_m")
+    half = None if width is None else width / 2 + limits.margin_m
+    limit = det["range_m"] - limits.stop_m_default - limits.range_tol_m
+    near = []
+    for s in free.get("sectors", []):
+        n = s.get("nearest_m")
+        if n is None or n >= limit:
+            continue
+        off = abs(wrap_deg(s["bearing_deg"] - det["bearing_deg"]))
+        if (off <= 5.0) if half is None else (off < 90.0 and n * math.sin(math.radians(off)) <= half):
+            near.append(n)
+    return min(near) if near else None
+
+
+def clearer_side(bearing_deg, snap) -> int:
+    """+1 (left) or -1 (right) of bearing_deg: the side whose depth sectors see farther on average (an obstacle's
+    range, else the floor seen; a sector with neither counts 0)."""
+    sectors = (snap.free() or {}).get("sectors", [])
+
+    def reach(sign):
+        vals = [s["nearest_m"] if s.get("nearest_m") is not None else (s.get("floor_seen_m") or 0.0)
+                for s in sectors if sign * wrap_deg(s["bearing_deg"] - bearing_deg) > 0]
+        return sum(vals) / len(vals) if vals else 0.0
+    return 1 if reach(1) >= reach(-1) else -1
+
+
+def _detour(world, snap, limits, det):
+    cornered = turn_room_back_m(snap, world, limits)
+    if cornered is not None:
+        return "drive", {"m": -cornered[1]}
+    toward = det.get("heading_deg")
+    if toward is None:
+        toward = math.degrees(world.pose.yaw) + det["bearing_deg"]
+    side = clearer_side(det["bearing_deg"], snap)
+    blocked = world.blocked_here()
+    for s in (side, -side):
+        heading = wrap_deg(toward + s * limits.detour_deg)
+        if world.heading_bin(heading) not in blocked:
+            return "explore", {"heading_deg": round(heading, 1), "max_m": limits.detour_m}
+    return "give_up", {"reason": f"depth sees an obstacle on the line to {det['id']} and both detours are blocked"}
+
+
+def _last_passing(world):
+    seen = [d for d in world.detections.values() if d["passes"]]
+    return max(seen, key=lambda d: d["step"]) if seen else None
 
 
 def leads(world, limits) -> list:

@@ -268,7 +268,7 @@ class AgentLoop:
             w.stop_m = args["stop_m"]
             det = w.detections[args["detection_id"]]
             out = await rt.approach(args["detection_id"], args["stop_m"], query, det)
-            w.drove(0.0)
+            w.approached(self.limits.bearing_tol_deg)
             return out
         if name == "stop":
             return await rt.stop()
