@@ -37,7 +37,7 @@ SENSOR_QOS = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=1, reliability=Re
 RELAY_QOS = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=5, reliability=ReliabilityPolicy.RELIABLE,
                        durability=DurabilityPolicy.VOLATILE)
 DRIVER_WAIT_S = 15.0
-DRIVER_CALL_S = 20.0
+DRIVER_CALL_S = 90.0   # B4 desktop gate: the car's driver answered after 5-70 s over the lab Wi-Fi
 
 
 def stamp_of(header) -> float:

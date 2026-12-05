@@ -70,3 +70,12 @@ def test_a_good_driver_gets_every_step_read_back_and_paced():
     assert [c[0] for c in driver.calls] == ["set", "get"] * len(STEPS)   # each step read back before the next
     assert sleeps == [8.0] * (len(STEPS) - 1)                             # settle_s between steps, none after
     assert sum("successful=True" in line for line in lines) == len(STEPS)
+
+
+def test_a_driver_call_waits_for_an_answer_over_the_cars_wifi():
+    """B4 desktop gate, 2026-12-05: over the lab Wi-Fi the camera car's RealSense driver answered get_parameters after
+    38.8 s the first time (its node took 35 s to be discovered from the desktop), then after 5 to 33 s; with the fleet's
+    DDS settings the slowest first answer seen was 70 s. Perception waited 20 s, refused its first step and did not
+    start. Each driver call now waits DRIVER_CALL_S, above the slowest answer seen."""
+    from hive_car_stack.perception_node import DRIVER_CALL_S
+    assert DRIVER_CALL_S >= 70.0
