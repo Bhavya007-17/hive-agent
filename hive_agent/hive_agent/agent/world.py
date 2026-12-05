@@ -98,6 +98,7 @@ class World:
     blocked: dict = field(default_factory=dict)        # (i, j) -> set of heading bins refused / found blocked
     seen: set = field(default_factory=set)             # cells a look saw (within agent.seen_m)
     hits: set = field(default_factory=set)             # cells where a look's depth found an obstacle
+    hit_points: list = field(default_factory=list)     # (x, y) of each obstacle return a look's depth found
     detections: dict = field(default_factory=dict)     # id -> record (every detection seen this goal)
     current: tuple = ()                                # ids of the latest look, if nothing moved since
     steps: list = field(default_factory=list)          # (k, source, tool, args, outcome) of every step
@@ -274,7 +275,13 @@ class World:
             a = pose.yaw + math.radians(s["bearing_deg"])
             self.seen.update(self._ray_cells(pose.x, pose.y, a, min(reach, reach_m)))
             if near is not None:
-                self.hits.add(self.cell(Pose(pose.x + near * math.cos(a), pose.y + near * math.sin(a), 0.0)))
+                hx, hy = pose.x + near * math.cos(a), pose.y + near * math.sin(a)
+                self.hits.add(self.cell(Pose(hx, hy, 0.0)))
+                self.hit_points.append((round(hx, 3), round(hy, 3)))
+
+    def clearance(self, x: float, y: float) -> float:
+        """Metres from (x, y) to the nearest obstacle return any look's depth found (inf before any)."""
+        return min((math.hypot(x - hx, y - hy) for hx, hy in self.hit_points), default=math.inf)
 
     def unseen_from(self, x: float, y: float, reach_m: float, radius_m: float | None = None,
                     step_deg: float = 5.0) -> int:

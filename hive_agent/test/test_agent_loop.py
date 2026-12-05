@@ -418,14 +418,16 @@ def test_a_robot_whose_turn_crept_it_up_to_a_wall_backs_out_and_turns():
 # ------------------------------------------------------- search toward space no look has seen (B4 gate run 12, c)
 
 # The B4 gate's scene (arena/arena.laptop.yaml, scripts/b4_selfcheck.sh) in the odometry frame: the car starts at arena
-# (2.0, 2.5) facing +x; the divider x 1.2, y 2.1-3.0; crate_1 (2.6, 2.05) 0.30 x 0.20; post_1 (2.4, 1.0); the block
-# hidden at (0.6, 2.6).
+# (2.0, 2.5) facing +x; the divider x 1.2, y 2.1-3.0; crate_1 (2.6, 2.05) 0.30 x 0.20; post_1 (2.4, 1.0); the other
+# emulated cars parked on their start poses (the emulator holds every car of fleet.laptop.yaml): lidar_01 (0.55, 1.5),
+# gripper_01 (0.55, 0.55), each about 0.27 x 0.17 m; the block hidden at (0.6, 2.6).
 GATE_BOUNDS = (-2.0, -2.5, 2.0, 0.5)
-GATE_WALLS = [(-0.82, -0.4, -0.78, 0.5), (0.45, -0.55, 0.75, -0.35), (0.34, -1.56, 0.46, -1.44)]
+GATE_WALLS = [(-0.82, -0.4, -0.78, 0.5), (0.45, -0.55, 0.75, -0.35), (0.34, -1.56, 0.46, -1.44),
+              (-1.61, -1.085, -1.34, -0.915), (-1.61, -2.035, -1.34, -1.865)]
 GATE_RED = {"label": "box", "colour": "red", "xy": (-1.4, 0.1)}
 
 
-def test_without_a_model_the_fallback_finds_the_gate_block_behind_the_divider_after_one_leg():
+def test_without_a_model_the_fallback_finds_the_gate_block_behind_the_divider_in_two_legs():
     """B4 laptop gate run 12, c: the fallback explored along the most open heading, which is where its scans had
     already looked: six scans over the east and south of the arena, never around the divider. It now explores toward
     the ground no look has seen yet."""
@@ -438,7 +440,8 @@ def test_without_a_model_the_fallback_finds_the_gate_block_behind_the_divider_af
     res = asyncio.run(loop.run())
     assert res.status == agent_loop.FOUND and res.source == "fallback", (res, outcomes(log))
     used = [e["tool"] for e in steps(log)]
-    assert used.count("explore") == 1 and used.count("scan") == 2, outcomes(log)   # was east, back west, then south
+    assert used.count("explore") <= 2 and used.count("scan") <= 3, outcomes(log)   # was east, back west, then south
+    assert ("approach", "stopped") not in outcomes(log), outcomes(log)
 
 
 def test_a_look_marks_the_ground_it_saw_and_where_depth_found_an_obstacle():
@@ -576,3 +579,60 @@ def test_an_explore_whose_turn_stopped_counts_its_heading_as_blocked_from_here()
     loop, rt, log = make_loop(sim, model=model, pivot_room_m=0.35)
     asyncio.run(loop.run())
     assert outcomes(log)[:2] == [("explore", "failed"), ("explore", "blocked")], outcomes(log)
+
+
+
+# ----------------------------------------------- where a scan has room, and a scan cut short (B4 gate runs 16-18, c)
+
+
+def _world_with_scan(lim, headings, hits=()):
+    from hive_agent.agent.world import Pose, World
+    w = World(cell_m=lim.cell_m)
+    w.at(Pose(0.0, 0.0, 0.0), 0)
+    w.scan_from((0.0, 0.0), headings)
+    w.hit_points.extend(hits)
+    return w
+
+
+def test_a_lead_ends_where_a_scan_has_room_to_turn():
+    """B4 laptop gate runs 16-18, c: leads ended in the gap between the parked lidar car and the divider's end; the
+    scans there stopped on the bumper after a look or two. A lead's leg now ends where every obstacle depth has found
+    is at least agent.turn_room_m plus half a cell away (shortened along its heading), or the lead is left out."""
+    from hive_agent.agent import fallback
+    lim = limits()
+    need = lim.turn_room_m + lim.cell_m / 2
+    w = _world_with_scan(lim, [(0.0, 3.0), (90.0, 3.0)], hits=[(1.0, 0.3)])
+    lead = next(x for x in fallback.leads(w, lim) if x["heading_deg"] == 0.0)
+    assert 0.5 < lead["room_m"] < 1.0 and math.hypot(1.0 - lead["room_m"], 0.3) >= need, lead
+    side = next(x for x in fallback.leads(w, lim) if x["heading_deg"] == 90.0)
+    assert side["room_m"] == min(lim.explore_room(3.0), lim.explore_max_m), side   # nothing near its end
+    assert w.clearance(0.0, 0.0) == pytest.approx(math.hypot(1.0, 0.3))
+
+
+def test_a_lead_shorter_than_a_cell_is_left_out():
+    """Run 18, c: after a cut scan the fallback crept 0.06 m, 0.06 m, 0.02 m along the one heading it had."""
+    from hive_agent.agent import fallback
+    lim = limits()
+    room_of = lim.explore_room
+    clear = next(c / 100 for c in range(30, 300) if lim.cell_m / 2 < room_of(c / 100) < lim.cell_m)
+    w = _world_with_scan(lim, [(0.0, clear)])
+    assert fallback.leads(w, lim) == []
+
+
+def test_a_scan_cut_short_by_a_failed_turn_is_tried_once_more():
+    """Run 18, c: a scan's first turn failed (vo_lost), leaving one heading; the fallback explored that heading, not
+    the place. A scan cut short by a failed turn is scanned again once (a stopped turn, the bumper, is the place)."""
+    from hive_agent.agent import fallback
+    from agent_fakes import snapshot
+    lim = limits()
+    w = _world_with_scan(lim, [(-104.8, 0.47)])
+    cut = {"status": "stopped", "reason": "turn 1 of 7 ended failed: vo_lost", "headings": []}
+    w.steps.append((1, "fallback", "scan", {"step_deg": 45}, cut))
+    snap = snapshot(clear_m=3.0)
+    assert fallback.next_call(w, snap, lim)[0] == "scan"
+    w.steps.append((2, "fallback", "scan", {"step_deg": 45}, cut))
+    assert fallback.next_call(w, snap, lim)[0] != "scan"
+    w.steps[-1] = (2, "fallback", "scan", {"step_deg": 45},
+                   {"status": "stopped", "reason": "turn 1 of 7 ended stopped: bumper", "headings": []})
+    w.steps.pop(0)
+    assert fallback.next_call(w, snap, lim)[0] != "scan"

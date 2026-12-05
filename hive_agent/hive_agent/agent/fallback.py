@@ -15,6 +15,7 @@ after two invalid replies, and labelled fallback wherever its steps are reported
 3. No room to turn (under agent.turn_room_m ahead of the front) while a reverse may back up (along the leg just
    driven, else out of the corner, agent.escape_back_m): back up as far as the turn room needs
    (safety.turn_room_back_m: the check that would refuse the turn).
+   A scan cut short by a failed turn (vo_lost, not the bumper) is scanned again, once.
 4. No scan started within one cell size (0.25 m) of here (a scan's own pivots move the robot, B3's turn pivots on
    one wheel): scan at scan.step_deg (policy).
 5. Otherwise explore along the lead of that scan (leads: its open headings, refused or blocked ones left out) whose
@@ -34,6 +35,7 @@ from .safety import retrace_m, turn_room_back_m
 from .world import wrap_deg
 
 GIVE_UP_APPROACHES = 3   # approaches of the same object without a verified finish before the policy gives up
+SHORTEN_STEP_M = 0.05    # a lead's leg is shortened in these steps until its end has room for a scan
 
 
 def next_call(world, snap, limits, mode="find"):
@@ -71,6 +73,9 @@ def next_call(world, snap, limits, mode="find"):
         if abs(rel) >= limits.turn_tol_deg:
             return "turn", {"deg": round(rel, 1)}
         return "look", {}
+    if last_tool == "scan" and "ended failed" in (last_out.get("reason") or "") and not (
+            len(world.steps) > 1 and world.steps[-2][2] == "scan"):
+        return "scan", {"step_deg": limits.scan_step_deg}
     cell = world.cell()
     here = world.scan_near()
     if here is None:
@@ -149,7 +154,9 @@ def _last_passing(world):
 
 def leads(world, limits) -> list:
     """The open headings of the scan in use here (World.scan_near), each with room_m (what an explore drives along it:
-    the scan's clearance less front offset, coast and agent.turn_room_m, up to agent.explore_max_m), new_cells (the
+    the scan's clearance less front offset, coast and agent.turn_room_m, up to agent.explore_max_m, shortened so the
+    leg ends where every obstacle return depth found is agent.turn_room_m plus half a cell away: a scan there has
+    room to turn, B4 gate runs 16-18, c; a lead with less room than a cell is left out), new_cells (the
     cells within agent.seen_m of that leg's end no look has seen yet, World.unseen_from, within mission.radius_m of
     the start) and visited_cells (visited cells the leg crosses). Headings refused or found blocked from here, and
     those with less room than a drive, are left out; [] before a scan here."""
@@ -162,10 +169,13 @@ def leads(world, limits) -> list:
     for heading, clear in world.scans[here]:
         if world.heading_bin(heading) in blocked:
             continue
-        room = min(limits.explore_room(clear), limits.explore_max_m)
-        if room < limits.min_drive_m:
-            continue
         a = math.radians(heading)
+        room = min(limits.explore_room(clear), limits.explore_max_m)
+        need = limits.turn_room_m + limits.cell_m / 2
+        while room >= limits.cell_m and world.clearance(x0 + room * math.cos(a), y0 + room * math.sin(a)) < need:
+            room = round(room - SHORTEN_STEP_M, 3)
+        if room < limits.cell_m:
+            continue
         out.append({"heading_deg": round(wrap_deg(heading), 1), "room_m": round(room, 2),
                     "new_cells": world.unseen_from(x0 + room * math.cos(a), y0 + room * math.sin(a), limits.seen_m,
                                                    limits.radius_m),
