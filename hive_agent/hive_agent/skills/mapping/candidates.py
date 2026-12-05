@@ -160,10 +160,13 @@ def _occupied_within(grid, x, y, radius):
     return bool(np.any(near & (view == gd.OCCUPIED)))
 
 
-def rejection(grid, area, params, x, y, tried):
-    """Why the pose (x, y) is not a candidate, or None. tried: Tried poses of this attempt."""
+def rejection(grid, area, params, x, y, tried, mask=None):
+    """Why the pose (x, y) is not a candidate, or None. tried: Tried poses of this attempt; mask: the area's
+    reachable cells (grid.reachable), None for a box area."""
     if not area.shrunk(params.margin_m).contains(x, y):
         return "outside_boundary"
+    if mask is not None and not gd.in_mask(grid, area, mask, x, y):
+        return "outside_reachable"
     if _occupied_within(grid, x, y, params.robot_radius_m):
         return "in_inflated_obstacle"
     if grid.value_at(x, y) != gd.FREE:
@@ -176,7 +179,7 @@ def rejection(grid, area, params, x, y, tried):
     return None
 
 
-def est_gain(grid, area, x, y, range_m, rays):
+def est_gain(grid, area, x, y, range_m, rays, mask=None):
     """Unknown area cells a fan of rays from (x, y) reaches within range_m; occupied cells and the area's edge stop a
     ray (the area is convex: a ray that leaves it never comes back)."""
     view, mx0, my0 = gd.area_view(grid, area)
@@ -195,11 +198,14 @@ def est_gain(grid, area, x, y, range_m, rays):
     values = np.where(inside, view[np.clip(cy, 0, ny - 1), np.clip(cx, 0, nx - 1)], gd.OCCUPIED)
     alive = np.cumsum(values == gd.OCCUPIED, axis=1) == 0
     seen = alive & (values == gd.UNKNOWN)
+    if mask is not None:
+        seen &= inside & mask[np.clip(cy, 0, ny - 1), np.clip(cx, 0, nx - 1)]
     return int(np.unique(cy[seen] * nx + cx[seen]).size)
 
 
-def propose(grid, area, params, tried, round_k):
-    """(candidates, rejected) of this map: ids c<round_k>_<i>, rejected ones with their reason."""
+def propose(grid, area, params, tried, round_k, mask=None):
+    """(candidates, rejected) of this map: ids c<round_k>_<i>, rejected ones with their reason. mask: the area's
+    reachable cells (a pose off them is rejected, only unknown cells in them are gain), None for a box area."""
     found, rejected, i = [], [], 0
     for cluster in frontier_clusters(grid, params.min_frontier_m):
         for seg in segments(cluster, grid, params.segment_m):
@@ -212,8 +218,8 @@ def propose(grid, area, params, tried, round_k):
             (ax, ay), (x, y, yaw) = pose
             x, y = round(x, 3), round(y, 3)
             yaw = max(-math.pi, min(math.pi, round(yaw, 4)))
-            reason = rejection(grid, area, params, x, y, tried)
-            gain = 0 if reason else est_gain(grid, area, x, y, params.range_m, params.rays)
+            reason = rejection(grid, area, params, x, y, tried, mask)
+            gain = 0 if reason else est_gain(grid, area, x, y, params.range_m, params.rays, mask)
             if reason is None and gain <= 0:
                 reason = "no_gain"
             if reason:

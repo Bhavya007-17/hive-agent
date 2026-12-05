@@ -21,7 +21,7 @@ import math
 import re
 from typing import Annotated, Literal, Optional, Union
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr, \
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, \
     ValidationError, field_validator, model_validator
 
 from hive_agent.skills.camera_pose import TOKEN_PATTERN as CAMERA_EPOCH_PATTERN
@@ -153,12 +153,15 @@ class NavigateToTrackedParams(_Strict):
 
 
 class MapAreaBox(_Strict):
-    """An axis-aligned map-frame area map_area may be asked to map (metres)."""
+    """An axis-aligned map-frame area map_area may be asked to map (metres). reachable (B5): the area is the box's
+    cells the car can reach without crossing a wall seen on the map, and the walls that bound them (a policy radius
+    box around the start, larger than the walled field the car stands in); false: the whole box (A7)."""
 
     x_min: Number
     y_min: Number
     x_max: Number
     y_max: Number
+    reachable: StrictBool = False
 
     @model_validator(mode="after")
     def _ordered(self):

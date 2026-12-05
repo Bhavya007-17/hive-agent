@@ -576,3 +576,48 @@ def test_a_cancel_finalizer_that_cannot_save_raises_for_the_instance(root):
             await ctx.on_interrupt("cancel")
 
     asyncio.run(asyncio.wait_for(main(), 20))
+
+
+# ------------------------------------------------------------------ B5: a reachable area (a radius box past the walls)
+
+FIELD = gd.Area(-1.0, -1.0, 5.0, 4.0)   # a box 1 m past the arena's walls on every side, as a policy radius makes it
+FIELD_ARENA = "      arena: {x_min: 0.0, y_min: 0.0, x_max: 4.0, y_max: 3.0}"
+
+
+def field_root(root, reachable=True):
+    flag = ", reachable: true" if reachable else ""
+    write_arena(root, edited(FIELD_ARENA, FIELD_ARENA + "\n      field: {x_min: -1.0, y_min: -1.0, x_max: 5.0, "
+                                                       f"y_max: 4.0{flag}}}"))
+    return root
+
+
+def test_a_reachable_area_counts_the_walled_floor_and_its_walls_only(root):
+    env, car = env_of(field_root(root)), MapWorld()
+    r = run(env, car, MappingProxyType({"area_id": "field"}))
+    assert r.out.status == "succeeded", r.out
+    res = r.out.result
+    assert set(res) == {"area_id", "coverage", "map_ref", "unknown_regions", "goals_sent", "failed_candidates"}
+    final = gd.load_map(map_area.map_dir_of(env, "run-test", "1.t1.a1-test") / "map_final")
+    width = env.body.facts["body.width_m"].value
+    mask = gd.reachable(final, FIELD, car.at[:2], width / 2)
+    assert res["coverage"] == round(gd.coverage(final, FIELD, mask), 4) >= 0.95
+    assert gd.coverage(final, FIELD) < 0.5                          # the box itself: never the target
+    assert mask.sum() < 0.5 * mask.size                             # the unseen cells past the walls are not area
+    crop = gd.load_map(root / res["map_ref"]["path"][:-len(".pgm")])
+    assert (crop.data[~mask] == gd.OCCUPIED).all()                  # written as not floor
+    assert r.out.observations[0]["attrs"]["coverage"] == res["coverage"]
+    assert all(c["reachable_cells"] > 0 for c in kinds(r, "coverage"))
+
+
+def test_a_reachable_area_never_calls_partial_coverage_success(root):
+    car = MapWorld(maps=("m0",))
+    r = run(env_of(field_root(root)), car, MappingProxyType({"area_id": "field"}))
+    assert r.out.status == "failed" and r.out.error["code"] == "COVERAGE_INCOMPLETE", r.out
+    assert r.out.result["coverage"] < 0.95 and r.out.observations == []
+
+
+def test_the_same_box_without_reachable_stays_a_box(root):
+    r = run(env_of(field_root(root, reachable=False)), MapWorld(), MappingProxyType({"area_id": "field"}))
+    assert r.out.status == "failed" and r.out.error["code"] == "COVERAGE_INCOMPLETE"
+    assert r.out.result["coverage"] < 0.5
+    assert all("reachable_cells" not in c for c in kinds(r, "coverage"))

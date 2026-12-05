@@ -165,12 +165,56 @@ def area_view(grid, area):
     return view, mx0, my0
 
 
-def coverage(grid, area):
-    """Known cells (free or occupied) / cells inside the area. Raises ValueError on an area with no cells."""
+def coverage(grid, area, mask=None):
+    """Known cells (free or occupied) / cells inside the area; with mask (bool over area_view, reachable()) the
+    area's cells in the mask only. Raises ValueError on an area (or mask) with no cells."""
     view, _, _ = area_view(grid, area)
+    cells = view if mask is None else view[mask]
+    if cells.size == 0:
+        raise ValueError(f"area {area} has no cells at {grid.meta.resolution} m"
+                         + ("" if mask is None else " in its reachable mask"))
+    return float(np.count_nonzero(cells != UNKNOWN)) / cells.size
+
+
+def reachable(grid, area, seed_xy, radius_m):
+    """bool[ny, nx] over area_view(grid, area) (B5): the walls (occupied cells) closed over every gap narrower than
+    about 2 radius_m (radius_m: half the car's width; a morphological closing with a disc of that radius), then the
+    cells a 4-connected flood from seed_xy (the car's map pose) reaches through cells that are not walls (unknown is
+    passable), and the walls within radius_m + one cell of them: the floor the car can reach and the walls that bound it. A car-wide
+    opening lets the unknown beyond in. The disc at the seed is never a wall (the car stands there: a return of its
+    own body is not one). The area of a field smaller than the policy's radius box: the unseen cells behind its
+    walls are not area cells. Raises ValueError when the area has no cells or the seed lies outside it."""
+    view, mx0, my0 = area_view(grid, area)
     if view.size == 0:
         raise ValueError(f"area {area} has no cells at {grid.meta.resolution} m")
-    return float(np.count_nonzero(view != UNKNOWN)) / view.size
+    m, res = grid.meta, grid.meta.resolution
+    sx = math.floor((seed_xy[0] - m.origin_x) / res) - mx0
+    sy = math.floor((seed_xy[1] - m.origin_y) / res) - my0
+    ny, nx = view.shape
+    if not (0 <= sx < nx and 0 <= sy < ny):
+        raise ValueError(f"the seed ({seed_xy[0]:.3f}, {seed_xy[1]:.3f}) lies outside area {area}")
+    r = max(1, math.ceil(radius_m / res - _EPS))
+    disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    pad = r + 1   # the closing must not grow walls out of the area's edge
+    occupied = np.pad((view == OCCUPIED).astype(np.uint8), pad)
+    walls = cv2.morphologyEx(occupied, cv2.MORPH_CLOSE, disc)[pad:-pad, pad:-pad]
+    own = np.zeros((ny, nx), dtype=np.uint8)
+    own[sy, sx] = 1
+    walls[cv2.dilate(own, disc) == 1] = 0
+    _, labels = cv2.connectedComponents((walls == 0).astype(np.uint8), connectivity=4)
+    floor = (labels == labels[sy, sx]).astype(np.uint8)
+    near = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 3, 2 * r + 3))
+    bound = cv2.dilate(floor, near) & walls   # within r + 1: the closing fills inside corners up to r deep
+    return (floor | bound).astype(bool)
+
+
+def in_mask(grid, area, mask, x, y):
+    """Whether (x, y) lies on a cell of the area that the mask (over area_view) holds."""
+    mx0, my0, nx, ny = area_lattice(grid, area)
+    m, res = grid.meta, grid.meta.resolution
+    cx = math.floor((x - m.origin_x) / res) - mx0
+    cy = math.floor((y - m.origin_y) / res) - my0
+    return 0 <= cx < nx and 0 <= cy < ny and bool(mask[cy, cx])
 
 
 def _write_replacing(path, data):
@@ -183,18 +227,22 @@ def _write_replacing(path, data):
         tmp.unlink(missing_ok=True)
 
 
-def save_area_map(grid, area, name):
+def save_area_map(grid, area, name, mask=None):
     """Write the area's cells (area_view: a cell off the map is UNKNOWN) as <dir of name>/area/<stem of name>.pgm and
     .yaml, and return that name. A map_saver trinary map (254 free, 0 occupied, 205 unknown; negate 0, free_thresh
     0.196, occupied_thresh 0.65) whose origin is the corner of the area's first cell: every cell of the file is one
     coverage() counts, so its known fraction over the whole file is the area's coverage (A9: the fraction the
-    Executive serves). The map at <name> is not touched. Raises ValueError on an area with no cells."""
+    Executive serves). The map at <name> is not touched. Raises ValueError on an area with no cells. With mask (a
+    reachable area, B5) the cells outside it are written occupied: the file's known fraction is then above the
+    coverage, which counts the mask's cells only (DECISIONS)."""
     view, mx0, my0 = area_view(grid, area)
     if view.size == 0:
         raise ValueError(f"area {area} has no cells at {grid.meta.resolution} m")
     pixels = np.full(view.shape, 205, dtype=np.uint8)
     pixels[view == FREE] = 254
     pixels[view == OCCUPIED] = 0
+    if mask is not None:
+        pixels[~mask] = 0   # B5: a cell outside the reachable area is not floor of the area
     m, out = grid.meta, Path(name).parent / "area" / Path(name).name
     ox, oy, res = float(m.origin_x + mx0 * m.resolution), float(m.origin_y + my0 * m.resolution), float(m.resolution)
     height, width = view.shape
@@ -218,12 +266,14 @@ def known_near(grid, x, y, radius):
     return int(np.count_nonzero(near & (view != UNKNOWN)))
 
 
-def unknown_regions(grid, area, min_cells, limit=8):
-    """8-connected unknown regions of the area with >= min_cells cells, largest first, as metre bboxes."""
+def unknown_regions(grid, area, min_cells, limit=8, mask=None):
+    """8-connected unknown regions of the area (with mask: of its cells in the mask) with >= min_cells cells,
+    largest first, as metre bboxes."""
     view, mx0, my0 = area_view(grid, area)
     if view.size == 0:
         return []
-    count, _, stats, _ = cv2.connectedComponentsWithStats((view == UNKNOWN).astype(np.uint8), connectivity=8)
+    unknown = (view == UNKNOWN) if mask is None else (view == UNKNOWN) & mask
+    count, _, stats, _ = cv2.connectedComponentsWithStats(unknown.astype(np.uint8), connectivity=8)
     m, res = grid.meta, grid.meta.resolution
     out = []
     for label in range(1, count):

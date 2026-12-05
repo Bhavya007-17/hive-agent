@@ -22,7 +22,11 @@ end       coverage reaches the target, no valid candidates remain, the time budg
           covers the target; below it is failed COVERAGE_INCOMPLETE with the partial map_ref. Result {area_id,
           coverage, map_ref, unknown_regions, goals_sent, failed_candidates}; on success also the observation
           {kind area_mapped, entity_id map:<area_id>, area_id, attrs {coverage, map_ref}} in observations_json
-          (A9: where the A8 Executive reads it first), never in result_json. map_ref names the area's map
+          (A9: where the A8 Executive reads it first), never in result_json. B5: a reachable area (arena
+          perception.map_area.areas.<id>.reachable) counts only the box's cells the car can reach without crossing
+          a wall seen on the map and the walls that bound them (grid.reachable, from the car's pose at each look):
+          coverage, candidates, gain and unknown_regions; its area map writes the other cells occupied (not floor).
+          map_ref names the area's map
           (<maps dir>/area/<name>, grid.save_area_map: exactly the cells the coverage counts, so the Executive's
           known_fraction of it is the coverage); the saved map stays beside it. Each .yaml stays beside its .pgm
 cancel    ctx.on_interrupt saves map_partial after the instance's safety stop: canceled {effect_committed: false,
@@ -73,6 +77,7 @@ class Setup:
     range_m: float
     v_max: float
     w_max: float
+    reachable: bool = False   # B5: the area is the box's cells the car can reach (grid.reachable)
 
     def params(self):
         p = self.policy
@@ -127,7 +132,7 @@ def setup_of(env, view, area_id):
                                        f"({', '.join(sorted(policy.areas))})")
     v_max, w_max = _speeds(env, policy)
     area = gd.Area(float(box.x_min), float(box.y_min), float(box.x_max), float(box.y_max))
-    return Setup(area_id, area, policy, loc, pose, length, width, range_m, v_max, w_max)
+    return Setup(area_id, area, policy, loc, pose, length, width, range_m, v_max, w_max, bool(box.reachable))
 
 
 def _policy_of(env, view):
@@ -298,6 +303,7 @@ class _Attempt:
         self.budget = RECOVERY_BUDGET
         self.last_map = None  # (name, grid) of the last saved map
         self.start = None
+        self.seed = None      # (x, y) of the car at the last look: where a reachable area's flood starts
 
     # ---------------------------------------------------------------- the attempt
     async def run(self):
@@ -458,16 +464,19 @@ class _Attempt:
             raise StepFailure(SENSOR_STALE, f"robot_pose: {exc}", "pose") from None
         name = out["save"]["name"]
         grid = self._load(name, "save")
-        cov = gd.coverage(grid, self.setup.area)
+        self.seed = (pose[0], pose[1])
+        mask = self._mask(grid)
+        cov = gd.coverage(grid, self.setup.area, mask)
         elapsed = _now() - self.start
+        extra = {} if mask is None else {"reachable_cells": int(mask.sum()), "area_cells": int(mask.size)}
         self.log.write("coverage", round=k, coverage=round(cov, 4), elapsed_s=round(elapsed, 1),
-                       map=gd.map_ref(name, self.env.root), pose=[round(v, 3) for v in pose])
+                       map=gd.map_ref(name, self.env.root), pose=[round(v, 3) for v in pose], **extra)
         self.ctx.progress(min(cov / self.setup.policy.coverage_target, 1.0))
         return grid, pose, cov
 
     async def _candidates(self, grid, pose):
         k = self.round - 1  # the round of the look whose map this is
-        found, rejected = cd.propose(grid, self.setup.area, self.setup.params(), self.tried, k)
+        found, rejected = cd.propose(grid, self.setup.area, self.setup.params(), self.tried, k, self._mask(grid))
         probes = cd.prefilter(found, pose[0], pose[1], self.setup.policy.max_probes)
         survivors, rejected = [], list(rejected)
         if probes:
@@ -581,11 +590,13 @@ class _Attempt:
             if failure is None:
                 failure = exc
         name, grid = final or self.last_map or (None, None)
+        mask = None if grid is None else self._mask(grid)
         result = {"area_id": setup.area_id,
-                  "coverage": None if grid is None else round(gd.coverage(grid, setup.area), 4),
-                  "map_ref": None if grid is None else self._area_ref(name, grid),
+                  "coverage": None if grid is None else round(gd.coverage(grid, setup.area, mask), 4),
+                  "map_ref": None if grid is None else self._area_ref(name, grid, mask),
                   "unknown_regions": None if grid is None else gd.unknown_regions(
-                      grid, setup.area, math.ceil(setup.policy.region_min_m2 / grid.meta.resolution ** 2)),
+                      grid, setup.area, math.ceil(setup.policy.region_min_m2 / grid.meta.resolution ** 2),
+                      mask=mask),
                   "goals_sent": self.goals_sent, "failed_candidates": list(self.failed)}
         target = setup.policy.coverage_target
         self.log.write("verify", map=result["map_ref"], coverage=result["coverage"], target=target, stop=stop,
@@ -601,9 +612,22 @@ class _Attempt:
         self.ctx.progress(1.0)
         return self._end(Outcome("succeeded", result, observations=[observation]))
 
-    def _area_ref(self, name, grid):
+    def _area_ref(self, name, grid, mask=None):
         """map_ref of the area's map written from grid beside the saved map <name> (grid.save_area_map)."""
-        return gd.map_ref(gd.save_area_map(grid, self.setup.area, name), self.env.root)
+        return gd.map_ref(gd.save_area_map(grid, self.setup.area, name, mask), self.env.root)
+
+    def _mask(self, grid):
+        """The reachable area's cells on this map (grid.reachable from the car's pose at the last look, half the
+        car's width sealing the walls' gaps), None for a box area. StepFailure(not_ready) when the car stands
+        outside the area."""
+        if not self.setup.reachable:
+            return None
+        if self.seed is None:
+            raise StepFailure("not_ready", "a reachable area needs the car's map pose: no look has read it")
+        try:
+            return gd.reachable(grid, self.setup.area, self.seed, self.setup.width_m / 2)
+        except ValueError as exc:
+            raise StepFailure("not_ready", f"area {self.setup.area_id}: {exc}") from None
 
     def _end(self, out):
         self.log.write("outcome", status=out.status, result=out.result, error=out.error,
@@ -617,8 +641,9 @@ class _Attempt:
                                        "template", f"{reason}: save the partial map (the instance stopped the car)")
             name = out["save"]["name"]
             grid = self._load(name, "save")
-            extra = {"map_ref": self._area_ref(name, grid),
-                     "coverage": round(gd.coverage(grid, self.setup.area), 4)}
+            mask = self._mask(grid) if self.seed is not None else None
+            extra = {"map_ref": self._area_ref(name, grid, mask),
+                     "coverage": round(gd.coverage(grid, self.setup.area, mask), 4)}
         except BaseException as exc:
             self.log.write("partial_map_failed", reason=reason, error=f"{type(exc).__name__}: {str(exc)[:200]}")
             raise
