@@ -8,17 +8,29 @@ schema whose option_id is an enum of exactly those ids, then validated with pyda
 repair attempt (the validation error is sent back), then the deterministic fallback the caller names. A transport
 error, a missing configuration or a second invalid answer all end in the fallback, labelled `fallback`, never as
 an LLM choice. B4: an HTTP 429 that names its wait (Retry-After, or "try again in 7.66s" in its message) is waited
-out and sent again within the call's time, at most RATE_WAITS_MAX times; it spends no attempt. Logged per call: model id (as the endpoint reports it), sha256 of the request messages, latency,
-token counts. The API key is sent only in the Authorization header and redacted from every logged text.
+out and sent again within the call's time, at most RATE_WAITS_MAX times; it spends no attempt.
 
-Config (process environment first, then <repo>/.env): HIVE_AGENT_LLM_BASE_URL, HIVE_AGENT_LLM_MODEL (both needed,
-else the client is not configured and every choice is the fallback), HIVE_AGENT_LLM_API_KEY (optional),
-HIVE_AGENT_LLM_EXTRA_BODY (optional JSON object merged into each request; it may not set the fields we own)."""
+B4.1, the endpoint chain: a call goes to an ordered chain of endpoints (LlmChain). A 429 naming a wait up to the
+chain's wait_max_s (policy agent.llm_wait_max_s) is waited out on the same endpoint; a longer or unnamed 429, an HTTP
+5xx, a timeout or a refused connection cools that endpoint (the named wait, else COOLDOWN_S) and the call moves to
+the next endpoint at once (see _send). An invalid reply never moves: it is the model's answer (the repair goes back to
+the same endpoint). Every endpoint cooling or failed: the call ends as an invalid call or the fallback, as before.
+
+Logged per call (llm_call lines): endpoint (its name) and endpoint_model (the model asked for), model (the id the
+endpoint reported), sha256 of the request messages, latency, token counts. Keys are sent only in the Authorization
+header and redacted from every logged text.
+
+Config (process environment first, then <repo>/.env): HIVE_AGENT_LLM_ENDPOINTS, a JSON list of {name, base_url,
+model, key_env, extra_body?, tool_choice?} in the order tried (_chain_entries). When it is unset:
+HIVE_AGENT_LLM_BASE_URL, HIVE_AGENT_LLM_MODEL (both needed, else the client is not configured: the fallback),
+HIVE_AGENT_LLM_API_KEY (optional), HIVE_AGENT_LLM_EXTRA_BODY (optional JSON object merged into each request; it may
+not set the fields we own), a one-endpoint chain named "default"."""
 import hashlib
 import http.client
 import json
 import math
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -77,6 +89,63 @@ class RateLimited(LlmError):
         self.retry_after_s = retry_after_s
 
 
+class Unavailable(LlmError):
+    """B4.1: the endpoint did not answer: HTTP 5xx, a timeout, a refused or dropped connection. The call moves to the
+    next endpoint of the chain."""
+
+
+class NoEndpoint(LlmError):
+    """B4.1: every endpoint of the chain is cooling down or failed within this call."""
+
+
+ENDPOINTS_VAR = "HIVE_AGENT_LLM_ENDPOINTS"
+# B4.1: how long an endpoint that failed without naming a wait (5xx, timeout, refused connection, a 429 naming none)
+# is skipped. A transport bound, not a physical value: long enough that the next calls do not each spend part of
+# their time on a dead endpoint, short enough that the first choice (ARC) is tried again within a mission.
+COOLDOWN_S = 60.0
+ENDPOINT_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+KEY_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+_FIELD_SHOWN = re.compile(r"^[a-z_]{1,32}$")
+ENTRY_REQUIRED, ENTRY_OPTIONAL = ("name", "base_url", "model", "key_env"), ("extra_body", "tool_choice")
+TOOL_CHOICES = ("required", "auto")
+
+
+class _Cooling:
+    """Per endpoint name, the clock time until which the chain skips it. One per chain (one chain per process), so a
+    cooldown outlives the call that set it; choose() runs in worker threads."""
+
+    def __init__(self):
+        self._until = {}
+        self._lock = threading.Lock()
+
+    def until(self, name):
+        with self._lock:
+            return self._until.get(name, -math.inf)
+
+    def cool(self, name, until):
+        with self._lock:
+            self._until[name] = max(until, self._until.get(name, -math.inf))
+
+
+@dataclass(frozen=True)
+class LlmChain:
+    """B4.1: the ordered endpoints (LlmConfig, distinct names) a call tries, and wait_max_s (policy
+    agent.llm_wait_max_s): the longest 429 wait sat out on the same endpoint. math.inf (a client made from one
+    LlmConfig): any wait the call's time allows, as before B4.1."""
+
+    endpoints: tuple
+    wait_max_s: float = math.inf
+    cooling: _Cooling = field(default_factory=_Cooling, compare=False, repr=False)
+
+    @property
+    def model(self):
+        """The first endpoint's model: the one tried first. Each answer names its own endpoint and model."""
+        return self.endpoints[0].model
+
+    def describe(self):
+        return " > ".join(f"{e.name} ({e.model})" for e in self.endpoints)
+
+
 RATE_WAITS_MAX = 4      # B4: 429 waits per call (Groq's free tier: 8000 tokens per minute, ~2.3k per agent decision)
 RATE_WAIT_MIN_S = 1.0   # a 429 that asks for no wait is still not sent again at once
 _TRY_AGAIN = re.compile(r"try again in (?:(\d+)m)?(\d+(?:\.\d+)?)(ms|s)\b")
@@ -104,6 +173,8 @@ class LlmConfig:
     model: str
     api_key: str = ""
     extra_body: dict = field(default_factory=dict)
+    name: str = "default"
+    tool_choice: str = "required"
 
 
 class Option(BaseModel):
@@ -123,11 +194,13 @@ class Choice:
     latency_ms: object = None
     usage: object = None
     errors: tuple = ()
+    endpoint: object = None
 
     def as_dict(self):
         return {"option_id": self.option_id, "rationale": self.rationale, "source": self.source,
-                "attempts": self.attempts, "model": self.model, "prompt_sha256": self.prompt_sha256,
-                "latency_ms": self.latency_ms, "usage": self.usage, "errors": list(self.errors)}
+                "attempts": self.attempts, "model": self.model, "endpoint": self.endpoint,
+                "prompt_sha256": self.prompt_sha256, "latency_ms": self.latency_ms, "usage": self.usage,
+                "errors": list(self.errors)}
 
 
 def redact(text, secret):
@@ -153,24 +226,25 @@ def parse_env_file(path):
     return values
 
 
-def load_config(environ, env_file):
-    """LlmConfig, or None when the base URL or the model is not set. LlmError for a malformed setting."""
+def load_config(environ, env_file, wait_max_s=math.inf):
+    """The LlmChain to call, or None when nothing is configured. B4.1: HIVE_AGENT_LLM_ENDPOINTS when set (see
+    _chain_entries), else HIVE_AGENT_LLM_BASE_URL / _MODEL (/ _API_KEY / _EXTRA_BODY) as a one-endpoint chain named
+    "default"; None when neither is set. wait_max_s: policy agent.llm_wait_max_s (the instance passes it). LlmError
+    for a malformed setting: its text names the variable or the entry, never a key."""
     file_values = parse_env_file(env_file) if env_file is not None and Path(env_file).is_file() else {}
 
     def get(name):
         return (environ[name] if name in environ else file_values.get(name, "")).strip()
 
+    raw_chain = get(ENDPOINTS_VAR)
+    if raw_chain:
+        return LlmChain(_chain_entries(raw_chain, get), wait_max_s)
     base_url, model, key, extra_raw = get(BASE_VAR), get(MODEL_VAR), get(KEY_VAR), get(EXTRA_VAR)
     if not base_url or not model:
         return None
-    try:
-        parts = urllib.parse.urlsplit(base_url)
-    except ValueError:
-        raise LlmError(f"{BASE_VAR} is not a valid URL") from None
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise LlmError(f"{BASE_VAR} must be an http(s) URL with a host")
-    if "@" in parts.netloc:
-        raise LlmError(f"{BASE_VAR} must not embed credentials; use {KEY_VAR}")
+    problem = _url_problem(base_url)
+    if problem:
+        raise LlmError(f"{BASE_VAR} {problem}" + (f"; use {KEY_VAR}" if "credentials" in problem else ""))
     if key and not BEARER_TOKEN.fullmatch(key):
         raise LlmError(f"{KEY_VAR} contains characters not allowed in a bearer token")
     extra = {}
@@ -179,12 +253,88 @@ def load_config(environ, env_file):
             extra = json.loads(extra_raw)
         except ValueError:
             raise LlmError(f"{EXTRA_VAR} is not valid JSON") from None
-        if not isinstance(extra, dict):
-            raise LlmError(f"{EXTRA_VAR} must be a JSON object")
-        clash = sorted(set(extra) & set(OWNED_KEYS))
-        if clash:
-            raise LlmError(f"{EXTRA_VAR} must not set {', '.join(clash)}")
-    return LlmConfig(base_url, model, key, extra)
+        problem = _extra_problem(extra)
+        if problem:
+            raise LlmError(f"{EXTRA_VAR} {problem}")
+    return LlmChain((LlmConfig(base_url, model, key, extra),), wait_max_s)
+
+
+def _url_problem(url):
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return "is not a valid URL"
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return "must be an http(s) URL with a host"
+    if "@" in parts.netloc:
+        return "must not embed credentials"
+    return None
+
+
+def _extra_problem(extra):
+    if not isinstance(extra, dict):
+        return "must be a JSON object"
+    clash = sorted(set(extra) & set(OWNED_KEYS))
+    return f"must not set {', '.join(clash)}" if clash else None
+
+
+def _chain_entries(raw, get):
+    """B4.1: HIVE_AGENT_LLM_ENDPOINTS, a JSON list in the order tried of {name, base_url, model, key_env,
+    extra_body?, tool_choice?: required | auto}; key_env names the variable holding that endpoint's key ("" for
+    none), read like every setting (process environment, then .env). Every check of the single endpoint applies to
+    each entry; a malformed entry refuses the whole chain, named by its list index and name, never by its key."""
+    try:
+        entries = json.loads(raw)
+    except ValueError:
+        raise LlmError(f"{ENDPOINTS_VAR} is not valid JSON") from None
+    if not isinstance(entries, list):
+        raise LlmError(f"{ENDPOINTS_VAR} must be a JSON list of endpoints")
+    if not entries:
+        raise LlmError(f"{ENDPOINTS_VAR} must list at least one endpoint")
+    chain = tuple(_chain_entry(i, entry, get) for i, entry in enumerate(entries))
+    names = [e.name for e in chain]
+    repeated = sorted({n for n in names if names.count(n) > 1})
+    if repeated:
+        raise LlmError(f"{ENDPOINTS_VAR}: endpoint names must be distinct ({', '.join(repeated)} repeated)")
+    return chain
+
+
+def _chain_entry(i, entry, get):
+    where = f"{ENDPOINTS_VAR} entry {i}"
+    if not isinstance(entry, dict):
+        raise LlmError(f"{where} is not a JSON object")
+    name = entry.get("name")
+    if not isinstance(name, str) or not ENDPOINT_NAME.fullmatch(name):
+        raise LlmError(f"{where}: name must match {ENDPOINT_NAME.pattern}")
+    where = f"{where} ({name})"
+    unknown = [k for k in entry if k not in ENTRY_REQUIRED + ENTRY_OPTIONAL]
+    if unknown:
+        shown = ", ".join(k if _FIELD_SHOWN.fullmatch(k) else "(unnamed)" for k in unknown)
+        raise LlmError(f"{where}: unknown field(s) {shown}; the fields are {', '.join(ENTRY_REQUIRED + ENTRY_OPTIONAL)}")
+    missing = [k for k in ENTRY_REQUIRED if k not in entry]
+    if missing:
+        raise LlmError(f"{where}: missing {', '.join(missing)}")
+    base_url, model, key_env = entry["base_url"], entry["model"], entry["key_env"]
+    problem = _url_problem(base_url.strip()) if isinstance(base_url, str) else "must be a string"
+    if problem:
+        raise LlmError(f"{where}: base_url {problem}")
+    if not isinstance(model, str) or not model.strip():
+        raise LlmError(f"{where}: model must be a non-empty string")
+    if not isinstance(key_env, str) or (key_env and not KEY_ENV_NAME.fullmatch(key_env)):
+        raise LlmError(f"{where}: key_env must be the name of the variable holding the key, or \"\" for none")
+    key = get(key_env) if key_env else ""
+    if key_env and not key:
+        raise LlmError(f"{where}: {key_env} is not set (process environment, then .env)")
+    if key and not BEARER_TOKEN.fullmatch(key):
+        raise LlmError(f"{where}: {key_env} contains characters not allowed in a bearer token")
+    extra = entry.get("extra_body", {})
+    problem = _extra_problem(extra)
+    if problem:
+        raise LlmError(f"{where}: extra_body {problem}")
+    tool_choice = entry.get("tool_choice", "required")
+    if tool_choice not in TOOL_CHOICES:
+        raise LlmError(f"{where}: tool_choice must be one of {', '.join(TOOL_CHOICES)}")
+    return LlmConfig(base_url.strip(), model.strip(), key, dict(extra), name, tool_choice)
 
 
 # ------------------------------------------------------------------ transport
@@ -195,8 +345,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+
 def http_json(cfg, path, payload, timeout):
-    """POST payload to base_url + path; the parsed JSON body. LlmError (key redacted) on any failure."""
+    """POST payload to base_url + path; the parsed JSON body. LlmError (key redacted) on any failure: RateLimited
+    for HTTP 429, Unavailable (B4.1) for HTTP 5xx, a timeout or a refused, dropped or unresolvable connection."""
     headers = {"Accept": "application/json", "Content-Type": "application/json", "User-Agent": "hive-agent"}
     if cfg.api_key:
         headers["Authorization"] = f"Bearer {cfg.api_key}"
@@ -211,13 +363,17 @@ def http_json(cfg, path, payload, timeout):
             raw = exc.read()
         except (OSError, http.client.HTTPException):
             raw = b""
-    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as exc:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:   # TimeoutError is an OSError
         reason = getattr(exc, "reason", exc)
-        raise LlmError(redact(f"POST {path}: {type(exc).__name__}: {reason}", cfg.api_key)) from None
+        raise Unavailable(redact(f"POST {path}: {type(exc).__name__}: {reason}", cfg.api_key)) from None
+    except ValueError as exc:
+        raise LlmError(redact(f"POST {path}: {type(exc).__name__}: {exc}", cfg.api_key)) from None
     text = raw.decode("utf-8", errors="replace")
     if status == 429:
         raise RateLimited(redact(f"POST {path} returned HTTP 429: {text[:200]}", cfg.api_key),
                           retry_after_s(resp_headers, text))
+    if status >= 500:
+        raise Unavailable(redact(f"POST {path} returned HTTP {status}: {text[:200]}", cfg.api_key))
     if status != 200:
         raise LlmError(redact(f"POST {path} returned HTTP {status}: {text[:200]}", cfg.api_key))
     try:
@@ -253,32 +409,81 @@ def _content(reply):
 class LlmClient:
     def __init__(self, config, *, transport=http_json, timeout_s=DEFAULT_TIMEOUT_S, log=None, clock=time.monotonic,
                  sleep=time.sleep):
-        """timeout_s bounds one choice: its repair attempt gets only the time the first attempt left."""
+        """config: an LlmChain (load_config), one LlmConfig (a chain of it alone) or None (not configured).
+        timeout_s bounds one call, every endpoint it tries included: a repair attempt gets only the time the first
+        attempt left."""
         self.config = config
+        self.chain = config if config is None or isinstance(config, LlmChain) else LlmChain((config,))
         self._transport = transport
         self._timeout = timeout_s
         self._log = log or (lambda record: None)
         self._clock = clock
         self._sleep = sleep
 
-    def _send(self, body, deadline, note):
-        """The endpoint's reply to body. A 429 naming its wait is waited out (at least RATE_WAIT_MIN_S) and sent
-        again while the deadline leaves room, at most RATE_WAITS_MAX times, note(text) logging each wait; any other
-        LlmError, a 429 naming no wait or a wait past the deadline raises."""
-        waits = 0
+    def _redact(self, text):
+        for endpoint in self.chain.endpoints if self.chain else ():
+            text = redact(text, endpoint.api_key)
+        return text
+
+    def _ready(self, start, now):
+        return [i for i in range(start, len(self.chain.endpoints))
+                if self.chain.cooling.until(self.chain.endpoints[i].name) <= now]
+
+    def _send(self, make_body, deadline, note, start=0):
+        """(reply, index) of the first endpoint from index `start` on that answers make_body(endpoint) (B4.1).
+        A 429 naming a wait up to the chain's wait_max_s is waited out on the same endpoint (at least
+        RATE_WAIT_MIN_S, at most RATE_WAITS_MAX times, while the deadline leaves room). A longer or unnamed 429, or
+        Unavailable (HTTP 5xx, a timeout, a refused connection), cools that endpoint for the named wait, else
+        COOLDOWN_S, and the call moves to the next endpoint at once. Each request may take the call's remaining
+        time shared equally among the endpoints still to try (the last one gets all of it), so a hung endpoint
+        leaves the next one time. note(endpoint, text) logs each wait and each move. NoEndpoint when no endpoint is
+        left; any other LlmError (an HTTP 4xx, a malformed body: a setting or a request the probe should have
+        caught, not an outage) raises as before B4.1, with .endpoint set."""
+        failed = []
+        i = start
         while True:
-            try:
-                return self._transport(self.config, "/chat/completions", body, deadline - self._clock())
-            except RateLimited as exc:
-                if exc.retry_after_s is None or waits >= RATE_WAITS_MAX:
+            now = self._clock()
+            ready = self._ready(i, now)
+            if not ready:
+                cooling = [f"{e.name} for {self.chain.cooling.until(e.name) - now:.0f} s more"
+                           for e in self.chain.endpoints if self.chain.cooling.until(e.name) > now]
+                raise NoEndpoint("every endpoint of the chain is cooling or failed: "
+                                 + "; ".join(failed or cooling or ["none to try"]))
+            i = ready[0]
+            endpoint = self.chain.endpoints[i]
+            waits = 0
+            while True:
+                now = self._clock()
+                remaining = deadline - now
+                if remaining <= 0:
+                    raise NoEndpoint(f"the call's {self._timeout:g} s ran out before an endpoint answered"
+                                     + (f": {'; '.join(failed)}" if failed else ""))
+                try:
+                    return self._transport(endpoint, "/chat/completions", make_body(endpoint),
+                                           remaining / len(self._ready(i, now))), i
+                except RateLimited as exc:
+                    asked = exc.retry_after_s
+                    if asked is not None and asked <= self.chain.wait_max_s and waits < RATE_WAITS_MAX:
+                        wait = max(asked, RATE_WAIT_MIN_S)
+                        if self._clock() + wait + RATE_WAIT_MIN_S < deadline:
+                            waits += 1
+                            note(endpoint, f"rate limited; waiting {wait:.2f} s as the endpoint asked ({waits} of "
+                                           f"{RATE_WAITS_MAX}): {exc}")
+                            self._sleep(wait)
+                            continue
+                    self._cool(endpoint, COOLDOWN_S if asked is None else asked, exc, note, failed)
+                except Unavailable as exc:
+                    self._cool(endpoint, COOLDOWN_S, exc, note, failed)
+                except LlmError as exc:
+                    exc.endpoint = endpoint
                     raise
-                wait = max(exc.retry_after_s, RATE_WAIT_MIN_S)
-                if self._clock() + wait + RATE_WAIT_MIN_S >= deadline:
-                    raise
-                waits += 1
-                note(f"rate limited; waiting {wait:.2f} s as the endpoint asked ({waits} of {RATE_WAITS_MAX}): "
-                     f"{exc}")
-                self._sleep(wait)
+                break
+            i += 1
+
+    def _cool(self, endpoint, seconds, exc, note, failed):
+        self.chain.cooling.cool(endpoint.name, self._clock() + seconds)
+        failed.append(f"{endpoint.name} ({' '.join(str(exc).split())[:160]})")
+        note(endpoint, f"endpoint {endpoint.name} gave no answer, cooling {seconds:g} s; the call moves on: {exc}")
 
     @property
     def configured(self):
@@ -300,7 +505,6 @@ class LlmClient:
         if self.config is None:
             return self._fallback(fallback_id, 0, [f"LLM not configured ({BASE_VAR} / {MODEL_VAR} empty): "
                                                    f"deterministic fallback"], None, None, None, None)
-        secret = self.config.api_key
         answer_model = _answer_model(ids)
         messages = [{"role": "system", "content": system},
                     {"role": "user", "content": json.dumps({"context": context,
@@ -308,27 +512,35 @@ class LlmClient:
                                                            sort_keys=True, default=str)}]
         prompt_sha = hashlib.sha256(json.dumps(messages, sort_keys=True).encode("utf-8")).hexdigest()
         errors, model_id, usage, latency = [], None, None, None
+        current, answered = 0, None   # B4.1: the endpoint that answered last; a repair goes back to it
         deadline = self._clock() + self._timeout
         for attempt in (1, 2):
             remaining = deadline - self._clock()
             if remaining <= 0:
                 errors.append(f"the choice's {self._timeout:g} s ran out before attempt {attempt}")
-                return self._fallback(fallback_id, attempt - 1, errors, model_id, prompt_sha, latency, usage)
-            body = {"model": self.config.model, "temperature": 0, "max_tokens": MAX_TOKENS, "stream": False,
-                    "messages": messages,
-                    "response_format": {"type": "json_schema",
-                                        "json_schema": {"name": "hive_agent_choice", "strict": True,
-                                                        "schema": _schema(ids)}},
-                    **self.config.extra_body}
+                return self._fallback(fallback_id, attempt - 1, errors, model_id, prompt_sha, latency, usage, answered)
+
+            def body(endpoint):
+                return {"model": endpoint.model, "temperature": 0, "max_tokens": MAX_TOKENS, "stream": False,
+                        "messages": messages,
+                        "response_format": {"type": "json_schema",
+                                            "json_schema": {"name": "hive_agent_choice", "strict": True,
+                                                            "schema": _schema(ids)}},
+                        **endpoint.extra_body}
+
             started = time.perf_counter()
             try:
-                reply = self._send(body, deadline, lambda text: self._record(
-                    version, attempt, prompt_sha, None, None, None, None, redact(f"attempt {attempt}: {text}", secret)))
+                reply, current = self._send(body, deadline, lambda endpoint, text: self._record(
+                    version, attempt, prompt_sha, None, None, None, None, self._redact(f"attempt {attempt}: {text}"),
+                    endpoint), current)
             except LlmError as exc:
-                errors.append(redact(str(exc), secret))
+                errors.append(self._redact(str(exc)))
                 self._record(version, attempt, prompt_sha, None, None,
-                             round((time.perf_counter() - started) * 1000, 1), None, errors[-1])
-                return self._fallback(fallback_id, attempt, errors, model_id, prompt_sha, latency, usage)
+                             round((time.perf_counter() - started) * 1000, 1), None, errors[-1],
+                             getattr(exc, "endpoint", None))
+                return self._fallback(fallback_id, attempt, errors, model_id, prompt_sha, latency, usage, answered)
+            endpoint = self.chain.endpoints[current]
+            answered = endpoint.name
             latency = round((time.perf_counter() - started) * 1000, 1)
             model_id = reply.get("model") if isinstance(reply, dict) else None
             usage = reply.get("usage") if isinstance(reply, dict) else None
@@ -337,29 +549,32 @@ class LlmClient:
                 content = _content(reply)
                 parsed = answer_model.model_validate(json.loads(content))
             except (ValueError, ValidationError) as exc:
-                text = redact(f"attempt {attempt}: invalid answer {str(content)[:200]!r}: "
-                              f"{' '.join(str(exc).split())[:300]}", secret)
+                text = self._redact(f"attempt {attempt}: invalid answer {str(content)[:200]!r}: "
+                                    f"{' '.join(str(exc).split())[:300]}")
                 errors.append(text)
-                self._record(version, attempt, prompt_sha, model_id, usage, latency, None, text)
+                self._record(version, attempt, prompt_sha, model_id, usage, latency, None, text, endpoint)
                 messages = messages + [{"role": "assistant", "content": str(content)[:1000]},
                                        {"role": "user", "content": f"Your reply was invalid: {text}. Reply again with "
                                                                    f"one JSON object: option_id one of {ids}, and a "
                                                                    f"rationale."}]
                 continue
-            self._record(version, attempt, prompt_sha, model_id, usage, latency, parsed.option_id, None)
-            return Choice(parsed.option_id, redact(parsed.rationale, secret), "llm", attempt, model_id, prompt_sha,
-                          latency, usage, tuple(errors))
-        return self._fallback(fallback_id, 2, errors, model_id, prompt_sha, latency, usage)
+            self._record(version, attempt, prompt_sha, model_id, usage, latency, parsed.option_id, None, endpoint)
+            return Choice(parsed.option_id, self._redact(parsed.rationale), "llm", attempt, model_id, prompt_sha,
+                          latency, usage, tuple(errors), endpoint.name)
+        return self._fallback(fallback_id, 2, errors, model_id, prompt_sha, latency, usage, answered)
 
-    def _record(self, version, attempt, prompt_sha, model_id, usage, latency, option_id, error):
+    def _record(self, version, attempt, prompt_sha, model_id, usage, latency, option_id, error, endpoint=None):
+        """One llm_call line: endpoint (B4.1: its name) and endpoint_model (the model it was asked for) of the
+        endpoint this line is about, None when the line is about no single endpoint; model: the id it reported."""
         self._log({"kind": "llm_call", "prompt_version": version, "attempt": attempt,
-                   "endpoint_model": self.config.model if self.config else None, "model": model_id,
+                   "endpoint": None if endpoint is None else endpoint.name,
+                   "endpoint_model": None if endpoint is None else endpoint.model, "model": model_id,
                    "prompt_sha256": prompt_sha, "latency_ms": latency, "usage": usage, "option_id": option_id,
                    "error": error})
 
-    def _fallback(self, fallback_id, attempts, errors, model_id, prompt_sha, latency, usage):
+    def _fallback(self, fallback_id, attempts, errors, model_id, prompt_sha, latency, usage, endpoint=None):
         return Choice(fallback_id, f"deterministic fallback ({errors[-1] if errors else 'no valid answer'})"[:400],
-                      "fallback", attempts, model_id, prompt_sha, latency, usage, tuple(errors))
+                      "fallback", attempts, model_id, prompt_sha, latency, usage, tuple(errors), endpoint)
 
     # -------------------------------------------------------------- call_tools (B4)
     def call_tools(self, messages, tools, attempts=2):
@@ -379,13 +594,13 @@ class LlmClient:
         if self.config is None:
             return ToolCall(None, None, "unconfigured", 0,
                             errors=(f"LLM not configured ({BASE_VAR} / {MODEL_VAR} empty)",))
-        secret = self.config.api_key
         by_name = {t["name"]: t for t in tools}
         wire_tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                         "parameters": t["parameters"]}} for t in tools]
         prompt_sha = hashlib.sha256(json.dumps({"messages": messages, "tools": wire_tools},
                                                sort_keys=True).encode("utf-8")).hexdigest()
         errors, model_id, usage, latency = [], None, None, None
+        current, answered = 0, None   # B4.1: the endpoint that answered last; a repair goes back to it
         deadline = self._clock() + self._timeout
         if not isinstance(attempts, int) or attempts < 1:
             raise ValueError(f"attempts must be a positive int, got {attempts!r}")
@@ -394,18 +609,30 @@ class LlmClient:
             if remaining <= 0:
                 errors.append(f"the call's {self._timeout:g} s ran out before attempt {attempt}")
                 break
-            body = {"model": self.config.model, "temperature": 0, "max_tokens": TOOL_MAX_TOKENS, "stream": False,
-                    "messages": messages, "tools": wire_tools, "tool_choice": "required",
-                    "parallel_tool_calls": False, **self.config.extra_body}
+
+            def body(endpoint):   # B4.1: tool_choice "auto" for an endpoint that refuses "required"; same validation
+                return {"model": endpoint.model, "temperature": 0, "max_tokens": TOOL_MAX_TOKENS, "stream": False,
+                        "messages": messages, "tools": wire_tools, "tool_choice": endpoint.tool_choice,
+                        "parallel_tool_calls": False, **endpoint.extra_body}
+
             started = time.perf_counter()
             try:
-                reply = self._send(body, deadline, lambda text: self._record_tool(
-                    attempt, prompt_sha, None, None, None, None, redact(f"attempt {attempt}: {text}", secret)))
-            except LlmError as exc:
-                errors.append(redact(f"attempt {attempt}: {exc}", secret))
+                reply, current = self._send(body, deadline, lambda endpoint, text: self._record_tool(
+                    attempt, prompt_sha, None, None, None, None, self._redact(f"attempt {attempt}: {text}"),
+                    endpoint), current)
+            except NoEndpoint as exc:
+                errors.append(self._redact(f"attempt {attempt}: {exc}"))
                 self._record_tool(attempt, prompt_sha, None, None,
                                   round((time.perf_counter() - started) * 1000, 1), None, errors[-1])
+                break
+            except LlmError as exc:
+                errors.append(self._redact(f"attempt {attempt}: {exc}"))
+                self._record_tool(attempt, prompt_sha, None, None,
+                                  round((time.perf_counter() - started) * 1000, 1), None, errors[-1],
+                                  getattr(exc, "endpoint", None))
                 continue
+            endpoint = self.chain.endpoints[current]
+            answered = endpoint.name
             latency = round((time.perf_counter() - started) * 1000, 1)
             model_id = reply.get("model") if isinstance(reply, dict) else None
             usage = reply.get("usage") if isinstance(reply, dict) else None
@@ -419,21 +646,24 @@ class LlmClient:
                 if problem:
                     raise ValueError(f"{name} arguments: {problem}")
             except ValueError as exc:
-                text = redact(f"attempt {attempt}: invalid reply: {' '.join(str(exc).split())[:300]}", secret)
+                text = self._redact(f"attempt {attempt}: invalid reply: {' '.join(str(exc).split())[:300]}")
                 errors.append(text)
-                self._record_tool(attempt, prompt_sha, model_id, usage, latency, None, text)
-                messages = messages + [{"role": "assistant", "content": redact(shown or "(no tool call)", secret)},
+                self._record_tool(attempt, prompt_sha, model_id, usage, latency, None, text, endpoint)
+                messages = messages + [{"role": "assistant", "content": self._redact(shown or "(no tool call)")},
                                        {"role": "user", "content": f"Your reply was invalid: {text}. Call exactly one "
                                                                    f"of the tools {names} with arguments that match "
                                                                    f"its schema."}]
                 continue
-            self._record_tool(attempt, prompt_sha, model_id, usage, latency, name, None)
-            return ToolCall(name, args, "llm", attempt, model_id, prompt_sha, latency, usage, tuple(errors))
-        return ToolCall(None, None, "invalid", attempts, model_id, prompt_sha, latency, usage, tuple(errors))
+            self._record_tool(attempt, prompt_sha, model_id, usage, latency, name, None, endpoint)
+            return ToolCall(name, args, "llm", attempt, model_id, prompt_sha, latency, usage, tuple(errors),
+                            endpoint.name)
+        return ToolCall(None, None, "invalid", attempts, model_id, prompt_sha, latency, usage, tuple(errors), answered)
 
-    def _record_tool(self, attempt, prompt_sha, model_id, usage, latency, tool, error):
+    def _record_tool(self, attempt, prompt_sha, model_id, usage, latency, tool, error, endpoint=None):
+        """One llm_call line of call_tools; endpoint / endpoint_model / model as in _record."""
         self._log({"kind": "llm_call", "prompt_version": TOOLS_PROMPT_VERSION, "attempt": attempt,
-                   "endpoint_model": self.config.model if self.config else None, "model": model_id,
+                   "endpoint": None if endpoint is None else endpoint.name,
+                   "endpoint_model": None if endpoint is None else endpoint.model, "model": model_id,
                    "prompt_sha256": prompt_sha, "latency_ms": latency, "usage": usage, "tool": tool,
                    "error": error})
 
@@ -460,6 +690,7 @@ class ToolCall:
     latency_ms: object = None
     usage: object = None
     errors: tuple = ()
+    endpoint: object = None
 
     @property
     def ok(self):
@@ -467,8 +698,8 @@ class ToolCall:
 
     def as_dict(self):
         return {"name": self.name, "args": self.args, "source": self.source, "attempts": self.attempts,
-                "model": self.model, "prompt_sha256": self.prompt_sha256, "latency_ms": self.latency_ms,
-                "usage": self.usage, "errors": list(self.errors)}
+                "model": self.model, "endpoint": self.endpoint, "prompt_sha256": self.prompt_sha256,
+                "latency_ms": self.latency_ms, "usage": self.usage, "errors": list(self.errors)}
 
 
 def _checked_tool(tool):

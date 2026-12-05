@@ -139,7 +139,7 @@ class AgentLoop:
                         {"role": "user", "content": json.dumps(self.observation(snap, k), sort_keys=True,
                                                                default=str)}]
             call = await asyncio.to_thread(self.model.call_tools, messages, self.tools, self.limits.invalid_replies)
-            meta = {"model": call.model, "latency_ms": call.latency_ms, "usage": call.usage,
+            meta = {"model": call.model, "endpoint": call.endpoint, "latency_ms": call.latency_ms, "usage": call.usage,
                     "prompt_sha256": call.prompt_sha256, "attempts": call.attempts, "errors": list(call.errors)}
             if call.ok:
                 return call.name, call.args, MODEL, meta

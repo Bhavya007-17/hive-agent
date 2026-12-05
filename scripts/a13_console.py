@@ -47,6 +47,7 @@ import fleet  # noqa: E402
 import skill_goal  # noqa: E402
 import timeouts_check as tc  # noqa: E402
 from hive_agent.core.envelope import TIMEOUT_MAX_S  # noqa: E402
+from hive_agent.core.instance import llm_chain  # noqa: E402
 from hive_agent.llm import client as lc  # noqa: E402
 from hive_agent.skills import base, seek  # noqa: E402
 
@@ -513,7 +514,7 @@ def main(argv=None):
     try:
         profile, robot = skill_goal._fleet_robot(args.robot_id)
         env = tc.env_of(ROOT, profile, args.robot_id)
-        config = None if args.no_llm else lc.load_config(os.environ, ROOT / ".env")
+        config = None if args.no_llm else llm_chain(os.environ, ROOT)
     except (fleet.FleetError, lc.LlmError, ValueError, OSError) as exc:
         print(f"a13_console.py: {exc}", file=sys.stderr)
         return 2
@@ -530,7 +531,7 @@ def main(argv=None):
         print(line, flush=True)
 
     say(f"{skill_goal.evidence_label(robot)}: {args.robot_id}; LLM "
-        f"{'configured (' + config.model + ')' if config else 'not used: the deterministic parser'}; log {log_path}")
+        f"{'configured (' + config.describe() + ')' if config else 'not used: the deterministic parser'}; log {log_path}")
     console = Console(args.robot_id, profile, env, report=lambda: read_report(args.robot_id),
                       runner=goal_runner(args.robot_id, say), llm=lc.LlmClient(config, log=llm_record),
                       lines=StdinLines(), say=say, log_path=log_path, tty=sys.stdin.isatty())

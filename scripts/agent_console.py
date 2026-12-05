@@ -99,16 +99,19 @@ def step_line(rec):
     """One printed line of an attempt-log record the operator follows live; None for the others."""
     kind = rec.get("kind")
     if kind == "agent_setup":
-        model = rec.get("model")
-        return (f"  agent: {'model ' + model if model else 'no model configured: the deterministic policy (fallback)'}"
-                f"; tools {', '.join(rec.get('tools', []))}; goal: {rec.get('goal')}")
+        model = rec.get("model")   # B4.1: the endpoint chain, "name (model) > ..." in the order tried
+        who = f"endpoints {model}" if model else "no model configured: the deterministic policy (fallback)"
+        return f"  agent: {who}; tools {', '.join(rec.get('tools', []))}; goal: {rec.get('goal')}"
     if kind == "agent_step":
         result = rec.get("result") or {}
         if "refused" in result:
             shown = f"REFUSED {result['refused']}: {result.get('message', '')}"
         else:
             shown = _short(result)
-        return f"  {rec['k']:>2} [{rec['source']}] {rec['tool']} {_short(rec.get('args') or {}, 90)} -> {_short(shown)}"
+        llm = rec.get("llm") or {}
+        by = (f" {llm['endpoint']}: {llm.get('model')}" if rec["source"] == "model" and llm.get("endpoint") else "")
+        return (f"  {rec['k']:>2} [{rec['source']}{by}] {rec['tool']} {_short(rec.get('args') or {}, 90)} -> "
+                f"{_short(shown)}")
     if kind == "agent_switch":
         return f"  !! switched to {rec.get('to')} at step {rec.get('step')}: {rec.get('why')}"
     if kind == "agent_end":

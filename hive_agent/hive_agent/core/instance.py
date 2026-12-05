@@ -661,15 +661,25 @@ def skill_table(root, robot_id, profile, body, environ):
     from hive_agent.skills import base, registry
 
     try:
-        config = llm.load_config(environ, Path(root) / ".env")
+        config = llm_chain(environ, root)
     except llm.LlmError as exc:
         print(f"instance {robot_id}: LLM configuration refused ({exc}); recoveries use the deterministic fallback",
               file=sys.stderr)
         config = None
-    print(f"instance {robot_id}: LLM {'configured: model ' + config.model if config else 'not configured'}",
+    print(f"instance {robot_id}: LLM {'configured: endpoints ' + config.describe() if config else 'not configured'}",
           flush=True)
     env = base.SkillEnv(robot_id=robot_id, body=body, profile=profile, root=Path(root), llm_config=config)
     return registry.table(env)
+
+
+def llm_chain(environ, root):
+    """B4.1: the model endpoint chain (hive_agent.llm.client.load_config) from the environment or <root>/.env, with
+    the policy wait agent.llm_wait_max_s; None when no endpoint is set, LlmError for a malformed setting."""
+    from hive_agent.llm import client as llm
+    from hive_agent.policy import load_policy, policy_path
+
+    return llm.load_config(environ, Path(root) / ".env",
+                           wait_max_s=load_policy(policy_path(root)).value("agent.llm_wait_max_s"))
 
 
 def _serve(args, root, profile, body, log_dir, environ, lease=False):

@@ -117,6 +117,18 @@ def test_steps_are_printed_from_the_attempt_log(tmp_path):
     assert tail.new_lines()[0]["kind"] == "agent_end"
 
 
+def test_a_model_step_names_the_endpoint_and_the_model_it_reported():
+    """B4.1: a step answered by another endpoint of the chain is never shown as the first endpoint's model."""
+    step = {"kind": "agent_step", "k": 3, "source": "model", "tool": "scan", "args": {}, "result": {"looks": 8},
+            "llm": {"endpoint": "groq", "model": "openai/gpt-oss-120b", "latency_ms": 900.0}}
+    assert ac.step_line(step).startswith("   3 [model groq: openai/gpt-oss-120b] scan {} ->")
+    switched = {**step, "source": "fallback", "llm": {"endpoint": "arc", "model": "gpt-oss-120b", "switched": True}}
+    assert ac.step_line(switched).startswith("   3 [fallback] scan {} ->")   # the model's reply was not taken
+    setup = {"kind": "agent_setup", "model": "arc (gpt-oss-120b) > groq (openai/gpt-oss-120b)", "tools": ["look"],
+             "goal": "find the red box"}
+    assert "agent: endpoints arc (gpt-oss-120b) > groq (openai/gpt-oss-120b);" in ac.step_line(setup)
+
+
 def test_an_agent_goal_gets_as_long_as_one_envelope_allows():
     """The user, 2026-12-04: no fixed time limit of ours for the agent. The goal's timeout_s (the skill's bound + the
     console's margin) is the envelope's maximum, and the request line names the agent's budget."""

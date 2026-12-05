@@ -278,7 +278,7 @@ async def run_agent(skill, env, ctx, params):
     model = model_client(env, limits, log.llm)
     log.write("agent_setup", mode=mode, goal=goal, query=query, limits=limits.as_dict(),
               sources=[list(s) for s in limits.sources], tools=tools.names(tool_list),
-              model=None if model is None else env.llm_config.model)
+              model=None if model is None else model.chain.describe())
 
     async def verifier(detection_id, det, stop_m, q):
         return await verify(runtime, limits, query or q, detection_id, det, stop_m)
