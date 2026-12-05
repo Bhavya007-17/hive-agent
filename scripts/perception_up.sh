@@ -5,11 +5,12 @@
 # (hive_car_stack/behavior_node.py: /hive/behavior/start, /hive/behavior/cancel, /hive/behavior/state), each in a
 # process group of its own (perception_down.sh stops the behaviour node first).
 #
-#   scripts/perception_up.sh <robot_id> [--backend NAME --weights W]
+#   scripts/perception_up.sh <robot_id> [--backend NAME --weights W] [--vlm MODEL|none]
 #
 # The node first sets the camera driver's runtime parameters of robots/driver/<robot_id>.yaml for this profile
 # (desktop: the B1 RealSense profile and align_depth; rule 4), logged in its log, then serves /hive/perception/detect
-# and /hive/perception/track and publishes /hive/perception/state.
+# and /hive/perception/track and publishes /hive/perception/state; /hive/perception/describe answers with a vision
+# model's words about a look's frame (desktop: the machine's Ollama; none on the laptop; --vlm MODEL | none).
 # Refused, before anything starts, when: the parameters do not build (scripts/perception_params.py: no camera or
 # depth, an unknown fact, the emulated detector off the laptop, no desktop detector chosen), a perception node this
 # script started for the robot is alive (runs/perception/<robot_id>.env), or the domain already has a
@@ -30,7 +31,7 @@ HIVE_WS="${HIVE_WS:-$HOME/hive_ws}"
 READY_TIMEOUT_S="${HIVE_PERCEPTION_READY_TIMEOUT_S:-120}"
 say() { echo "[perception] $*"; }
 fail() { echo "PERCEPTION: FAIL"; exit 1; }
-[ "$#" -ge 1 ] && [ "${1#-}" = "$1" ] || { echo "usage: perception_up.sh <robot_id> [--backend B --weights W]" >&2; exit 2; }
+[ "$#" -ge 1 ] && [ "${1#-}" = "$1" ] || { echo "usage: perception_up.sh <robot_id> [--backend B --weights W] [--vlm MODEL|none]" >&2; exit 2; }
 ROBOT="$1"; shift
 extra=("$@")
 cd "$ROOT" || fail
@@ -128,7 +129,7 @@ printf 'PERCEPTION_PGID=%s\nVO_PGID=%s\nBEHAVIOR_PGID=%s\nPERCEPTION_ROBOT=%s\nP
   "$PGID" "$VO_PGID" "$BEHAVIOR_PGID" "$ROBOT" "$OUT" "$ROS_DOMAIN_ID" >"$CURRENT"
 say "started (pgid $PGID, log $OUT/node.log; vo pgid $VO_PGID, $OUT/vo.log; behaviour pgid $BEHAVIOR_PGID, $OUT/behavior.log)"
 if msg="$(probe ready "$PGID" "$READY_TIMEOUT_S")" && bmsg="$(probe behavior "$BEHAVIOR_PGID" 30)"; then
-  grep -E "driver:|detector" "$OUT/node.log" | sed 's/^/[perception]   /'
+  grep -E "driver:|detector|vision model" "$OUT/node.log" | sed 's/^/[perception]   /'
   say "$msg"
   say "$bmsg"
   echo "PERCEPTION: UP"

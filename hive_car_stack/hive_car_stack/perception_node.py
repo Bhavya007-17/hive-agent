@@ -15,6 +15,12 @@ camera driver's runtime parameters of the params' `driver` block in order (rcl_i
                                           args_json {"query": "red box"} -> ok, result_json (hive.perception-detect.v1)
                  /hive/perception/track   hive_interfaces/srv/FleetControl: command "start" args_json {"id": "d3-0"}
                                           | command "stop" -> ok, result_json (the track state)
+                 /hive/perception/describe  hive_interfaces/srv/FleetControl: command "describe", args_json
+                                          {"query": "red box", "id_prefix": "d3"} (both optional) -> ok, result_json
+                                          (hive.perception-describe.v1: a vision model's words about that detect
+                                          answer's colour frame, else the newest; text None and error when there
+                                          is no model or it failed). On a node and executor of their own, in a
+                                          thread of their own: the model's second never holds up the frames
 
 The logic is hive_agent.perception.core (pure). A refused request answers ok false with {"error": ...}.
 """
@@ -30,6 +36,8 @@ from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 
 NODE_NAME = "hive_perception"
+DESCRIBE_NODE_NAME = "hive_perception_describe"
+DESCRIBE_ARGS = ("query", "id_prefix")
 SENSOR_QOS = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
                         durability=DurabilityPolicy.VOLATILE)
 # B3: the relay offers RELIABLE (keep last 5): it then matches a reliable reader as well as a best-effort one (rtabmap's
@@ -130,7 +138,7 @@ def apply_driver(node, driver, log) -> bool:
 
 
 class PerceptionNode:
-    def __init__(self, params, core, node):
+    def __init__(self, params, core, node, describe_node=None):
         from hive_interfaces.srv import FleetControl
         from sensor_msgs.msg import CameraInfo, Image
         from std_msgs.msg import String
@@ -156,6 +164,8 @@ class PerceptionNode:
                 node.create_subscription(OdomInfo, vo["odom_info"], self._on_vo, SENSOR_QOS)
         node.create_service(FleetControl, services["detect"], self._on_detect)
         node.create_service(FleetControl, services["track"], self._on_track)
+        if describe_node is not None and services.get("describe"):   # a vision model's second, off the frame executor
+            describe_node.create_service(FleetControl, services["describe"], self._on_describe)
         self._new = threading.Event()
         self._stop = threading.Event()
         self._worker = threading.Thread(target=self._run, name="perception", daemon=True)
@@ -242,6 +252,23 @@ class PerceptionNode:
             f"{result['latency_ms']} ms [{result['backend']}{' EMULATED' if result['emulated'] else ''}]")
         return self._answer(response, True, result)
 
+    def _on_describe(self, request, response):
+        try:
+            if request.command != "describe":
+                raise ValueError(f"command must be 'describe', got {request.command!r}")
+            args = self._args(request)
+            unknown = sorted(set(args) - set(DESCRIBE_ARGS))
+            if unknown:
+                raise ValueError(f"unknown args {unknown}: describe takes {', '.join(DESCRIBE_ARGS)}")
+            result = self.core.describe(args.get("query"), args.get("id_prefix"))
+        except Exception as exc:
+            return self._answer(response, False, {"error": f"{type(exc).__name__}: {exc}"})
+        said = (result["text"] or "")[:160].replace("\n", " | ")
+        self.node.get_logger().info(
+            f"describe {result['id_prefix'] or 'newest'} frame {result['frame_stamp']}: {result['latency_ms']} ms "
+            f"[{result['model']}] {said or 'NO SCENE: ' + str(result['error'])}")
+        return self._answer(response, True, result)
+
     def _on_track(self, request, response):
         try:
             if request.command == "start":
@@ -262,6 +289,34 @@ def make_detector(params):
     return make(b["name"], params["profile"], weights=b.get("weights"), min_score=b.get("min_score"),
                 text_score=b.get("text_score"), min_area_px=b.get("min_area_px"), s_min=b.get("s_min"),
                 device="cuda")
+
+
+def make_vlm(params):
+    """The vision model of params' vlm block (describe.OllamaVlm), None without one."""
+    v = params.get("vlm")
+    if not v:
+        return None
+    from hive_agent.perception.describe import OllamaVlm
+    return OllamaVlm(v["model"], v["url"], timeout_s=v["timeout_s"], max_tokens=v["max_tokens"], num_ctx=v["num_ctx"],
+                     keep_alive_s=v["keep_alive_s"])
+
+
+def warm_vlm(core, timeout_s, log):
+    """Load the vision model before the first look needs it (a cold load takes seconds); a failure is logged only:
+    every description reports its own error."""
+    t0 = time.monotonic()
+    ok, why = core.warm_scene_model(timeout_s)
+    log(f"vision model {core.vlm.model}: {'ready' if ok else 'NOT ready: ' + str(why)} after "
+        f"{time.monotonic() - t0:.2f} s")
+
+
+def spin_quietly(executor, log):
+    try:
+        executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    except Exception as exc:  # noqa: BLE001 - the frames' executor and the other services go on
+        log(f"describe executor stopped: {type(exc).__name__}: {exc}")
 
 
 def main(argv=None):
@@ -292,16 +347,30 @@ def main(argv=None):
     image = params["image"]
     detector.detect(np.zeros((image["height"], image["width"], 3), np.uint8), "object")   # load / warm the model
     log(f"detector ready in {time.monotonic() - t0:.2f} s")
-    core = PerceptionCore(params, detector)
-    perception = PerceptionNode(params, core, node)
+    vlm = make_vlm(params)
+    log(f"vision model {vlm.model} at {vlm.url} (scene descriptions: a hint, not a measurement; policy "
+        f"perception.describe.*)" if vlm is not None else "vision model: none on this profile (no scene descriptions)")
+    core = PerceptionCore(params, detector, vlm=vlm)
+    describe_node = rclpy.create_node(DESCRIBE_NODE_NAME) if params["services"].get("describe") else None
+    perception = PerceptionNode(params, core, node, describe_node)
     # One thread (B2, measured on the desktop over Fast DDS): a bare subscriber received colour and aligned depth at
     # 15 Hz each (age 0.10-0.14 s) with a single-threaded executor and at about 4.3 Hz with MultiThreadedExecutor(6).
     # A detect (10-140 ms) runs inline; best-effort depth-1 subscriptions keep the newest frame meanwhile. The
     # tracker and the state run on the node's worker thread.
     executor = SingleThreadedExecutor()
     executor.add_node(node)
+    describe_executor = None
+    if describe_node is not None:   # its own executor and thread: a description never holds up the frames
+        describe_executor = SingleThreadedExecutor()
+        describe_executor.add_node(describe_node)
+        threading.Thread(target=spin_quietly, args=(describe_executor, node.get_logger().error), name="describe",
+                         daemon=True).start()
+    if vlm is not None:
+        threading.Thread(target=warm_vlm, args=(core, params["vlm"]["warm_timeout_s"], log), name="vlm-warm",
+                         daemon=True).start()
     perception.start()   # rclpy's own SIGINT / SIGTERM handlers end executor.spin()
-    log(f"up: {params['topics']['state']}, {params['services']['detect']}, {params['services']['track']}; colour "
+    log(f"up: {params['topics']['state']}, {params['services']['detect']}, {params['services']['track']}"
+        f"{', ' + params['services']['describe'] if describe_node is not None else ''}; colour "
         f"{params['topics']['color']}, depth {params['topics']['depth']}, info {params['topics']['info']}")
     try:
         executor.spin()
@@ -309,6 +378,9 @@ def main(argv=None):
         pass
     finally:
         perception.stop()
+        if describe_executor is not None:
+            describe_executor.shutdown(timeout_sec=1.0)
+            describe_node.destroy_node()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

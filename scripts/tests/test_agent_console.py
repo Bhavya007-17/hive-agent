@@ -129,6 +129,27 @@ def test_a_model_step_names_the_endpoint_and_the_model_it_reported():
     assert "agent: endpoints arc (gpt-oss-120b) > groq (openai/gpt-oss-120b);" in ac.step_line(setup)
 
 
+def test_a_looks_scene_is_printed_on_its_own_line_labelled_a_description():
+    words = "In front: a white wall, touching.\nLeft: open floor."
+    look = {"kind": "agent_step", "k": 2, "source": "model", "tool": "look", "args": {},
+            "result": {"detections": [], "scene": {"model": "qwen3-vl:4b-instruct", "frame_stamp": 1733.5,
+                                                   "text": words, "latency_ms": 1430.0}}}
+    first, scene = ac.step_line(look).split("\n")
+    assert first.startswith("   2 [model] look {} ->") and "scene" not in first and "white wall" not in first
+    assert scene == ("       scene (vision model qwen3-vl:4b-instruct, a description, not a measurement; frame "
+                     "1733.5): In front: a white wall, touching. Left: open floor.")
+    none = {**look, "result": {"detections": [], "scene": {"absent": "the perception node runs no vision model"}}}
+    assert ac.step_line(none).split("\n")[1] == "       scene: none (the perception node runs no vision model)"
+    scan = {**look, "tool": "scan", "result": {"looks": 2, "scenes": [
+        {"heading_deg": 0.0, "model": "m", "frame_stamp": 1.0, "text": "a"},
+        {"heading_deg": 90.0, "model": "m", "frame_stamp": 2.0, "absent": "no answer within 6 s"}]}}
+    lines = ac.step_line(scan).split("\n")
+    assert lines[1].startswith("       scene at 0 deg (vision model m,") and lines[1].endswith(": a")
+    assert lines[2] == "       scene at 90 deg: none (no answer within 6 s)"
+    plain = {**look, "result": {"looks": 8}}
+    assert "\n" not in ac.step_line(plain)
+
+
 def test_an_agent_goal_gets_as_long_as_one_envelope_allows():
     """The user, 2026-12-04: no fixed time limit of ours for the agent. The goal's timeout_s (the skill's bound + the
     console's margin) is the envelope's maximum, and the request line names the agent's budget."""

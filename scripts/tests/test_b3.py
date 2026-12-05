@@ -88,7 +88,9 @@ def test_instance_service_allowlist_follows_the_primitive():
                                                "/hive/behavior/cancel": "hive_interfaces/srv/FleetControl",
                                                # B4: the agent's look and approach (agent/runtime.py SERVICES)
                                                "/hive/perception/detect": "hive_interfaces/srv/FleetControl",
-                                               "/hive/perception/track": "hive_interfaces/srv/FleetControl"}
+                                               "/hive/perception/track": "hive_interfaces/srv/FleetControl",
+                                               # the look's scene description (a vision model's words)
+                                               "/hive/perception/describe": "hive_interfaces/srv/FleetControl"}
     assert instance.service_allowlist(lidar) == {}
 
 

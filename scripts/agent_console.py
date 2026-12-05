@@ -51,6 +51,7 @@ FIND_VERB = re.compile(r"^\s*(?:please\s+)?(?:find|look\s+for|where\s+is|where's
 ARTICLES = ("the", "a", "an", "my", "some", "any")
 RUN_LINE = re.compile(r"^reset: run (\S+)")
 SHOW_MAX = 220
+SCENE_KEYS = ("scene", "scenes")   # a look's / scan's scene description: printed on lines of their own
 
 
 class ConsoleError(Exception):
@@ -95,6 +96,23 @@ def _short(value, limit=SHOW_MAX):
     return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
+def scene_lines(result):
+    """The scene of a look (scene) or a scan (scenes, one per heading), each on a line of its own, labelled: a vision
+    model's words, not a measurement. Nothing for a step without one."""
+    views = ([result["scene"]] if isinstance(result.get("scene"), dict) else []) + \
+        [v for v in (result.get("scenes") or []) if isinstance(v, dict)]
+    out = []
+    for v in views:
+        at = f" at {v['heading_deg']:g} deg" if isinstance(v.get("heading_deg"), (int, float)) else ""
+        if v.get("text"):
+            words = " ".join(str(v["text"]).split())
+            out.append(f"\n       scene{at} (vision model {v.get('model')}, a description, not a measurement; frame "
+                       f"{v.get('frame_stamp')}): {words}")
+        elif v.get("absent"):
+            out.append(f"\n       scene{at}: none ({_short(v['absent'], 120)})")
+    return out
+
+
 def step_line(rec):
     """One printed line of an attempt-log record the operator follows live; None for the others."""
     kind = rec.get("kind")
@@ -107,11 +125,11 @@ def step_line(rec):
         if "refused" in result:
             shown = f"REFUSED {result['refused']}: {result.get('message', '')}"
         else:
-            shown = _short(result)
+            shown = _short({k: v for k, v in result.items() if k not in SCENE_KEYS})
         llm = rec.get("llm") or {}
         by = (f" {llm['endpoint']}: {llm.get('model')}" if rec["source"] == "model" and llm.get("endpoint") else "")
         return (f"  {rec['k']:>2} [{rec['source']}{by}] {rec['tool']} {_short(rec.get('args') or {}, 90)} -> "
-                f"{_short(shown)}")
+                f"{_short(shown)}" + "".join(scene_lines(result)))
     if kind == "agent_switch":
         return f"  !! switched to {rec.get('to')} at step {rec.get('step')}: {rec.get('why')}"
     if kind == "agent_end":

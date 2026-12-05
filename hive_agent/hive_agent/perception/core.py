@@ -17,6 +17,10 @@ stamp; the colour frame, the depth used and an annotated copy are saved under ru
 start(id): a detection of the last DETECTIONS_KEEP detect answers seeds the tracker on that answer's frame; each
 processed frame updates it; every reseed_s the detector runs the track's query on the newest frame and re-seeds it
 (track.Tracker.reseed). While tracking, state carries the box, its range and bearing at frame rate.
+
+describe(query, id_prefix): a vision model's words about the colour frame of that detect answer (id_prefix), else
+the newest pair's (describe.describe_frame: a hint, never a measurement); state's scene_model names the model, None
+without one. One description at a time; the frames and the detector are never held while the model answers.
 """
 from __future__ import annotations
 
@@ -29,7 +33,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import color, pipeline
+from . import color, describe as scene, pipeline
 from .depth import Intrinsics, bearing_deg, box_depth, depth_to_metres, xyz_cam
 from .track import Tracker
 
@@ -60,8 +64,10 @@ def config_of(params: dict) -> pipeline.Config:
 
 
 class PerceptionCore:
-    def __init__(self, params: dict, detector, *, clock=time.time, rng=None):
+    def __init__(self, params: dict, detector, *, clock=time.time, rng=None, vlm=None):
         self.params, self.detector, self.clock = params, detector, clock
+        self.vlm = vlm                      # describe.OllamaVlm (or a test's fake); None: no scene descriptions
+        self._describing = threading.Lock()  # one description at a time (the model's GPU)
         self.cfg = config_of(params)
         self.rng = rng if rng is not None else np.random.default_rng(0)
         image = params["image"]
@@ -191,7 +197,7 @@ class PerceptionCore:
                "backend": b["name"], "emulated": b["emulated"], "fps": fps, "unpaired_frames": unpaired,
                "frame_stamp": None, "frame_age_s": None, "pair_skew_s": None, "error": None,
                "floor": None, "sanity": None, "free": None, "corridor_clear_m": None, "track": self.track_state(),
-               "vo": self.vo_state(now)}
+               "vo": self.vo_state(now), "scene_model": getattr(self.vlm, "model", None)}
         error = self.registration_error()
         if pair is None:
             out["error"] = error or "no colour + depth pair yet"
@@ -256,6 +262,47 @@ class PerceptionCore:
                     cv2.LINE_AA)
         cv2.imwrite(f"{stem}.png", drawn)
         return f"{stem}.png"
+
+    # --- describe -----------------------------------------------------------------------------------------------
+
+    def describe(self, query=None, id_prefix=None) -> dict:
+        """hive.perception-describe.v1 of the colour frame detect answer id_prefix used (KeyError when it is not
+        among the last DETECTIONS_KEEP answers), else of the newest pair's colour frame, with robot_id and id_prefix.
+        No model, no frame, or a model that failed: text None and error says why (never an exception for that).
+        The answer is saved under runs_dir as <time>_<id_prefix | newest>.scene.json."""
+        if query is not None and not isinstance(query, str):
+            raise ValueError("query must be a string")
+        if id_prefix is not None:
+            with self._frames:
+                answer = self._answers.get(id_prefix)
+            if answer is None:
+                raise KeyError(f"no detect answer {id_prefix!r} among the last {DETECTIONS_KEEP}")
+            rgb, stamp = answer[1], answer[3]
+        else:
+            pair, _ = self.newest_pair()
+            rgb, stamp = (None, None) if pair is None else (pair[1], pair[0])
+        why = (f"no vision model on this perception node (profile {self.params.get('profile')})" if self.vlm is None
+               else "no colour + depth pair yet" if rgb is None else None)
+        with self._describing:
+            result = scene.describe_frame(self.vlm, rgb, stamp, query, why_none=why)
+        result.update(robot_id=self.params["robot_id"], id_prefix=id_prefix)
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        name = f"{time.strftime('%Y%m%dT%H%M%S', time.gmtime(self.clock()))}_{id_prefix or 'newest'}.scene.json"
+        (self.out_dir / name).write_text(json.dumps(result, indent=1) + "\n")
+        return result
+
+    def warm_scene_model(self, timeout_s: float):
+        """(True, None) once the vision model answered one call on a black frame within timeout_s (it is loaded),
+        else (False, why). The node runs it once at start, so the first look does not wait for the load."""
+        if self.vlm is None:
+            return False, "no vision model"
+        black = np.zeros((self.size[1], self.size[0], 3), np.uint8)
+        with self._describing:
+            try:
+                self.vlm.describe(black, "Say ok.", timeout_s=timeout_s)
+            except Exception as exc:  # noqa: BLE001 - reported; each description reports its own error later
+                return False, f"{type(exc).__name__}: {exc}"[:scene.ERROR_MAX]
+        return True, None
 
     # --- track --------------------------------------------------------------------------------------------------
 

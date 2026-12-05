@@ -110,3 +110,9 @@ policy:
     track:
       reseed_s: {value: 1.0, why: "the detector re-seeds a followed object every second, so tracker drift lasts at most one second (Phase B2)"}
       min_iou: {value: 0.3, why: "a re-seed keeps the track only on a detection overlapping the tracked box by IoU >= 0.3; less is another object, and the track is lost (Phase B2)"}
+    describe:   # the scene describer: a local vision model's words about a look's frame, a hint for the planner (hive_agent/hive_agent/perception/describe.py)
+      timeout_s: {value: 6, why: "one scene description may take this long before the look goes on without it: qwen3-vl:4b-instruct answered a 424x240 frame in 1.43 s p50 / 1.49 s p90 on the desktop's GPU and 3.0-3.3 s when partly on the CPU beside the planner's qwen3:8b; 6 s stays under the agent's 10 s service call bound (act/agenticros.py Timeouts.service)"}
+      warm_timeout_s: {value: 60, why: "the node's one call at start that loads the vision model into GPU memory: qwen3-vl:4b-instruct loaded in 2.2 s from the page cache, gemma3:4b took 17.8 s cold, the larger models longer; a load still running after 60 s is logged and every look then reports its own error"}
+      max_tokens: {value: 160, why: "a description is cut at 160 tokens (about 110 words): the chosen prompt's answers ran 54-60 tokens on the desktop's saved frames, and each token is about 10 ms of every look"}
+      num_ctx: {value: 2048, why: "the vision model's context: a 424x240 frame and the prompt take about 1240 tokens in Qwen3-VL, the answer at most max_tokens; 2048 holds them and keeps the KV cache smaller than the server's 12288 default, GPU memory the detector and the planner's model share"}
+      keep_alive_s: {value: -1, why: "-1 keeps the vision model loaded between looks (Ollama keep_alive), as the desktop's Ollama holds the planner's model: a reload costs 2-18 s, more than a look should wait; Ollama still unloads it when another model needs the GPU"}

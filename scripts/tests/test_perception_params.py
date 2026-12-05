@@ -122,3 +122,42 @@ def test_desktop_without_a_backend_runs_the_detector_the_bench_chose(root):
     doc = pp.build(root, "camera_01", "desktop")
     assert (doc["backend"]["name"], doc["backend"]["weights"]) == ("yolo_world", "yolov8s-worldv2.pt")
     assert doc["backend"]["emulated"] is False
+
+
+# ---------------------------------------------------------------- the scene describer (vision model)
+
+
+@pytest.mark.parametrize("vlm", ["", "two words", 7])
+def test_a_bad_vision_model_id_is_refused(root, vlm):
+    with pytest.raises(pp.PerceptionParamsError, match="--vlm must be an Ollama model id"):
+        pp.build(root, "camera_01", "desktop", vlm=vlm)
+
+
+def test_a_vision_model_without_its_policy_bounds_is_refused(root, tmp_path, capsys):
+    policy = root / "arena" / "policy.yaml"
+    policy.write_text(policy.read_text(encoding="utf-8").replace("      timeout_s: {value: 6,", "      timeout_x: {value: 6,"),
+                      encoding="utf-8")
+    with pytest.raises(pp.PerceptionParamsError, match="perception.describe.timeout_s"):
+        pp.build(root, "camera_01", "desktop")
+    assert pp.main(["--root", str(root), "check", "camera_01"], {"HIVE_FLEET": "desktop"}) == 1
+    assert "REFUSED" in capsys.readouterr().err
+    assert pp.build(root, "camera_01", "desktop", vlm="none")["vlm"] is None   # off: no bounds needed
+
+
+def test_desktop_describes_with_the_chosen_local_model_and_the_policy_bounds(root):
+    doc = pp.build(root, "camera_01", "desktop")
+    v = doc["vlm"]
+    assert (v["backend"], v["model"], v["url"]) == ("ollama", pp.DESKTOP_VLM["model"], "http://127.0.0.1:11434")
+    assert (v["timeout_s"], v["warm_timeout_s"], v["max_tokens"], v["num_ctx"], v["keep_alive_s"]) == (6, 60, 160, 2048,
+                                                                                                    -1)
+    assert v["policy"] == list(pp.VLM_POLICY.values()) and set(v["policy"]) <= set(doc["policy"])
+    assert doc["services"]["describe"] == "/hive/perception/describe"
+    assert v["timeout_s"] < 10.0          # under the agent's service call bound (act/agenticros.py Timeouts.service)
+
+
+def test_the_laptop_has_no_vision_model_unless_asked_and_none_turns_it_off(root):
+    assert pp.build(root, "camera_01", "laptop")["vlm"] is None
+    asked = pp.build(root, "camera_01", "laptop", vlm="moondream")
+    assert asked["vlm"]["model"] == "moondream"
+    assert pp.build(root, "camera_01", "desktop", vlm="none")["vlm"] is None
+    assert pp.build(root, "camera_01", "laptop")["services"]["describe"] == "/hive/perception/describe"

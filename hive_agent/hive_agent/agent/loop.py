@@ -7,7 +7,8 @@ budget ends it.
 Each turn: refresh the sensors (runtime.refresh), then ask for one call: the model (llm/client.py call_tools: the
 system prompt holds the body summary, the goal and the rules; the turn's message holds the goal, elapsed time vs the
 budget, the odometry pose, the last result, the query's detections, free space by sector, the visited cells and
-headings, and the last steps), or the deterministic policy (fallback.py) when no model is configured or after its two
+headings, the last steps, and the latest look's scene: a vision model's words about its frame, labelled a description,
+not a measurement), or the deterministic policy (fallback.py) when no model is configured or after its two
 invalid replies (one call_tools: a reply and its repair), labelled fallback from then on. safety.check judges the
 call; a refusal is the step's result (the loop goes on). Otherwise the runtime runs it and returns what the sensors
 measured. finish runs the verifier on fresh sensor data: passed is the only success; failed is a result, the loop
@@ -29,6 +30,7 @@ from .world import World
 MODEL, FALLBACK = "model", "fallback"
 FOUND, NOT_FOUND, ABORTED, UNVERIFIED = "found", "not_found", "aborted", "unverified"
 RESULT_TEXT_MAX = 900
+SCENE_KEYS = ("scene", "scenes")   # a look's / scan's scene: shown once, under the observation's scene
 
 SYSTEM_RULES = (
     "You are the agent of one robot. You reach the goal by calling exactly one tool per reply. The robot's code checks "
@@ -43,7 +45,10 @@ SYSTEM_RULES = (
     "can still be; the longest clearance is often where the camera already looked. Scan again there. A larger scan "
     "step_deg (up to scan_step_max_deg in Limits, the camera's field of view) takes fewer looks. Every step takes time "
     "(the history says how long each took): plan your steps against time_budget_s. A refused call says why: choose "
-    "another. Stay within the time, path and radius budgets; give_up when the goal cannot be reached."
+    "another. Stay within the time, path and radius budgets; give_up when the goal cannot be reached. 'scene' is a "
+    "vision model's description of the latest look's camera frame (or each scan heading's): a hint about walls, open "
+    "floor and objects for choosing where to look or go next, not a measurement; distances and clearances come from "
+    "free_space and detections, and only a detection id can be approached or finished."
 )
 
 
@@ -65,6 +70,29 @@ class LoopResult:
 def _short(value, limit=RESULT_TEXT_MAX):
     text = json.dumps(value, sort_keys=True, default=str)
     return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def for_model(outcome):
+    """A step's outcome as the model reads it in last and history: without its scene (shown under scene)."""
+    return {k: v for k, v in outcome.items() if k not in SCENE_KEYS} if isinstance(outcome, dict) else outcome
+
+
+def scene_view(world):
+    """The observation's scene: the latest look's or scan's descriptions, labelled (a vision model's words, not a
+    measurement), with the step that took them and whether the robot moved since; {absent, step} when none of its
+    views had one; None before any look."""
+    s = world.scene
+    if s is None:
+        return None
+    said = [v for v in s["views"] if v.get("text")]
+    if not said:
+        why = next((v.get("absent") for v in reversed(s["views"]) if v.get("absent")), "no description")
+        return {"absent": why, "step": s["step"]}
+    models = ", ".join(sorted({str(v.get("model")) for v in said}))
+    return {"what": f"scene (vision model {models}: a description, not a measurement)", "step": s["step"],
+            "moved_since": s["moved_since"],
+            "views": [{"heading_deg": v.get("heading_deg"), "frame": v.get("frame_stamp"), "text": v["text"]}
+                      for v in said]}
 
 
 def free_summary(snap, limits, group_deg=10.0):
@@ -115,20 +143,20 @@ class AgentLoop:
                                              "heading_deg", "xy", "step")} | {"current": d["id"] in w.current}
                 for d in w.detections.values()][-12:]
         history = [f"{s[0]} [{s[1]}] {s[2]}({_short(s[3], 120)}) {w.step_s.get(s[0], 0.0):g} s -> "
-                   f"{_short(s[4], 200)}" for s in w.steps[-self.limits.history_steps:]]
+                   f"{_short(for_model(s[4]), 200)}" for s in w.steps[-self.limits.history_steps:]]
+        last = None if self.last is None else for_model(self.last[2])
         return {
             "goal": self.goal, "object_query": self.query, "step": k, "max_steps": self.limits.max_steps,
             "elapsed_s": round(self.clock() - self.t0, 1), "time_budget_s": self.limits.time_budget_s,
             "path_m": round(w.path_m, 3), "path_budget_m": self.limits.path_budget_m, "radius_m": self.limits.radius_m,
             "pose_vo": None if snap.pose is None else {**snap.pose.as_dict(w.start), "vo_ok": snap.vo_ok},
             "last": None if self.last is None else {"tool": self.last[0], "args": self.last[1],
-                                                    "result": json.loads(_short(self.last[2], 2000))
-                                                    if len(_short(self.last[2], 2000)) < 2000 else
-                                                    _short(self.last[2])},
+                                                    "result": json.loads(_short(last, 2000))
+                                                    if len(_short(last, 2000)) < 2000 else _short(last)},
             "detections": dets, "free_space": free_summary(snap, self.limits),
             "visited": w.visited_summary(), "scanned_here": w.scan_near() is not None,
             "explore_leads": fallback_policy.leads(w, self.limits), "history": history,
-            "sensor_problems": list(snap.problems),
+            "sensor_problems": list(snap.problems), "scene": scene_view(w),
         }
 
     # ------------------------------------------------------------------------------------------------ decide
@@ -292,6 +320,9 @@ class AgentLoop:
         if self.world.pose is not None:
             self.world.looked(math.degrees(self.world.pose.yaw))
         self.world.saw(out.get("detections_raw", []), k)
+        if out.get("scene") is not None:
+            self.world.described([{"heading_deg": None if self.world.pose is None else
+                                   round(math.degrees(self.world.pose.yaw), 1), **out["scene"]}], k)
         out.pop("pose", None)
         out.pop("detections_raw", None)
 
@@ -311,3 +342,5 @@ class AgentLoop:
             w.saw(entry.get("detections_raw", []), k)
         if headings and start is not None:
             w.scan_from(start, headings, None if w.pose is None else (w.pose.x, w.pose.y))
+        if out.get("scenes"):
+            w.described(out["scenes"], k)

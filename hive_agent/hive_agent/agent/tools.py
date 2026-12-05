@@ -70,9 +70,12 @@ def build(caps, primitives, limits, mode=FIND) -> list:
     tools = [
         ("look", f"Take one fresh look without moving: detect {what} in a new camera frame (each detection: id, "
                  "bearing_deg, range_m from depth, its colour and whether it passes the query's colour check) and read "
-                 "free space ahead by bearing sector from depth.", _obj(dict(query))),
+                 "free space ahead by bearing sector from depth. With a vision model on the robot it also returns the "
+                 "scene: the model's words about the same frame (walls, open floor, objects; a hint, not a "
+                 "measurement).", _obj(dict(query))),
         ("scan", f"Turn in place through a full circle in steps of step_deg, looking after each step; stops early, "
-                 f"facing it, once {what} passes the check. Returns each heading's clearance and detections.",
+                 f"facing it, once {what} passes the check. Returns each heading's clearance and detections, and "
+                 f"its scene description when the robot has a vision model.",
          _obj({"step_deg": _num(lim.scan_step_min_deg, lim.scan_step_max_deg, "degrees per step"), **query},
               ["step_deg"])),
         ("turn", f"Turn by deg degrees (counter-clockwise positive), closed loop on visual odometry. It pivots on "

@@ -106,6 +106,13 @@ class World:
     step_cells: dict = field(default_factory=dict)     # k -> the cell the robot was in when step k was decided
     step_s: dict = field(default_factory=dict)         # k -> seconds step k took, its decision included
     stop_m: float | None = None                        # the stop distance of the last approach
+    scene: dict | None = None                          # the latest look's or scan's scene: {step, views, moved_since}
+
+    def described(self, views: list, step: int) -> None:
+        """The scene of the latest look (one view) or scan (one per heading): each view a vision model's words
+        {heading_deg, model, frame_stamp, text} or {absent: why}. A hint for the model's prompt only: nothing that
+        decides (safety, the verifier, the fallback) reads it."""
+        self.scene = {"step": step, "views": list(views), "moved_since": False}
 
     def cell_of_step(self, k: int):
         return self.step_cells.get(k)
@@ -184,8 +191,11 @@ class World:
         self.approach_from = None if self.pose is None else (self.path_m, math.degrees(self.pose.yaw), tol_deg)
 
     def moved(self) -> None:
-        """Any motion: detections of earlier looks are no longer current (bearings and ranges changed)."""
+        """Any motion: detections of earlier looks are no longer current (bearings and ranges changed), nor is the
+        latest scene (it says so)."""
         self.current = ()
+        if self.scene is not None:
+            self.scene = {**self.scene, "moved_since": True}
 
     def saw(self, dets: list, step: int) -> tuple:
         """Record the detections of one look at the current pose (ids from the perception node); they become the

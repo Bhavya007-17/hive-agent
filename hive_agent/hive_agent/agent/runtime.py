@@ -1,7 +1,9 @@
 """The agent's tools on a camera robot (B4), only through the car's AgenticROS server (the instance's client):
 
     refresh()                    ros2_subscribe_once /hive/perception/state, /hive/behavior/state, /hive/vo/odom
-    look(query)                  ros2_service_call /hive/perception/detect (a new frame), then refresh
+    look(query)                  ros2_service_call /hive/perception/detect (a new frame), then refresh and, when the
+                                 perception state names a scene_model, /hive/perception/describe of that frame: the
+                                 look's scene, a vision model's words (a hint, never a measurement) or why it has none
     scan(step_deg, query)        looks and closed-loop turns (act/behavior.py) through a full circle; stops facing
                                  the object once a detection passes the query
     turn(deg) / drive(m)         act/behavior.run turn / drive (the behaviour node: VO closed loop, depth bumper)
@@ -31,11 +33,12 @@ from hive_agent.calib import frames
 from .world import Pose, Snapshot
 
 PERCEPTION_STATE = "/hive/perception/state"
-DETECT, TRACK = "/hive/perception/detect", "/hive/perception/track"
+DETECT, TRACK, DESCRIBE = "/hive/perception/detect", "/hive/perception/track", "/hive/perception/describe"
 VO_ODOM = "/hive/vo/odom"
 GUARD_STATE = "/hive/guard_state"
 STRING, ODOMETRY, FLEET_CONTROL = "std_msgs/msg/String", "nav_msgs/msg/Odometry", "hive_interfaces/srv/FleetControl"
-SERVICES = {DETECT: FLEET_CONTROL, TRACK: FLEET_CONTROL}   # the perception node's (the client's allowlist, B4)
+SERVICES = {DETECT: FLEET_CONTROL, TRACK: FLEET_CONTROL,   # the perception node's (the client's allowlist, B4)
+            DESCRIBE: FLEET_CONTROL}                        # the look's scene description
 LOST_COVARIANCE = 9999.0
 READ_MS = 2000
 STILL_WAIT_S = 3.0
@@ -125,6 +128,37 @@ class CarRuntime:
             raise RuntimeError(f"detect {query!r} refused: {body.get('error', body)}"[:300])
         return body
 
+    async def describe(self, query, id_prefix=None):
+        """One hive.perception-describe.v1 answer: a vision model's words about the colour frame of detect answer
+        id_prefix, else the newest frame. RuntimeError when the node refuses the request."""
+        args = {key: value for key, value in (("query", query), ("id_prefix", id_prefix)) if value}
+        result = await self.car.service(DESCRIBE, FLEET_CONTROL, {"command": "describe",
+                                                                  "args_json": json.dumps(args)})
+        ok, body = _fc_body(result)
+        if not ok:
+            raise RuntimeError(f"describe refused: {body.get('error', body)}"[:300])
+        return body
+
+    async def _scene(self, query, id_prefix):
+        """The look's scene: {model, frame_stamp, text, latency_ms} or, without a description, {absent: why} (and the
+        model and frame when known). Asked only when the latest perception state names a scene_model; a failure is
+        the absence's reason, never the look's."""
+        model = ((self.last.perception or {}) if self.last is not None else {}).get("scene_model")
+        if not model:
+            return {"absent": "the perception node runs no vision model"}
+        try:
+            body = await self.describe(query, id_prefix)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the look goes on without its hint
+            return {"model": model, "absent": f"{type(exc).__name__}: {exc}"[:200]}
+        model = body.get("model") or model
+        if not body.get("text"):
+            return {"model": model, "frame_stamp": body.get("frame_stamp"),
+                    "absent": str(body.get("error") or "the model gave no text")[:200]}
+        return {"model": model, "frame_stamp": body.get("frame_stamp"), "text": body["text"],
+                "latency_ms": body.get("latency_ms")}
+
     @staticmethod
     def _dets(body):
         out = []
@@ -143,6 +177,7 @@ class CarRuntime:
     async def look(self, query):
         out = {}
         raw = []
+        prefix = None
         if query:
             try:
                 body = await self.detect(query)
@@ -152,12 +187,13 @@ class CarRuntime:
                 out["detect_error"] = str(exc)[:300]
             else:
                 raw = self._dets(body)
+                prefix = body.get("id_prefix")
                 out.update(frame_stamp=body.get("frame_stamp"), image=body.get("image"),
                            detector=body.get("backend"), emulated=body.get("emulated"))
-        snap = await self.refresh()
+        snap, scene = await asyncio.gather(self.refresh(), self._scene(query, prefix))
         from .loop import free_summary
         out.update(detections=[self._show(d) for d in raw], free_space=free_summary(snap, self.limits),
-                   pose=snap.pose, detections_raw=raw)
+                   pose=snap.pose, detections_raw=raw, scene=scene)
         return out
 
     # --------------------------------------------------------------------------------------------------- moves
@@ -252,7 +288,7 @@ class CarRuntime:
                             "detections_raw": look.get("detections_raw", []),
                             "heading_deg": None if look.get("pose") is None else
                             round(math.degrees(look["pose"].yaw), 1), "passing": passing,
-                            "detect_error": look.get("detect_error")})
+                            "detect_error": look.get("detect_error"), "scene": look.get("scene")})
             if passing:
                 found = passing[0]
                 break
@@ -264,9 +300,10 @@ class CarRuntime:
         shown = [{"heading_deg": e["heading_deg"], "clear_m": e["clear_m"], "passing": e["passing"],
                   **({"detect_error": e["detect_error"]} if e["detect_error"] else {})} for e in entries]
         last_dets = [self._show(d) for d in entries[-1]["detections_raw"]] if entries else []
+        scenes = [{"heading_deg": e["heading_deg"], **e["scene"]} for e in entries if e.get("scene")]
         return {"status": "found" if found else ("stopped" if reason else "complete"), "step_deg": round(step, 2),
                 "looks": len(entries), "headings": shown, "found": found, "detections_now": last_dets,
-                **({"reason": reason} if reason else {}), "entries": entries}
+                **({"reason": reason} if reason else {}), "scenes": scenes, "entries": entries}
 
     async def explore(self, heading_deg, max_m):
         snap = self.last if self.last is not None else await self.refresh()

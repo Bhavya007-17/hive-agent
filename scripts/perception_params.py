@@ -16,9 +16,12 @@ profile that has one, robots/driver/<id>.yaml (the camera driver's runtime param
     detector    the profile's backend: laptop emulated_color (labelled emulated), desktop the backend chosen by
                 scripts/detector_bench.py (DECISIONS B2); --backend / --weights override it. The desktop refuses
                 emulated_color.
+    vlm         the vision model that describes a look's frame for the planner (a hint, never a measurement;
+                hive_agent/perception/describe.py): desktop DESKTOP_VLM on the machine's Ollama, laptop none;
+                --vlm MODEL overrides it, --vlm none turns it off. Its bounds are policy perception.describe.*
 
-    python3 scripts/perception_params.py [--root DIR] build <robot_id> --out DIR [--backend B] [--weights W]
-    python3 scripts/perception_params.py [--root DIR] check <robot_id> [--backend B] [--weights W]
+    python3 scripts/perception_params.py [--root DIR] build <robot_id> --out DIR [--backend B] [--weights W] [--vlm M]
+    python3 scripts/perception_params.py [--root DIR] check <robot_id> [--backend B] [--weights W] [--vlm M]
 
 Refused (exit 1, nothing written): a robot without a camera and a depth sensor, a fact the node needs unknown on
 the profile, a depth encoding other than 16UC1 / 32FC1, the emulated detector off the laptop, a desktop with no
@@ -41,6 +44,7 @@ DRIVER_SCHEMA = "hive.driver-params.v1"
 STATE_TOPIC = "/hive/perception/state"
 DETECT_SERVICE = "/hive/perception/detect"
 TRACK_SERVICE = "/hive/perception/track"
+DESCRIBE_SERVICE = "/hive/perception/describe"
 SERVICE_TYPE = "hive_interfaces/srv/FleetControl"   # command + args_json -> ok + result_json (DECISIONS B2)
 VO_NODE = "hive_vo"                                  # B3: rtabmap_odom rgbd_odometry on the agent machine
 VO_ODOM_TOPIC, VO_INFO_TOPIC = "/hive/vo/odom", "/hive/vo/odom_info"
@@ -60,6 +64,17 @@ DEPTH_ENCODINGS = ("16UC1", "32FC1")
 # The desktop's detector, chosen by measurement (scripts/detector_bench.py, DECISIONS B2): on 32 real frame pairs
 # YOLO-World v2 s had the most strategy-A hits (20, tied with yoloe-11s) at the lowest latency (7.2 ms).
 DESKTOP_BACKEND = {"backend": "yolo_world", "weights": "yolov8s-worldv2.pt"}
+# The desktop's scene describer, chosen by measurement on saved real frames of the camera car (DECISIONS): a local
+# open-source vision-language model served by the machine's Ollama (it runs beside the frames, never through
+# rosbridge). The laptop profile has none (VLM_PROFILES).
+DESKTOP_VLM = {"model": "qwen3-vl:4b-instruct", "url": "http://127.0.0.1:11434"}
+VLM_PROFILES = ("desktop",)
+VLM_OFF = "none"
+VLM_POLICY = {   # vlm field -> policy key
+    "timeout_s": "perception.describe.timeout_s", "warm_timeout_s": "perception.describe.warm_timeout_s",
+    "max_tokens": "perception.describe.max_tokens", "num_ctx": "perception.describe.num_ctx",
+    "keep_alive_s": "perception.describe.keep_alive_s",
+}
 NEEDED = ("camera.topic", "camera.type", "camera.frame_id", "camera.width", "camera.height", "camera.encoding",
           "camera.rate_hz", "depth.registered_topic", "depth.registered_info_topic", "depth.encoding")
 POLICY = {   # Config field -> policy key
@@ -150,9 +165,29 @@ def _backend(profile, backend, weights, policy):
     return out
 
 
-def build(root, robot_id, profile, backend=None, weights=None, with_detector=True):
+def _vlm(profile, vlm, policy):
+    """The vlm block: {backend, model, url, <VLM_POLICY fields>, policy} or None (none on this profile, or vlm
+    "none"). vlm None takes the profile's default."""
+    if vlm is None:
+        if profile not in VLM_PROFILES:
+            return None
+        vlm = DESKTOP_VLM["model"]
+    if not isinstance(vlm, str) or not vlm.strip() or any(c.isspace() for c in vlm.strip()):
+        raise PerceptionParamsError(f"--vlm must be an Ollama model id or {VLM_OFF!r}, got {vlm!r}")
+    if vlm.strip() == VLM_OFF:
+        return None
+    try:
+        bounds = {field: policy.value(key) for field, key in VLM_POLICY.items()}
+    except KeyError as exc:
+        raise PerceptionParamsError(f"the vision model's bounds: {exc.args[0]}") from exc
+    return {"backend": "ollama", "model": vlm.strip(), "url": DESKTOP_VLM["url"], **bounds,
+            "policy": list(VLM_POLICY.values())}
+
+
+def build(root, robot_id, profile, backend=None, weights=None, with_detector=True, vlm=None):
     """hive.perception-params.v1 of one robot. Raises PerceptionParamsError. with_detector False (capture and bench
-    tools): no detector block ("backend": None), so the desktop builds before its detector is chosen."""
+    tools): no detector block ("backend": None), so the desktop builds before its detector is chosen. vlm: an
+    Ollama model id, "none", or None for the profile's (module doc)."""
     root = Path(root)
     try:
         loaded = body.load(root / "robots", robot_id, profile)
@@ -180,15 +215,18 @@ def build(root, robot_id, profile, backend=None, weights=None, with_detector=Tru
     config["width_m"] = width["value"]
     # the floor fit's camera height (B3): the body's camera.mount_z_m when known (self-measured on the desktop)
     config["floor_expected_height_m"] = (facts.get("camera.mount_z_m") or {}).get("value")
+    vlm_block = _vlm(profile, vlm, policy)
     return {
         "schema": SCHEMA, "robot_id": robot_id, "profile": profile,
         "topics": {"color": value("camera.topic"), "depth": value("depth.registered_topic"),
                    "info": value("depth.registered_info_topic"), "state": STATE_TOPIC},
-        "services": {"detect": DETECT_SERVICE, "track": TRACK_SERVICE, "type": SERVICE_TYPE},
+        "services": {"detect": DETECT_SERVICE, "track": TRACK_SERVICE, "describe": DESCRIBE_SERVICE,
+                     "type": SERVICE_TYPE},
         "image": {"frame_id": value("camera.frame_id"), "width": value("camera.width"),
                   "height": value("camera.height"), "encoding": value("camera.encoding"),
                   "rate_hz": value("camera.rate_hz"), "depth_encoding": value("depth.encoding")},
         "backend": _backend(profile, backend, weights, policy) if with_detector else None,
+        "vlm": vlm_block,
         "tracker": {"kind": TRACKER_KIND, "reseed_s": policy.value("perception.track.reseed_s"),
                     "min_iou": policy.value("perception.track.min_iou")},
         "state_hz": policy.value("perception.state_hz"),
@@ -199,7 +237,8 @@ def build(root, robot_id, profile, backend=None, weights=None, with_detector=Tru
         "policy": {key: policy.value(key) for key in list(POLICY.values()) + ["perception.state_hz",
                                                                                "perception.track.reseed_s",
                                                                                "perception.track.min_iou",
-                                                                               "behavior.vo_stale_periods"]},
+                                                                               "behavior.vo_stale_periods"]
+                   + (list(VLM_POLICY.values()) if vlm_block else [])},
         "vo": {"node": VO_NODE, "frame_id": value("camera.frame_id"), "odom_frame_id": VO_ODOM_FRAME,
                "rgb": RELAY["color"], "depth": RELAY["depth"], "info": RELAY["info"], "relay": dict(RELAY),
                "odom": VO_ODOM_TOPIC, "odom_info": VO_INFO_TOPIC,
@@ -236,6 +275,7 @@ def _parser():
     for p in (b, c):
         p.add_argument("--backend")
         p.add_argument("--weights")
+        p.add_argument("--vlm", help=f"the Ollama vision model id that describes a look's frame, or {VLM_OFF!r}")
     return parser
 
 
@@ -245,7 +285,7 @@ def main(argv=None, environ=None):
     root = Path(args.root)
     try:
         profile = fleet.resolve_profile(environ, root / ".env")
-        doc = build(root, args.robot_id, profile, args.backend, args.weights)
+        doc = build(root, args.robot_id, profile, args.backend, args.weights, vlm=args.vlm)
     except (fleet.FleetError, PerceptionParamsError) as exc:
         print(f"perception_params.py: REFUSED: {exc}", file=sys.stderr)
         return 1
@@ -259,6 +299,7 @@ def main(argv=None, environ=None):
     b = doc["backend"]
     print(f"perception_params.py: {args.robot_id} ({profile}): wrote {out / 'perception-params.json'}; detector "
           f"{b['name']}{' (EMULATED)' if b['emulated'] else ''}{' ' + b['weights'] if b['weights'] else ''}; "
+          f"vision model {doc['vlm']['model'] if doc['vlm'] else 'none'}; "
           f"driver steps {len(doc['driver']['steps']) if doc['driver'] else 0}")
     return 0
 
