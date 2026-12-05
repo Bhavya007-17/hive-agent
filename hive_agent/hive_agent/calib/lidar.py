@@ -47,14 +47,47 @@ def displacement(ref, now):
     return (c * dx + s * dy, -s * dx + c * dy, wrap(a1 - a0))
 
 
-def clearance(ranges, range_min, range_max, reach_m):
-    """(clear_m, nearest_m, beams): the nearest valid return less reach_m; (None, None, 0) without a valid return."""
+def clearance(ranges, range_min, range_max, reach_m, mask=None):
+    """(clear_m, nearest_m, beams): the nearest valid return less reach_m, the beams in mask (the robot's own
+    returns, self_mask) left out; (None, None, 0) without a valid return."""
     r = np.asarray(ranges, dtype=float)
     valid = np.isfinite(r) & (r >= range_min) & (r <= range_max)
+    if mask is not None:
+        valid &= ~np.asarray(mask, dtype=bool)
     if not valid.any():
         return None, None, 0
     nearest = float(r[valid].min())
     return nearest - reach_m, nearest, int(valid.sum())
+
+
+def self_mask(scans, range_min, range_max, reach_m, min_share=0.5):
+    """(mask, medians): the beams (and their neighbours) that return in at least min_share of the scans of a
+    standing robot nearer than reach_m, the farthest point of its own body from the lidar: the robot's own
+    returns (a post, a cable). self_moved() refuses them once the robot moved and they did not stay put."""
+    stack = np.array([np.asarray(s, dtype=float) for s in scans])
+    valid = np.isfinite(stack) & (stack >= range_min) & (stack <= range_max)
+    share = valid.mean(axis=0)
+    med = np.full(stack.shape[1], np.inf)
+    seen = valid.any(axis=0)
+    med[seen] = np.nanmedian(np.where(valid, stack, np.nan)[:, seen], axis=0)
+    core = (share >= min_share) & (med < reach_m)
+    mask = core | np.roll(core, 1) | np.roll(core, -1)
+    return mask, med
+
+
+def self_moved(mask, medians, ranges, range_min, range_max, tol_m):
+    """[(beam, start_m, now_m)] of the masked beams whose return now lies nearer than reach and differs from the
+    start's median of the beam and its neighbours by more than tol_m: a near return that moved with respect to
+    the lidar is not the robot."""
+    r = np.asarray(ranges, dtype=float)
+    valid = np.isfinite(r) & (r >= range_min) & (r <= range_max)
+    out = []
+    n = len(r)
+    for i in np.nonzero(np.asarray(mask, dtype=bool) & valid)[0]:
+        ref = [medians[(i + k) % n] for k in (-1, 0, 1) if np.isfinite(medians[(i + k) % n])]
+        if ref and min(abs(r[i] - m) for m in ref) > tol_m:
+            out.append((int(i), float(min(ref, key=lambda m: abs(r[i] - m))), float(r[i])))
+    return out
 
 
 def _rot(a):
@@ -208,6 +241,30 @@ def cad_lidar(xml_text, kind="lidar"):
     x, y, _ = poses[named[0]]
     track = abs(poses[wheels[0]][1] - poses[wheels[1]][1])
     return named[0], (round(x - ax, 4), round(y - ay, 4)), cad_ahead_sign(x, ax), round(track, 4)
+
+
+def cad_reach(xml_text, length_m, width_m, kind="lidar"):
+    """The farthest point of the body's footprint from the lidar, from the CAD: the footprint runs from the wheels'
+    rear (their centre less the largest cylinder radius of a wheel link) forward body.length_m, +- width_m / 2
+    about the wheels' midline; the lidar at its link. Declared geometry, direction free (no mount yaw needed)."""
+    import xml.etree.ElementTree as ET
+    poses, types = urdf_xy(xml_text)
+    wheels = [n for n, t in types.items() if t == "continuous"]
+    root = ET.fromstring(xml_text)
+    radii = []
+    for link in root.findall("link"):
+        if link.get("name") in wheels:
+            radii += [float(c.get("radius")) for c in link.iter("cylinder")]
+    if len(wheels) != 2 or not radii:
+        raise MountError("the URDF's wheels (2 continuous joints with cylinders) are not there")
+    rear = min(poses[w][0] for w in wheels) - max(radii)
+    mid_y = sum(poses[w][1] for w in wheels) / 2
+    named = [n for n in poses if kind in n and n in types]
+    if len(named) != 1:
+        raise MountError(f"the URDF has {len(named)} links named after {kind!r}: {named}")
+    lx, ly, _ = poses[named[0]]
+    corners = [(x, mid_y + s * width_m / 2) for x in (rear, rear + length_m) for s in (1, -1)]
+    return round(max(math.hypot(x - lx, y - ly) for x, y in corners), 4)
 
 
 def cad_ahead_sign(lidar_x_m, axle_x_m):

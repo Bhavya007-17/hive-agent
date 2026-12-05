@@ -99,6 +99,32 @@ def test_cad_lidar_of_the_real_urdf():
     assert x == pytest.approx(0.195) and y == pytest.approx(0.007)
 
 
+def test_cad_reach_of_the_real_urdf():
+    from pathlib import Path
+    urdf = Path(__file__).resolve().parents[2] / "hive_description" / "urdf" / "hive_lidar_car.urdf"
+    # rear at -0.1575 (wheels -0.125 less 0.0325), front -0.1575 + 0.2635 = 0.106, y +-0.0835; lidar (0.07, 0.007)
+    assert cl.cad_reach(urdf.read_text(), 0.2635, 0.167) == pytest.approx(math.hypot(0.2275, 0.0905), abs=1e-4)
+
+
+def test_self_mask_and_moved():
+    rng = np.random.default_rng(0)
+    scans = []
+    for _ in range(10):
+        r = np.full(360, 1.0) + rng.normal(0, 0.003, 360)
+        r[100:110] = 0.13 + rng.normal(0, 0.002, 10)   # the robot's own post
+        r[200] = 0.20 if rng.random() < 0.3 else np.inf  # an intermittent near return: not persistent
+        scans.append(r)
+    mask, med = cl.self_mask(scans, 0.05, 12.0, 0.245)
+    assert mask[100:110].all() and mask[99] and mask[110] and not mask[200] and mask.sum() == 12
+    clear, nearest, _ = cl.clearance(scans[0], 0.05, 12.0, 0.245, mask)
+    assert nearest > 0.9 and clear == pytest.approx(nearest - 0.245)
+    still = scans[0].copy()
+    assert cl.self_moved(mask, med, still, 0.05, 12.0, 0.03) == []
+    moved = still.copy()
+    moved[104] = 0.30            # that near return moved away: not the robot
+    assert [b for b, _, _ in cl.self_moved(mask, med, moved, 0.05, 12.0, 0.03)] == [104]
+
+
 def test_cad_lidar_refuses():
     two_roots = '<robot name="r"><link name="a"/><link name="b"/></robot>'
     with pytest.raises(cl.MountError, match="root links"):

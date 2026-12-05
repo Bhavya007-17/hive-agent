@@ -90,6 +90,17 @@ def lidar_config(root, robot_id, profile, now=None):
                                   policy.value("calibration.max_age_h"), now, required=overlay.LIDAR_REQUIRED_KEYS)
     yaw_hint = _value(base, f"{sid}.mount_yaw_rad")
     cad = None
+    diag = math.hypot(got["length_m"], got["width_m"])
+    # the body's reach from the lidar (the farthest footprint point): the CAD's when the body cites one, else on a
+    # profile that knows the mount (the laptop's emulated body, its footprint centred on the axle midpoint) from it,
+    # else the footprint diagonal (the lidar may sit at a corner)
+    mx, my = _value(base, f"{sid}.mount_x_m"), _value(base, f"{sid}.mount_y_m")
+    if mx is not None and my is not None:
+        reach = max(math.hypot(sx * got["length_m"] / 2 - mx, sy * got["width_m"] / 2 - my)
+                    for sx in (1, -1) for sy in (1, -1))
+        reach_src = f"the profile's {sid}.mount_x/y_m and the footprint centred on the axle midpoint"
+    else:
+        reach, reach_src = diag, "the footprint diagonal"
     if yaw_hint is None:
         urdf = cited_urdf(root, robot_id)
         if urdf is None:
@@ -98,12 +109,14 @@ def lidar_config(root, robot_id, profile, now=None):
         link, xy, ahead, track = cl.cad_lidar(urdf.read_text(encoding="utf-8"), kind="lidar")
         cad = {"urdf": str(urdf.relative_to(root)), "link": link, "from_axle_m": list(xy), "ahead_sign": ahead,
                "track_m": track}
+        reach = cl.cad_reach(urdf.read_text(encoding="utf-8"), got["length_m"], got["width_m"], kind="lidar")
+        reach_src = f"the CAD {cad['urdf']} (the wheels' rear + body.length_m, body.width_m, the lidar link)"
     return {"robot_id": robot_id, "profile": profile, "body_digest": base.digest, "calibrated": due is None,
             "due": due, "sensor": sid, "caps": {"v_max_mps": float(body.safety["v_max_mps"]),
                                                 "w_max_radps": float(body.safety["w_max_radps"])},
             "wheel_base_m": got["wheel_base_m"], "lidar": {k: got[k] for k in ("topic", "frame_id", "rate_hz",
                                                                                 "range_min_m", "range_max_m")},
-            "reach_m": round(math.hypot(got["length_m"], got["width_m"]), 4), "yaw_hint": yaw_hint, "cad": cad,
+            "reach_m": round(reach, 4), "reach_source": reach_src, "yaw_hint": yaw_hint, "cad": cad,
             # the pivot wheel's place: the CAD's track (the real car), else the drive's wheel base, which is the
             # laptop emulator's kinematics (B5 DECISIONS: the car code's 0.2032 m is its mixing constant)
             "track_m": cad["track_m"] if cad else got["wheel_base_m"]}
@@ -183,6 +196,10 @@ class LidarProbe:
     def latest_scan(self):
         with self.lock:
             return self.scans[-1] if self.scans else None
+
+    def recent_scans(self, t):
+        with self.lock:
+            return [s[1] for s in self.scans if s[0] >= t]
 
     def scan_times(self):
         with self.lock:
@@ -282,7 +299,8 @@ class LidarCalibration(cb.Calibration):
         if time.monotonic() - recv > stale:
             return None, None, f"the newest scan is {time.monotonic() - recv:.2f} s old"
         meta = self.probe.scan_meta
-        clear, nearest, n = cl.clearance(ranges, meta["range_min"], meta["range_max"], self.lcfg["reach_m"])
+        clear, nearest, n = cl.clearance(ranges, meta["range_min"], meta["range_max"], self.lcfg["reach_m"],
+                                         getattr(self, "mask", None))
         if clear is None:
             return None, "lidar_all_round", "no valid return in the scan"
         return clear, "lidar_all_round", None
@@ -306,6 +324,15 @@ class LidarCalibration(cb.Calibration):
     def step(self, axis, cmd, name, T=None):
         rec = super().step(axis, cmd, name, T=T)
         self.records.append(rec)
+        scan, meta = self.probe.latest_scan(), self.probe.scan_meta
+        if scan is not None and getattr(self, "mask", None) is not None:
+            moved = cl.self_moved(self.mask, self.mask_med, scan[1], meta["range_min"], meta["range_max"],
+                                  self.p("calibration.self_tol_m"))
+            if moved:
+                raise cb.Refused(f"step {name}: {len(moved)} near returns taken for the robot's own moved with respect "
+                                 f"to the lidar (beam, start m, now m: {moved[:4]}), beyond calibration.self_tol_m "
+                                 f"{self.p('calibration.self_tol_m'):g} m (policy): something stands within the body's "
+                                 "reach; no overlay is written")
         return rec
 
     # --- phases
@@ -318,10 +345,21 @@ class LidarCalibration(cb.Calibration):
         if len(times) < 2:
             raise cb.Refused(f"no scans on {self.lcfg['lidar']['topic']}")
         rate = (len(times) - 1) / (times[-1] - times[0])
-        self.files = {"lidar": self.save("lidar.json", {"rate_hz_observed": round(rate, 3), "meta": self.probe.scan_meta,
-                                                        "rate_hz_body": self.lcfg["lidar"]["rate_hz"]})}
+        scans = self.probe.recent_scans(t0)
+        meta = self.probe.scan_meta
+        self.mask, self.mask_med = cl.self_mask(scans, meta["range_min"], meta["range_max"], self.lcfg["reach_m"],
+                                                self.p("calibration.self_share"))
+        own = [i for i in range(len(self.mask)) if self.mask[i]]
+        self.files = {"lidar": self.save("lidar.json", {
+            "rate_hz_observed": round(rate, 3), "meta": meta, "rate_hz_body": self.lcfg["lidar"]["rate_hz"],
+            "reach_m": self.lcfg["reach_m"], "reach_source": self.lcfg["reach_source"], "self_beams": own,
+            "self_ranges": {str(i): round(float(self.mask_med[i]), 4) for i in own
+                            if math.isfinite(self.mask_med[i])}, "scans": len(scans)})}
         say(f"  scans at {rate:.2f} Hz (body {self.lcfg['lidar']['rate_hz']:g}); reach {self.lcfg['reach_m']:g} m "
-            "(footprint diagonal)")
+            f"({self.lcfg['reach_source']})")
+        near = sorted(round(float(self.mask_med[i]), 3) for i in own if math.isfinite(self.mask_med[i]))
+        say(f"  the robot's own returns: {len(own)} beams persistently nearer than the reach (ranges "
+            f"{near[:1] + near[-1:] if near else []} m); left out of the room, refused if they move")
 
     def ramp(self, axis):
         found, data = super().ramp(axis)
