@@ -25,7 +25,7 @@ CAR_PARAMS_PY = REPO / "scripts" / "car_params.py"
 ROBOT_IDS = ("camera_01", "lidar_01", "gripper_01")
 LAPTOP = {"HIVE_FLEET": "laptop"}
 FLOOR = "deadband.wheel_start_mps"
-CAPS = {"v_max_mps": 0.3, "w_max_radps": 2.0}
+CAPS = {"v_max_mps": 0.3, "w_max_radps": 2.5}
 COMMISSIONED_FLOOR = {"value": 0.15, "evidence": "emulated"}  # the deadband block of robots/<id>.emulated.yaml
 
 
@@ -284,12 +284,12 @@ def test_floor_above_the_speed_cap_refused(tmp_path, monkeypatch):
 
 
 def test_floor_whose_pure_spin_exceeds_the_turn_cap_refused(tmp_path, monkeypatch):
-    patch_facts(monkeypatch, floor_fact(0.25))
+    patch_facts(monkeypatch, floor_fact(0.29))
     params = car_params.resolve(copy_root(tmp_path), "lidar_01", "laptop")
     with pytest.raises(car_params.CarParamsError) as excinfo:
         car_params.guard_params(params)
     print("REJECTED: " + str(excinfo.value))
-    assert "2 * 0.25 / 0.2032 = 2.461 rad/s, above w_max_radps 2.0" in str(excinfo.value)
+    assert "2 * 0.29 / 0.2032 = 2.854 rad/s, above w_max_radps 2.5" in str(excinfo.value)
 
 
 def test_car_without_a_base_has_no_guard(tmp_path, monkeypatch):
@@ -541,7 +541,7 @@ def test_real_cars_resolve(robot_id):
 def test_real_cars_guard_params(robot_id):
     doc = car_params.guard_params(car_params.resolve(REPO, robot_id, "laptop"))
     assert doc == {"schema": "hive.guard-params.v1", "robot_id": robot_id, "cmd_vel_topic": "/cmd_vel",
-                   "v_max_mps": 0.3, "w_max_radps": 2.0, "wheel_base_m": 0.2032, "wheel_start_mps": 0.15}
+                   "v_max_mps": 0.3, "w_max_radps": 2.5, "wheel_base_m": 0.2032, "wheel_start_mps": 0.15}
     assert g2_accepted(doc).robot_id == robot_id
 
 

@@ -31,7 +31,7 @@ EXCLUDED = ("drive_base", "publish_topic", "navigate_to_place", "measure_depth",
 ALLOWLIST = ["gripper_set", "list_topics", "subscribe_once", "take_snapshot", "timed_move"]
 NAV = ["nav_goal", "path_check", "save_map"]  # A6: only a body with localization slam
 TRACKED_NAV = ["nav_goal", "path_check"]  # A10: a tracked body has no map of its own to save
-SAFETY = {"maxAngularVelocity": 2.0, "maxLinearVelocity": 0.3}
+SAFETY = {"maxAngularVelocity": 2.5, "maxLinearVelocity": 0.3}
 # A6: the laptop arena's boundary (arena/arena.laptop.yaml); the SLAM map frame is the arena frame (A10: a tracked
 # car's map frame is its observer's)
 FENCE = {"xMax": 4.0, "xMin": 0.0, "yMax": 3.0, "yMin": 0.0}
@@ -373,7 +373,7 @@ def test_kind_and_safety_come_from_the_body(tmp_path):
     edit_yaml(root / "robots" / "lidar_01.yaml", lambda d: {**d, "agenticros": {**d["agenticros"], "kind": "amr"},
                                                             "safety": {**d["safety"], "v_max_mps": 0.25}})
     robot = generated("lidar_01", root)["robots"][0]
-    assert robot["kind"] == "amr" and robot["safety"] == {"maxAngularVelocity": 2.0, "maxLinearVelocity": 0.25,
+    assert robot["kind"] == "amr" and robot["safety"] == {"maxAngularVelocity": 2.5, "maxLinearVelocity": 0.25,
                                                           "workspaceLimits": FENCE}
     assert generated("camera_01", root)["robots"][0]["safety"] == SAFETY
 

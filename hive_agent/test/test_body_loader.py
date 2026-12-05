@@ -605,7 +605,7 @@ def test_real_bodies_load_on_both_profiles(robot_id):
     assert tuple(laptop.skills) == skills
     assert all(laptop.unknown_requirements(s) == () == desktop.unknown_requirements(s) for s in skills)
     assert laptop.kind == desktop.kind == "rover"
-    assert dict(laptop.safety) == {"v_max_mps": 0.3, "w_max_radps": 2.0}
+    assert dict(laptop.safety) == {"v_max_mps": 0.3, "w_max_radps": 2.5}
     assert laptop.digest != desktop.digest
     assert all(f.evidence_class in ("declared", "inferred", "unknown") for f in laptop.facts.values()
                if f.evidence_class != "emulated")

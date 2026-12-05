@@ -1389,7 +1389,7 @@ def test_real_body_file_has_the_specified_groups(robot_id):
         ["gripper_set", "list_topics", "subscribe_once", "take_snapshot", "timed_move"]
         + (["nav_goal", "path_check", "save_map"] if nav else ["nav_goal", "path_check"] if tracked else [])
         + (["behavior"] if "behavior" in data["primitives"] else []))}
-    assert {k: v for k, v in data["safety"].items() if k != "note"} == {"v_max_mps": 0.30, "w_max_radps": 2.0}
+    assert {k: v for k, v in data["safety"].items() if k != "note"} == {"v_max_mps": 0.30, "w_max_radps": 2.5}
     assert "policy of ours" in data["safety"]["note"] and "not a car property" in data["safety"]["note"]
 
 

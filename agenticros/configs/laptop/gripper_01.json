@@ -32,7 +32,7 @@
         "schema": "synapse.profile.v1"
       },
       "safety": {
-        "maxAngularVelocity": 2.0,
+        "maxAngularVelocity": 2.5,
         "maxLinearVelocity": 0.3,
         "workspaceLimits": {
           "xMax": 4.0,
@@ -49,7 +49,7 @@
     "url": "ws://127.0.0.1:9093"
   },
   "safety": {
-    "maxAngularVelocity": 2.0,
+    "maxAngularVelocity": 2.5,
     "maxLinearVelocity": 0.3
   },
   "skillPaths": [

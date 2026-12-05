@@ -7,7 +7,7 @@ policy:
   speed_caps:   # per morphology; the cmd guard reads each body's safety group, which must say the same (tested)
     wheeled_ground:
       v_max_mps: {value: 0.30, why: "the A1 speed cap every wheeled body carries today (robots/*.yaml safety, the deadband sweep range); the cmd guard enforces it"}
-      w_max_radps: {value: 2.0, why: "the A1 turn cap every wheeled body carries today (robots/*.yaml safety); the cmd guard enforces it"}
+      w_max_radps: {value: 2.5, why: "the turn cap every wheeled body carries (robots/*.yaml safety); the cmd guard enforces it. Raised from 2.0 by the user at the real camera car, 2026-12-05: after a power cycle its slowest turn command measured 2.014 rad/s (2.307 and 1.721 each way), so calibration found no turn level within 2.0"}
   depth_bumper:
     margin_m: {value: 0.02, why: "Set to 2 cm by the user at the real camera car on 2026-12-05 (B4 desktop gate: the field and the rover are small); was 0.05; clearance every skill keeps between the body's front and the nearest depth return ahead. Set to 5 cm by the user on 2026-12-04 (was 0.15 m: v_max x 0.5 s of frame age, from before the coast was self-measured; it left no room at the real camera car). The frame age and the coast are not in it: the behaviours and the agent's safety add the self-measured coast and what the robot moved since the frame (DECISIONS B4)"}
   approach:

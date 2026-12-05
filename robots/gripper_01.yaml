@@ -201,7 +201,7 @@ frames:
         map -> odom -> base_footprint in the car's domain
 safety:
   v_max_mps: 0.30
-  w_max_radps: 2.0
+  w_max_radps: 2.5
   note: "policy of ours (the A1 deadband sweep range), not a car property; was hive_car_stack/config/guard_caps.yaml"
 places:
   parked_at: {value: null, evidence: {class: unknown}}

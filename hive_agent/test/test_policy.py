@@ -116,7 +116,7 @@ def test_policy_path_is_one_file_for_both_profiles():
 
 B0_NUMBERS = {
     "speed_caps.wheeled_ground.v_max_mps": 0.30,
-    "speed_caps.wheeled_ground.w_max_radps": 2.0,
+    "speed_caps.wheeled_ground.w_max_radps": 2.5,
     "approach.stop_distance_m": 0.35,
     "mission.time_budget_s": 300,
     "mission.radius_m": 4.0,

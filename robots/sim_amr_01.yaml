@@ -239,7 +239,7 @@ frames:
       note: the DiffDrive odometry child frame (:207, :223 frame_id odom)
 safety:
   v_max_mps: 0.30
-  w_max_radps: 2.0
+  w_max_radps: 2.5
   note: "policy of ours (the A1 deadband sweep range, as for the cars), not a robot property"
 places:
   parked_at: {value: null, evidence: {class: unknown}}

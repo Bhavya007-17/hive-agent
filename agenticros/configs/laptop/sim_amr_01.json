@@ -33,7 +33,7 @@
         "schema": "synapse.profile.v1"
       },
       "safety": {
-        "maxAngularVelocity": 2.0,
+        "maxAngularVelocity": 2.5,
         "maxLinearVelocity": 0.3
       }
     }
@@ -44,7 +44,7 @@
     "url": "ws://127.0.0.1:9094"
   },
   "safety": {
-    "maxAngularVelocity": 2.0,
+    "maxAngularVelocity": 2.5,
     "maxLinearVelocity": 0.3
   },
   "skillPaths": [
