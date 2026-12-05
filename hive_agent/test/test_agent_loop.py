@@ -339,12 +339,15 @@ def test_each_history_line_says_how_long_its_step_took():
 
 def test_the_rules_tell_the_model_how_to_search_and_that_steps_cost_time():
     """B4 laptop gate run 9, b: the model drove off before its first scan, then chose a short-clearance heading over
-    a 3.5 m one toward space it had not seen. The rules say how to search; the model still chooses every call."""
+    a 3.5 m one toward space it had not seen. Run 11, b: told also to go "around the open end of something close", it
+    took a 0.6 m heading (a crate) over a 2.5 m one. The rules say how to search, and that a larger scan step takes
+    fewer looks; the model still chooses every call."""
     model = ScriptedModel(("give_up", {"reason": "test over"}))
     loop, _, _ = make_loop(Sim(BOUNDS), model)
     asyncio.run(loop.run())
     system = model.turns[0]["messages"][0]["content"]
-    for text in ("scan where you stand first", "not looked at yet", "behind it", "how long each took",
-                 "time_budget_s"):
+    for text in ("scan where you stand first", "longest clearance", "not looked at yet", "fewer looks",
+                 "scan_step_max_deg", "how long each took", "time_budget_s"):
         assert text in system, text
+    assert "open end" not in system
 

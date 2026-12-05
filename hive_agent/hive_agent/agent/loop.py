@@ -38,9 +38,10 @@ SYSTEM_RULES = (
     "keep going. Headings are degrees in the odometry frame (0 = where the robot faced at the start, counter-clockwise "
     "positive); bearings are degrees relative to the robot's current heading (positive = left). The object may be out "
     "of view at the start. To search: scan where you stand first (unless 'visited' shows a scan from this cell); then "
-    "pick, from the scan's clearances, a heading with long clearance toward space not looked at yet, or around the "
-    "open end of something close that may hide the object behind it; explore about 1 m that way and scan again. Every "
-    "step takes time (the history says how long each took): plan your steps against time_budget_s. A refused call "
+    "explore about 1 m along the heading with the longest clearance that leads to space not looked at yet, and scan "
+    "again there. A larger scan step_deg (up to scan_step_max_deg in Limits, the camera's field of view) takes fewer "
+    "looks. Every step takes time (the history says how long each took): plan your steps against time_budget_s. A "
+    "refused call "
     "says why: choose another. Stay within the time, path and radius budgets; give_up when the goal cannot be reached."
 )
 
