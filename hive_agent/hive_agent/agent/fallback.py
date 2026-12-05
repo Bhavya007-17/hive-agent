@@ -6,8 +6,9 @@ after two invalid replies, and labelled fallback wherever its steps are reported
 1. A passing detection of the latest look (nothing moved since): finish when it is within stop distance and centred
    (approach.stop_distance_m + range_tol_m, bearing_tol_deg; policy), else approach it at approach.stop_distance_m.
 2. After an approach or a failed finish: look (the object is checked on a fresh frame, never an old one).
-3. No room to turn (under agent.turn_room_m ahead of the front) while a reverse retraces the leg just driven: back
-   up as far as the turn room needs (safety.turn_room_back_m: the check that would refuse the turn).
+3. No room to turn (under agent.turn_room_m ahead of the front) while a reverse may back up (along the leg just
+   driven, else out of the corner, agent.escape_back_m): back up as far as the turn room needs
+   (safety.turn_room_back_m: the check that would refuse the turn).
 4. No scan started within one cell size (0.25 m) of here (a scan's own pivots move the robot, B3's turn pivots on
    one wheel): scan at scan.step_deg (policy).
 5. Otherwise explore toward the most open, least-visited heading of that scan: room (the scan's clearance

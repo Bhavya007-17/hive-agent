@@ -398,3 +398,17 @@ def test_each_turn_tells_the_model_whether_it_scanned_here():
     assert json.loads(model.turns[1]["messages"][1]["content"])["scanned_here"] is True
     assert "scanned_here" in model.turns[0]["messages"][0]["content"]
 
+
+
+def test_a_robot_whose_turn_crept_it_up_to_a_wall_backs_out_and_turns():
+    """B4 laptop gate run 12, b, in the sim: a leg toward the east bound, a turn that has room but whose pivot moves
+    the robot on toward the bound, then the next turn: refused until the robot backs out (escape), then turned."""
+    sim = Sim(BOUNDS, pose=(2.6, 1.0, 0.0))                     # the east bound 0.9 m ahead
+    model = ScriptedModel(("drive", {"m": 0.5}), ("turn", {"deg": 20}), ("turn", {"deg": 20}),
+                          ("drive", {"m": -0.15}), ("turn", {"deg": 20}), ("drive", {"m": -0.15}),
+                          ("give_up", {"reason": "test over"}))
+    loop, rt, log = make_loop(sim, model=model, pivot_room_m=PIVOT_M, turn_shift_m=0.15)
+    asyncio.run(loop.run())
+    assert outcomes(log)[:6] == [("drive", "succeeded"), ("turn", "succeeded"), ("turn", "no_turn_room"),
+                                 ("drive", "succeeded"), ("turn", "succeeded"), ("drive", "blind_reverse")], \
+        outcomes(log)

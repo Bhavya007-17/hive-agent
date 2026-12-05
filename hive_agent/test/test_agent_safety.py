@@ -180,3 +180,28 @@ def test_the_agent_has_its_own_time_budget_and_a_model_call_timeout():
     the other missions keep; each model call may take agent.llm_timeout_s."""
     assert LIM.time_budget_s == policy().value("agent.time_budget_s") > policy().value("mission.time_budget_s")
     assert LIM.llm_timeout_s == policy().value("agent.llm_timeout_s") > 30.0
+
+
+def test_a_robot_that_turned_near_an_obstacle_may_back_out_of_the_corner_once():
+    """B4 laptop gate run 12, b: an explore's turn pivoted the front to 0.20 m from a crate corner; the robot had
+    turned since its leg, so no reverse was allowed and turns were no longer held back; a scan's pivot took the front
+    to 0.10 m, every turn then stopped on the bumper and every reverse was refused: trapped. With less than
+    agent.turn_room_m ahead and no leg to retrace, a reverse may back out blind, at most agent.escape_back_m (policy)
+    in all since the last forward leg and no more than that leg; a turn is refused until it has."""
+    gap = 0.2
+    near = snapshot(clear_m=round(gap + LIM.front_offset_m, 3), pose=Pose(0.8, 0.0, math.radians(20.0)))
+    turned = world_at(pose=Pose(0.8, 0.0, math.radians(20.0)), last_forward_m=0.4, leg_yaw_deg=0.0)
+    back = max(LIM.min_drive_m, round(LIM.turn_room_m - gap, 2))
+    r = check("turn", {"deg": 45}, near, turned)
+    assert code(r) == "no_turn_room" and f"m={-back:.2f}" in r.message and "agent.escape_back_m" in r.message, r
+    assert check("drive", {"m": -back}, near, turned) is None
+    assert code(check("drive", {"m": -(LIM.escape_back_m + 0.05)}, near, turned)) == "blind_reverse"
+    turned.escape_used_m = LIM.escape_back_m                     # spent: the behaviour's bumper decides again
+    assert check("turn", {"deg": 45}, near, turned) is None
+    assert code(check("drive", {"m": -back}, near, turned)) == "blind_reverse"
+    start = world_at(pose=Pose(0.0, 0.0, math.radians(20.0)))  # no leg driven: nothing says behind is free
+    assert code(check("drive", {"m": -back}, near, start)) == "blind_reverse"
+    roomy = snapshot(clear_m=round(LIM.turn_room_m + 0.1 + LIM.front_offset_m, 3), pose=Pose(0.8, 0.0, 0.35))
+    assert code(check("drive", {"m": -back}, roomy, world_at(pose=Pose(0.8, 0.0, 0.35), last_forward_m=0.4,
+                                                              leg_yaw_deg=0.0))) == "blind_reverse"
+    assert LIM.escape_back_m == policy().value("agent.escape_back_m")

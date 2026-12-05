@@ -88,6 +88,7 @@ class World:
     last_forward_m: float = 0.0                        # what a reverse may retrace of the leg just driven forward
     leg_yaw_deg: float | None = None                   # that leg's heading (the first pose after it)
     leg_pending: bool = False                          # a leg just ended: the next pose gives its heading
+    escape_used_m: float = 0.0                         # blind back-up out of a corner since the last forward leg
     cells: dict = field(default_factory=dict)          # (i, j) -> first step it was visited
     looks: dict = field(default_factory=dict)          # (i, j) -> set of heading bins (deg) looked at
     scans: dict = field(default_factory=dict)          # (i, j) -> [(heading_deg, clear_m or None), ...]
@@ -149,10 +150,15 @@ class World:
         which the next pose gives."""
         self.last_forward_m = max(0.0, forward_m) if isinstance(forward_m, (int, float)) else 0.0
         self.leg_yaw_deg, self.leg_pending = None, self.last_forward_m > 0.0
+        if self.last_forward_m > 0.0:
+            self.escape_used_m = 0.0
 
-    def reversed(self, achieved_m) -> None:
-        """A reverse retraced |achieved_m| of the leg: the rest stays retraceable."""
+    def reversed(self, achieved_m, retrace_m=None) -> None:
+        """A reverse of |achieved_m|: what retrace_m allowed (None: all of it) retraced the leg, the rest was a blind
+        back-up out of a corner (escape_used_m); either way that much of the leg is behind the robot no more."""
         back = abs(achieved_m) if isinstance(achieved_m, (int, float)) else self.last_forward_m
+        along = back if retrace_m is None else min(back, retrace_m)
+        self.escape_used_m += back - along
         self.last_forward_m = max(0.0, self.last_forward_m - back)
 
     def moved(self) -> None:

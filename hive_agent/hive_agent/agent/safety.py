@@ -73,6 +73,7 @@ class Limits:
     history_steps: int         # policy agent.history_steps
     invalid_replies: int       # policy agent.invalid_replies
     llm_timeout_s: float = 30.0  # policy agent.llm_timeout_s: the most one model decision may take
+    escape_back_m: float = 0.0   # policy agent.escape_back_m: blind back-up out of a corner per forward leg
     sources: tuple = ()
 
     def forward_room(self, clear_m):
@@ -118,6 +119,7 @@ def limits_of(cfg: dict, policy, hfov_deg) -> Limits:
         perception_stale_s=p("behavior.bumper_stale_periods") / p("perception.state_hz"), basis=bumper["basis"],
         hfov_deg=scan_max, cell_m=p("agent.visited_cell_m"), history_steps=int(p("agent.history_steps")),
         invalid_replies=int(p("agent.invalid_replies")), llm_timeout_s=p("agent.llm_timeout_s"),
+        escape_back_m=p("agent.escape_back_m"),
         sources=(("policy", "mission.*, agent.*, approach.*, behavior.drive_tol_m / turn_tol_deg, scan.step_deg, "
                             "vantage.max_m, depth_bumper.margin_m (the skills' margin), behavior.margin_m (the "
                             "behaviour node's, in stop_m_min)"),
@@ -209,41 +211,58 @@ def retrace_m(snap, world, limits) -> float:
     return world.last_forward_m
 
 
+def escape_m(snap, world, limits) -> float:
+    """How far a reverse may back out of a corner blind: with less than agent.turn_room_m ahead of the front and no
+    leg to retrace (the robot turned since it drove), what agent.escape_back_m (policy) leaves since the last forward
+    leg, never more than that leg (the robot came from behind); 0 otherwise, and 0 before any forward leg."""
+    clear = snap.clear_ahead(limits.basis)
+    if clear is None or clear - limits.front_offset_m >= limits.turn_room_m:
+        return 0.0
+    if retrace_m(snap, world, limits) >= limits.min_drive_m:
+        return 0.0
+    return max(0.0, min(limits.escape_back_m - world.escape_used_m, world.last_forward_m))
+
+
 def turn_room_back_m(snap, world, limits):
-    """(gap ahead of the front, how far to back up, what the leg leaves) when a turn has less than agent.turn_room_m
-    ahead and a reverse can retrace the leg just driven; None when the turn has room, depth measured nothing ahead,
-    or nothing can be retraced (then the behaviour's own bumper decides)."""
+    """(gap ahead of the front, how far to back up, how far a reverse may go, how) when a turn has less than
+    agent.turn_room_m ahead and a reverse may back up: along the leg just driven, else out of the corner blind
+    (escape_m); None when the turn has room, depth measured nothing ahead, or no reverse is allowed (then the
+    behaviour's own bumper decides)."""
     clear = snap.clear_ahead(limits.basis)
     if clear is None:
         return None
     gap = clear - limits.front_offset_m
     retrace = retrace_m(snap, world, limits)
-    if gap >= limits.turn_room_m or retrace < limits.min_drive_m:
+    allowed, how = ((retrace, "retraces the leg just driven") if retrace >= limits.min_drive_m else
+                    (escape_m(snap, world, limits), "backs out of the corner blind (agent.escape_back_m)"))
+    if gap >= limits.turn_room_m or allowed < limits.min_drive_m:
         return None
-    back = min(round(max(limits.min_drive_m, limits.turn_room_m - gap), 2), math.floor(retrace * 100) / 100)
-    return gap, back, retrace
+    back = min(round(max(limits.min_drive_m, limits.turn_room_m - gap), 2), math.floor(allowed * 100) / 100)
+    return gap, back, allowed, how
 
 
 def _turn_room_problem(snap, world, limits):
     need = turn_room_back_m(snap, world, limits)
     if need is None:
         return None
-    gap, back, retrace = need
+    gap, back, allowed, how = need
     return _refuse("no_turn_room", f"a turn pivots on one wheel and swings the front forward: depth leaves {gap:.2f} m "
                                    f"ahead of the front, under agent.turn_room_m {limits.turn_room_m:g} m (policy); "
-                                   f"back up first: drive m={-back:.2f} retraces the leg just driven ({retrace:.2f} m "
-                                   f"left)")
+                                   f"back up first: drive m={-back:.2f} {how} ({allowed:.2f} m allowed)")
 
 
 def _drive_problem(m, snap, world, limits):
     if abs(m) < limits.min_drive_m:
         return _refuse("too_small", f"|{m}| m is under the drive tolerance {limits.min_drive_m:g} m (policy)")
     retrace = retrace_m(snap, world, limits) if m < 0 else 0.0
-    if m < 0 and -m > retrace + 1e-9:
-        why = ("shorter than asked" if retrace > 0.0 else
+    escape = escape_m(snap, world, limits) if m < 0 else 0.0
+    if m < 0 and -m > max(retrace, escape) + 1e-9:
+        why = ("shorter than asked" if max(retrace, escape) > 0.0 else
                "the robot turned since that leg" if world.last_forward_m > 0.0 else "no leg to retrace")
         return _refuse("blind_reverse", f"no sensor sees behind: a reverse may only retrace the leg just driven "
-                                        f"forward, facing its heading ({retrace:.2f} m now: {why})")
+                                        f"forward, facing its heading, or back out of a corner (under "
+                                        f"agent.turn_room_m ahead) up to agent.escape_back_m since that leg "
+                                        f"({max(retrace, escape):.2f} m now: {why})")
     if m > 0:
         clear = snap.clear_ahead(limits.basis)
         room = limits.forward_room(clear)

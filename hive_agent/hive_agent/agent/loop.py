@@ -175,6 +175,7 @@ class AgentLoop:
                 self.counts[source] += 1
                 refusal = safety.check(name, args, self.tools, snap, self.world, self.limits,
                                        self.clock() - self.t0, query=args.get("query", self.query), goal=self.goal)
+                self._retrace = safety.retrace_m(snap, self.world, self.limits)
                 if refusal is not None:
                     outcome = refusal.as_dict()
                     self._fold_refusal(name, args, refusal)
@@ -248,7 +249,7 @@ class AgentLoop:
             w.moved()
             out = await (rt.turn(args["deg"]) if name == "turn" else rt.drive(args["m"]))
             if name == "drive" and args["m"] < 0:
-                w.reversed(out.get("achieved"))
+                w.reversed(out.get("achieved"), self._retrace)
             elif name == "drive":
                 w.drove(out.get("achieved"))
             return out
