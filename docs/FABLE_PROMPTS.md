@@ -1448,3 +1448,65 @@ GATE:
 
 NEVER: a fixed search script presented as the model; "found" from a stale frame; asking me where the box is.
 ```
+
+## Phase B4.1 — Endpoint chain: ARC's free gpt-oss-120b first, switch instead of waiting (id pasted)
+
+```text
+PHASE B4.1 — Endpoint chain: ARC's free gpt-oss-120b first, switch instead of waiting
+
+TASK: The agent's model calls go to an ordered chain of OpenAI-compatible endpoints. The first is ARC's LLM API
+(free for VT students; gpt-oss-120b, the model B4's prompts were tuned on; published limits are 10 requests in
+flight per model, 20 per user, 8,000 output tokens per non-streaming call, no token caps). A long rate-limit wait,
+a 5xx, a timeout or a refused connection moves the call to the next endpoint at once instead of parking the car.
+Every endpoint is measured before it is trusted.
+
+WHERE: the B4 worktree (~/hive_ws/wt/agent-b4, branch b4/agent-loop), after gate run 17 has ended.
+
+LOAD FIRST: hive_agent/hive_agent/llm/client.py (load_config, http_json, RateLimited, _send, choose, call_tools,
+_record_tool); hive_agent/test/{test_llm_client.py,test_llm_tools.py}; scripts/llm_probe.py and
+scripts/tests/test_llm_probe.py; .env.example; arena/policy.yaml (agent.*); the 2026-12-04 B4 DECISIONS lines on
+429 waits and agent.llm_timeout_s; https://docs.arc.vt.edu/ai/011_llm_api_arc_vt_edu.html.
+
+BUILD:
+1. Config. HIVE_AGENT_LLM_ENDPOINTS (process environment first, then .env) is a JSON list, in order, of
+   {name, base_url, model, key_env, extra_body?, tool_choice?: "required" | "auto"}. key_env names the variable that
+   holds that endpoint's key ("" for none). When it is unset, the existing HIVE_AGENT_LLM_BASE_URL / _MODEL /
+   _API_KEY / _EXTRA_BODY settings are a one-endpoint chain named "default": nothing that works today changes. Every
+   check load_config makes today (URL, no credentials in the URL, a bearer-safe key, extra_body not setting owned
+   keys) applies per endpoint; a malformed entry refuses the whole chain naming the entry, never its key.
+2. Switching, per call (call_tools and choose share it):
+   - a 429 naming a wait <= agent.llm_wait_max_s (new policy, 5 s, with its why): wait and send again to the same
+     endpoint, as today;
+   - a 429 naming a longer wait or none, HTTP 5xx, a timeout, a refused connection: that endpoint cools down for the
+     named wait (else a 60 s constant in client.py: a transport bound, not a physical value) and the call goes to
+     the next endpoint at once;
+   - an invalid reply (no call, unknown tool, bad arguments) never switches: it is the model's answer and keeps
+     today's repair, then the fallback;
+   - every endpoint cooling or failed within the call's time: the call is invalid, as today (the loop's fallback).
+   tool_choice "auto" (for an endpoint that rejects "required") keeps the same validation: a reply without exactly
+   one listed call is invalid.
+3. Logs: every llm_call line and every agent_step's llm meta gain "endpoint" (its name) next to the model id the
+   endpoint reported. Keys stay redacted as today.
+4. Probe: scripts/llm_probe.py --chain [--n 10]. For each endpoint: GET /models (print the ids, so .env names the
+   exact one), then n tool calls built with the agent loop's own system_prompt() and observation() on the test
+   fixture world (agent_fakes) and the camera tool list, so the prompt size and the tools are the real ones. One row
+   per endpoint: valid replies / n, latency p50 / p90, prompt / completion / cached tokens (p50), errors. Never print
+   a key.
+5. .env.example: the chain with ARC first (https://llm-api.arc.vt.edu/api/v1, key_env HIVE_LLM_KEY_ARC), HokieAI
+   second (key_env HIVE_LLM_KEY_HOKIEAI; base URL from my HokieAI API page), the current Groq entry third; on the
+   desktop profile the local Ollama last (http://127.0.0.1:11434/v1, qwen3:8b, extra_body {"reasoning_effort":
+   "none"}). I put the keys in .env myself. If HokieAI's API is not OpenAI-compatible /chat/completions with bearer
+   auth, leave it out of the chain and write why in DECISIONS.
+6. DECISIONS: one line per non-obvious choice (the cooldown constant, the 5 s policy, the ARC model id chosen).
+
+GATE (laptop, paste):
+- unit tests, each shown failing first: a long 429 moves to the next endpoint without waiting; a short one waits on
+  the same endpoint; a 5xx and a timeout move; an invalid reply does not move; a chain with every endpoint cooling
+  ends invalid; a malformed entry names itself, not its key; the old one-endpoint .env still loads;
+- `scripts/llm_probe.py --chain` with my keys: the table, ARC's /models ids, the id chosen;
+- one `agent_console.py camera_01` find on the emulator with the chain: its steps name endpoint "arc";
+- the full suite green; the rule-7 grep empty. Commit, push b4/agent-loop.
+
+NEVER: print or log a key; wait out a long 429 with the car parked; switch endpoints on an invalid reply; label a
+step answered by another endpoint's model as gpt-oss-120b.
+```
