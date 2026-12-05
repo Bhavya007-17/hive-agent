@@ -317,7 +317,7 @@ class Instance:
     async def _poll(self, client):
         self._snapshot = await hl.poll_once(client, self._sensors, guarded=self._guarded,
                                             localization=self._localization, lease=self._lease,
-                                            track=self._track)
+                                            track=self._track, previous=self._snapshot)
         try:
             await asyncio.wait_for(self._stop_loop.wait(), hl.POLL_PERIOD_S)
         except asyncio.TimeoutError:
