@@ -4,12 +4,6 @@ localization the nav stack's /hive/localization_state); the goal callback only j
 it never calls MCP. Lost localization is reported (HealthView.localization_error), never a health problem: a car
 that cannot navigate can still scan.
 
-B4 (desktop gate, 2026-12-05): an image sensor's passing check counts for IMAGE_CHECK_PERIOD_S; its topic is read
-again after that, or at the next poll when its check failed. Every read is a new rosbridge subscription, and the
-real camera car's RealSense publishes RELIABLE + TRANSIENT_LOCAL, so each read made the car resend its image history
-reliably over the lab Wi-Fi; read every POLL_PERIOD_S, that load stopped the best-effort depth frames perception
-reads. The guard state and small sensor topics (a laser scan) are still read every poll.
-
 A10: an observer (a robot some body names as its localization observer) also reads /hive/observer_lease, which the
 peer localizer publishes in its domain at LEASE_RATE_HZ while it tracks. HealthView.observer_lease says why the
 robot must stand still ("" = it need not): a fresh lease, or a lease the instance cannot judge (unreadable, a stale
@@ -34,8 +28,6 @@ GUARD_MODES = ("idle", "timed", "nav", "direct", "estop", "override")
 POLL_PERIOD_S = 2.0
 READ_TIMEOUT_MS = 1500
 MAX_AGE_S = 3 * POLL_PERIOD_S  # a snapshot older than this is stale: the poller is stuck
-IMAGE_TYPES = frozenset({"sensor_msgs/msg/Image", "sensor_msgs/msg/CompressedImage", "sensor_msgs/msg/PointCloud2"})
-IMAGE_CHECK_PERIOD_S = 30.0  # a passing image-sensor check counts this long (module doc, B4 desktop gate)
 LOCALIZATION_KEYS = frozenset({"ok", "epoch", "age_s"})  # hive_car_stack pose_publisher STATE_KEYS
 LEASE_TOPIC = "/hive/observer_lease"  # hive_car_stack peer_localizer, in the observer's domain (volatile QoS)
 LEASE_TYPE = "std_msgs/msg/String"
@@ -111,7 +103,6 @@ class HealthSnapshot:
     lease_state: object = None  # the Lease of a passed check, None when no lease came within the read
     track: object = None  # Check of the track state read, or None when the body is not tracked
     track_state: object = None  # TrackState of a passed check
-    sensor_read_at: dict = field(default_factory=dict)  # sensor id -> clock() when its check last read the topic
 
     def as_dict(self, now):
         loc = self.localization
@@ -344,46 +335,25 @@ async def _nothing():
     return None, None
 
 
-async def poll_once(client, sensors, *, guarded, localization=None, lease=False, track=None, clock=time.monotonic,
-                    previous=None):
+async def poll_once(client, sensors, *, guarded, localization=None, lease=False, track=None, clock=time.monotonic):
     """One HealthSnapshot. sensors: (sensor id, topic, type) of the body; guarded: the body has a guarded base;
     localization: (topic, type) of the body's localization state, None when it has no localization; lease: the
-    robot is an observer (it reads /hive/observer_lease); track: (topic, type) of a tracked body's track state;
-    previous: the last snapshot, whose passing image-sensor checks younger than IMAGE_CHECK_PERIOD_S are kept
-    instead of read again (module doc)."""
+    robot is an observer (it reads /hive/observer_lease); track: (topic, type) of a tracked body's track state."""
     if client is None or client.pid is None:
         dead = Check(False, "no AgenticROS server")
         return HealthSnapshot(clock(), False, dead if guarded else None, None,
                               {sid: dead for sid, _, _ in sensors}, dead if localization else None,
                               lease=dead if lease else None, track=dead if track else None)
-    now = clock()
-    kept = _kept_image_checks(sensors, previous, now)
-    read = [(sid, topic, mtype) for sid, topic, mtype in sensors if sid not in kept]
-    jobs = [_read_check(client, topic, mtype) for _, topic, mtype in read]
+    jobs = [_read_check(client, topic, mtype) for _, topic, mtype in sensors]
     loc_job = _localization_check(client, *localization) if localization else _nothing()
     guard_job = _guard_check(client) if guarded else _nothing()
     lease_job = _lease_check(client) if lease else _nothing()
     track_job = _track_check(client, *track) if track else _nothing()
     *results, (loc, state), (guard, mode), (held, leased), (tracked, track_state) = await asyncio.gather(
         *jobs, loc_job, guard_job, lease_job, track_job)
-    fresh = {sid: result for (sid, _, _), result in zip(read, results)}
-    checks = {sid: kept[sid][0] if sid in kept else fresh[sid] for sid, _, _ in sensors}
-    read_at = {sid: kept[sid][1] if sid in kept else now for sid, _, _ in sensors}
+    checks = {sid: result for (sid, _, _), result in zip(sensors, results)}
     return HealthSnapshot(clock(), client.pid is not None, guard, mode, checks, loc, state, held, leased, tracked,
-                          track_state, read_at)
-
-
-def _kept_image_checks(sensors, previous, now):
-    """sensor id -> (Check, read_at) of the previous snapshot's passing image-sensor checks still in their period."""
-    if previous is None or not previous.mcp_alive:
-        return {}
-    kept = {}
-    for sid, _, mtype in sensors:
-        check, at = previous.sensors.get(sid), previous.sensor_read_at.get(sid)
-        if mtype in IMAGE_TYPES and check is not None and check.ok and at is not None \
-                and now - at < IMAGE_CHECK_PERIOD_S:
-            kept[sid] = (check, at)
-    return kept
+                          track_state)
 
 
 def _short(exc, limit=200):
