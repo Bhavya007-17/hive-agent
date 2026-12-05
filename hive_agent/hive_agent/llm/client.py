@@ -30,6 +30,7 @@ import http.client
 import json
 import math
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -345,6 +346,60 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# B4.1: the most one address of a host may take to accept a TCP connection before the next address is tried. A
+# transport bound, not a physical value: a reachable endpoint accepts in well under a second (ARC, Groq: 0.00-0.02 s
+# from the laptop), and a dead address (ARC's IPv6 from the laptop's WSL drops every SYN) then costs this, not the
+# whole request timeout. The read timeout stays the call's share of its time.
+CONNECT_TIMEOUT_S = 3.0
+
+
+def _connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None, *args, **kwargs):
+    """socket.create_connection, each address in the resolver's order given at most CONNECT_TIMEOUT_S to connect;
+    the connected socket then reads with `timeout`. The last address's error when none connects."""
+    host, port = address
+    bounded = timeout if isinstance(timeout, (int, float)) else None
+    error = None
+    for family, kind, proto, _, sockaddr in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(CONNECT_TIMEOUT_S if bounded is None else min(CONNECT_TIMEOUT_S, bounded))
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            sock.settimeout(bounded)
+            return sock
+        except OSError as exc:
+            error = exc
+            sock.close()
+    raise error if error is not None else OSError(f"no address found for {host}")
+
+
+class _HTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect
+
+
+class _HTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_HTTPConnection, req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_HTTPSConnection, req, context=self._context)
+
+
+def _opener():
+    """urllib's opener with no redirects (a 3xx would forward the key) and the bounded connect (_connect)."""
+    return urllib.request.build_opener(_NoRedirect, _HTTPHandler, _HTTPSHandler)
+
 
 def http_json(cfg, path, payload, timeout):
     """POST payload to base_url + path; the parsed JSON body. LlmError (key redacted) on any failure: RateLimited
@@ -355,7 +410,7 @@ def http_json(cfg, path, payload, timeout):
     request = urllib.request.Request(cfg.base_url.rstrip("/") + path, data=json.dumps(payload).encode("utf-8"),
                                      headers=headers, method="POST")
     try:
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout) as resp:
+        with _opener().open(request, timeout=timeout) as resp:
             status, raw, resp_headers = resp.status, resp.read(), resp.headers
     except urllib.error.HTTPError as exc:
         status, resp_headers = exc.code, exc.headers

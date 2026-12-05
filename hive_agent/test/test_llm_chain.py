@@ -383,3 +383,63 @@ def test_the_instance_chain_carries_the_policy_wait(tmp_path):
     ch = instance.llm_chain(chain_env([ARC], HIVE_LLM_KEY_ARC=ARC_KEY), af.ROOT)
     assert ch.wait_max_s == load_policy(policy_path(af.ROOT)).value("agent.llm_wait_max_s") == 5.0
 
+
+# ------------------------------------------------------------------ a dead address costs the connect bound, not the call
+# B4.1 probe, 2026-12-05: llm-api.arc.vt.edu resolves IPv6 first and from the laptop's WSL that address never answers
+# a SYN; urllib gave it the whole request timeout before the IPv4 address (connected in 0.00 s), so 3 of 10 calls
+# took the timeout + 1.5 s and still succeeded: no switch, the car parked.
+
+
+class _FakeSock:
+    made = []
+
+    def __init__(self, family, type_, proto):
+        self.timeouts, self.closed, self.addr = [], False, None
+        _FakeSock.made.append(self)
+
+    def settimeout(self, t):
+        self.timeouts.append(t)
+
+    def connect(self, addr):
+        if addr[0] == "dead":
+            raise TimeoutError("timed out")
+        self.addr = addr
+
+    def bind(self, addr):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+def _addresses(*hosts):
+    import socket
+    return lambda host, port, *a, **k: [(socket.AF_INET6 if h == "dead" else socket.AF_INET, socket.SOCK_STREAM, 6,
+                                         "", (h, port)) for h in hosts]
+
+
+def test_a_dead_address_gets_only_the_connect_bound_then_the_next_address_is_tried(monkeypatch):
+    _FakeSock.made = []
+    monkeypatch.setattr(lc.socket, "getaddrinfo", _addresses("dead", "live"))
+    monkeypatch.setattr(lc.socket, "socket", _FakeSock)
+    sock = lc._connect(("llm-api.arc.vt.edu", 443), 90.0)
+    dead, live = _FakeSock.made
+    assert dead.timeouts == [lc.CONNECT_TIMEOUT_S] and dead.closed
+    assert sock is live and live.addr == ("live", 443) and live.timeouts == [lc.CONNECT_TIMEOUT_S, 90.0]
+    assert lc.CONNECT_TIMEOUT_S < 10.0
+
+
+def test_every_address_dead_raises_the_last_error(monkeypatch):
+    monkeypatch.setattr(lc.socket, "getaddrinfo", _addresses("dead", "dead"))
+    monkeypatch.setattr(lc.socket, "socket", _FakeSock)
+    with pytest.raises(TimeoutError):
+        lc._connect(("llm-api.arc.vt.edu", 443), 90.0)
+
+
+def test_the_client_transport_connects_through_the_bound():
+    opener = lc._opener()
+    https = [h for h in opener.handlers if isinstance(h, urllib.request.HTTPSHandler)]
+    http_ = [h for h in opener.handlers if type(h).__name__ == "_HTTPHandler"]
+    assert len(https) == 1 and type(https[0]).__name__ == "_HTTPSHandler" and len(http_) == 1
+    assert lc._HTTPSConnection("llm-api.arc.vt.edu")._create_connection is lc._connect
+    assert lc._HTTPConnection("127.0.0.1", 11434)._create_connection is lc._connect
