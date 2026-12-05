@@ -22,7 +22,10 @@ The ICP odometry (rtabmap icp_odometry, nav_up's parameters, frame_id = the lida
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
+
+from pathlib import Path
 
 import numpy as np
 
@@ -243,10 +246,22 @@ def cad_lidar(xml_text, kind="lidar"):
     return named[0], (round(x - ax, 4), round(y - ay, 4)), cad_ahead_sign(x, ax), round(track, 4)
 
 
-def cad_reach(xml_text, length_m, width_m, kind="lidar"):
-    """The farthest point of the body's footprint from the lidar, from the CAD: the footprint runs from the wheels'
-    rear (their centre less the largest cylinder radius of a wheel link) forward body.length_m, +- width_m / 2
-    about the wheels' midline; the lidar at its link. Declared geometry, direction free (no mount yaw needed)."""
+URDF_RE = re.compile(r"hive_description/urdf/[A-Za-z0-9_.-]+\.urdf")
+
+
+def cited_urdf(root, robot_id):
+    """The one URDF the body file robots/<robot_id>.yaml cites (hive_description/urdf/<name>.urdf) when it exists,
+    else None (none, several, or missing)."""
+    text = (Path(root) / "robots" / f"{robot_id}.yaml").read_text(encoding="utf-8")
+    found = sorted(set(URDF_RE.findall(text)))
+    if len(found) != 1:
+        return None
+    path = Path(root) / found[0]
+    return path if path.exists() else None
+
+
+def _wheels(xml_text):
+    """(wheel poses [(x, y)], largest wheel cylinder radius) of a URDF with two continuous wheel joints."""
     import xml.etree.ElementTree as ET
     poses, types = urdf_xy(xml_text)
     wheels = [n for n, t in types.items() if t == "continuous"]
@@ -257,8 +272,27 @@ def cad_reach(xml_text, length_m, width_m, kind="lidar"):
             radii += [float(c.get("radius")) for c in link.iter("cylinder")]
     if len(wheels) != 2 or not radii:
         raise MountError("the URDF's wheels (2 continuous joints with cylinders) are not there")
-    rear = min(poses[w][0] for w in wheels) - max(radii)
-    mid_y = sum(poses[w][1] for w in wheels) / 2
+    return [poses[w][:2] for w in wheels], max(radii), poses, types
+
+
+def cad_footprint(xml_text, length_m, width_m):
+    """The body's footprint box from the axle midpoint (x ahead, y left), from the CAD: from the wheels' rear (their
+    centre less the largest wheel cylinder radius) forward body.length_m, +- width_m / 2 about the wheels' midline.
+    {rear_m, front_m, right_m, left_m}. Declared geometry: the base frame of the nav stack is the axle midpoint."""
+    wheels, radius, _, _ = _wheels(xml_text)
+    axle_x = sum(x for x, _ in wheels) / 2
+    rear = min(x for x, _ in wheels) - radius - axle_x
+    return {"rear_m": round(rear, 6), "front_m": round(rear + length_m, 6), "right_m": round(-width_m / 2, 6),
+            "left_m": round(width_m / 2, 6)}
+
+
+def cad_reach(xml_text, length_m, width_m, kind="lidar"):
+    """The farthest point of the body's footprint from the lidar, from the CAD: the footprint runs from the wheels'
+    rear (their centre less the largest cylinder radius of a wheel link) forward body.length_m, +- width_m / 2
+    about the wheels' midline; the lidar at its link. Declared geometry, direction free (no mount yaw needed)."""
+    wheels, radius, poses, types = _wheels(xml_text)
+    rear = min(x for x, _ in wheels) - radius
+    mid_y = sum(y for _, y in wheels) / 2
     named = [n for n in poses if kind in n and n in types]
     if len(named) != 1:
         raise MountError(f"the URDF has {len(named)} links named after {kind!r}: {named}")

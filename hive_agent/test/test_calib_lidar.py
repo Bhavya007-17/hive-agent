@@ -140,3 +140,24 @@ def test_cad_ahead_sign():
     assert cl.cad_ahead_sign(-0.2, -0.125) == -1
     with pytest.raises(cl.MountError):
         cl.cad_ahead_sign(0.0, 0.0)
+
+
+def test_cad_footprint_of_the_real_urdf_from_the_axle_midpoint():
+    from pathlib import Path
+    urdf = Path(__file__).resolve().parents[2] / "hive_description" / "urdf" / "hive_lidar_car.urdf"
+    fp = cl.cad_footprint(urdf.read_text(), 0.2635, 0.167)
+    # the wheels' rear is one wheel radius (0.0325) behind the axle; the body runs body.length_m forward from there
+    assert fp == pytest.approx({"rear_m": -0.0325, "front_m": 0.231, "right_m": -0.0835, "left_m": 0.0835})
+
+
+def test_cited_urdf(tmp_path):
+    (tmp_path / "robots").mkdir()
+    (tmp_path / "hive_description" / "urdf").mkdir(parents=True)
+    (tmp_path / "hive_description" / "urdf" / "car.urdf").write_text("<robot/>")
+    body = tmp_path / "robots" / "r.yaml"
+    body.write_text("a: {source: hive_description/urdf/car.urdf}\n")
+    assert cl.cited_urdf(tmp_path, "r") == tmp_path / "hive_description" / "urdf" / "car.urdf"
+    body.write_text("a: {source: hive_description/urdf/car.urdf}\nb: {source: hive_description/urdf/other.urdf}\n")
+    assert cl.cited_urdf(tmp_path, "r") is None          # two: not one CAD
+    body.write_text("a: {source: hive_description/urdf/gone.urdf}\n")
+    assert cl.cited_urdf(tmp_path, "r") is None          # cited but missing

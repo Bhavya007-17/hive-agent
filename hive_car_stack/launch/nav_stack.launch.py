@@ -63,8 +63,15 @@ def _stack(context):
         return _tracked(folder, meta)
     frames, mount = meta["frames"], meta["mount"]
     slam_launch = Path(get_package_share_directory("slam_toolbox")) / "launch" / "online_async_launch.py"
-    env = {"PYTHONPATH": os.pathsep.join(filter(None, [str(PACKAGE_SOURCE), os.environ.get("PYTHONPATH", "")]))}
-    return [
+    env = {"PYTHONPATH": os.pathsep.join(filter(None, [str(PACKAGE_SOURCE), str(PACKAGE_SOURCE.parent / "hive_agent"),
+                                                      os.environ.get("PYTHONPATH", "")]))}
+    sf = meta.get("scan_filter")
+    body_filter = [] if not sf else [ExecuteProcess(  # B5: the scan less the car's own body, for every node below
+        cmd=[python, "-m", "hive_car_stack.self_filter", "--in", sf["in"], "--out", sf["out"], "box",
+             "--mount", *[repr(float(v)) for v in sf["mount"]],
+             "--box", *[repr(float(sf["box"][k])) for k in ("rear_m", "front_m", "right_m", "left_m")],
+             "--margin", repr(float(sf["margin_m"]))], name="hive_self_filter", output="screen", additional_env=env)]
+    return body_filter + [
         Node(package="tf2_ros", executable="static_transform_publisher", name="hive_tf_base_link", output="screen",
              arguments=["--frame-id", frames["base"], "--child-frame-id", frames["base_link"]]),
         Node(package="tf2_ros", executable="static_transform_publisher", name="hive_tf_laser", output="screen",

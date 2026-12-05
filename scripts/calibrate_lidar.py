@@ -27,9 +27,9 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -41,7 +41,8 @@ from hive_agent.calib import analysis, lidar as cl, overlay
 from hive_agent.policy import load_policy, policy_path
 
 ICP_ODOM, ICP_INFO, ICP_FRAME = "/hive/icp/odom", "/hive/icp/odom_info", "hive_icp_odom"
-URDF_RE = re.compile(r"hive_description/urdf/[A-Za-z0-9_.-]+\.urdf")
+CALIB_SCAN = "/hive/calib/scan"   # the lidar's scan less the robot's own body (self_filter learn): what ICP reads
+REPO = Path(__file__).resolve().parent.parent
 say = cb.say
 
 
@@ -57,16 +58,6 @@ def _value(body, key):
 def lidar_sensor(body):
     ids = [s.id for s in body.model.sensors if getattr(s, "kind", None) == "lidar"]
     return ids[0] if ids else None
-
-
-def cited_urdf(root, robot_id):
-    """The one URDF the body file's facts cite (hive_description/urdf/<name>.urdf), else None."""
-    text = (Path(root) / "robots" / f"{robot_id}.yaml").read_text(encoding="utf-8")
-    found = sorted(set(URDF_RE.findall(text)))
-    if len(found) != 1:
-        return None
-    path = Path(root) / found[0]
-    return path if path.exists() else None
 
 
 def lidar_config(root, robot_id, profile, now=None):
@@ -102,7 +93,7 @@ def lidar_config(root, robot_id, profile, now=None):
     else:
         reach, reach_src = diag, "the footprint diagonal"
     if yaw_hint is None:
-        urdf = cited_urdf(root, robot_id)
+        urdf = cl.cited_urdf(root, robot_id)
         if urdf is None:
             raise LidarConfigError(f"{robot_id}: the mount yaw is unknown and the body cites no single URDF: ahead / "
                                    "behind the axle is not declared")
@@ -230,20 +221,38 @@ def icp_params(cfg):
     return {"hive_icp": doc["icp_odometry"]}
 
 
-def icp_up(cfg, out):
+def icp_up(cfg, out, learn_s, share):
+    """[the self filter, icp_odometry], each in its own session. The filter (hive_car_stack.self_filter learn) drops
+    the beams that return nearer than the body's reach in `share` of the scans of the first learn_s seconds (the
+    robot stands still: nothing has moved it yet), so ICP never registers the robot's own body (static points in
+    the laser frame pull ICP toward no motion); ICP reads the filtered scan only."""
     import yaml
     path = out / "icp.yaml"
     path.write_text(yaml.safe_dump(icp_params(cfg), sort_keys=False), encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [
+        str(REPO / "hive_car_stack"), str(REPO / "hive_agent"), os.environ.get("PYTHONPATH", "")]))}
+    fcmd = [sys.executable, "-m", "hive_car_stack.self_filter", "--in", cfg["lidar"]["topic"], "--out", CALIB_SCAN,
+            "learn", "--learn-s", repr(float(learn_s)), "--reach", repr(float(cfg["reach_m"])),
+            "--share", repr(float(share))]
+    flog = open(out / "self_filter.log", "w", encoding="utf-8")
+    filt = subprocess.Popen(fcmd, stdout=flog, stderr=subprocess.STDOUT, start_new_session=True, env=env)
+    say(f"self filter started (pgid {filt.pid}): learns the robot's own beams over {learn_s:g} s "
+        "(calibration.still_s, policy), then ICP reads " + CALIB_SCAN)
     log = open(out / "icp.log", "w", encoding="utf-8")
     cmd = ["ros2", "run", "rtabmap_odom", "icp_odometry", "--ros-args", "-r", "__node:=hive_icp",
-           "-r", f"scan:={cfg['lidar']['topic']}", "-r", f"odom:={ICP_ODOM}", "-r", f"odom_info:={ICP_INFO}",
+           "-r", f"scan:={CALIB_SCAN}", "-r", f"odom:={ICP_ODOM}", "-r", f"odom_info:={ICP_INFO}",
            "--params-file", str(path)]
     proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     say(f"icp_odometry started (pgid {proc.pid}): {' '.join(cmd[4:])}")
-    return proc
+    return [filt, proc]
 
 
-def icp_down(proc):
+def icp_down(procs):
+    for proc in reversed(procs or []):
+        _stop(proc)
+
+
+def _stop(proc):
     if proc is None or proc.poll() is not None:
         return
     for sig, wait in ((signal.SIGINT, 5.0), (signal.SIGTERM, 3.0), (signal.SIGKILL, 2.0)):
@@ -473,7 +482,7 @@ def run(root, robot_id, profile, stdin, approved=False):
     out = root / "runs" / "calib" / robot_id / stamp
     out.mkdir(parents=True, exist_ok=True)
     (out / "config.json").write_text(json.dumps(cfg, indent=1) + "\n", encoding="utf-8")
-    icp = icp_up(cfg, out)
+    icp = icp_up(cfg, out, policy.value("calibration.still_s"), policy.value("calibration.self_share"))
     probe = LidarProbe(cfg["lidar"]["topic"])
     floor_off = False
     code = 1

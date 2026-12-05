@@ -452,3 +452,41 @@ def test_the_cli_builds_the_tracked_car(tmp_path):
                           env={"PATH": "/usr/bin:/bin", **LAPTOP})
     assert proc.returncode == 0, proc.stderr
     assert "tracked by lidar_01" in proc.stdout
+
+
+# ---------------------------------------------------------------- B5: the real body (desktop): CAD footprint, own returns
+
+
+def test_the_laptop_body_is_centred_and_reads_the_raw_scan(built):
+    doc, files, _ = built
+    assert doc["scan_filter"] is None and doc["scan_topic"] == doc["lidar_topic"]
+    fp = doc["derived"]["footprint"]
+    assert fp[0][0] == -fp[2][0] and "centred" in doc["derived"]["footprint_source"]
+
+
+@needs_ros_files
+def test_the_desktop_body_gets_its_cad_footprint_and_drops_its_own_returns(monkeypatch, tmp_path):
+    """The desktop lidar_01 with a mount (its calibration's): the laptop's resolved inputs stand in for the facts."""
+    real_resolve, real_inputs = nav_params._resolve, nav_params.inputs
+    monkeypatch.setattr(nav_params, "_resolve", lambda root, rid, profile: real_resolve(root, rid, "laptop"))
+    monkeypatch.setattr(nav_params, "inputs",
+                        lambda root, rid, profile, resolved=None: real_inputs(root, rid, "laptop", resolved))
+    meta, docs = nav_params.build(REPO, "lidar_01", "desktop")
+    from hive_agent.calib import lidar as cl
+    urdf = REPO / "hive_description" / "urdf" / "hive_lidar_car.urdf"
+    box = cl.cad_footprint(urdf.read_text(), meta["inputs"]["body.length_m"]["value"],
+                           meta["inputs"]["body.width_m"]["value"])
+    sf = meta["scan_filter"]
+    assert sf["box"] == box and sf["source"] == "hive_description/urdf/hive_lidar_car.urdf"
+    assert sf["in"] == meta["lidar_topic"] == "/scan" and sf["out"] == meta["scan_topic"] == nav_params.BODY_FILTERED_SCAN
+    assert sf["mount"] == [meta["mount"]["x"], meta["mount"]["y"], meta["mount"]["yaw"]]
+    assert sf["margin_m"] == nav_params.FOOTPRINT_PADDING_M
+    assert meta["derived"]["footprint"] == [[box["front_m"], box["left_m"]], [box["front_m"], box["right_m"]],
+                                            [box["rear_m"], box["right_m"]], [box["rear_m"], box["left_m"]]]
+    nav2 = docs["nav2.yaml"]
+    for cm in ("local_costmap", "global_costmap"):
+        p = nav2[cm][cm]["ros__parameters"]
+        assert p["obstacle_layer"]["scan"]["topic"] == nav_params.BODY_FILTERED_SCAN
+        assert json.loads(p["footprint"]) == meta["derived"]["footprint"]
+    assert nav2["collision_monitor"]["ros__parameters"]["scan"]["topic"] == nav_params.BODY_FILTERED_SCAN
+    assert docs["slam.yaml"]["slam_toolbox"]["ros__parameters"]["scan_topic"] == nav_params.BODY_FILTERED_SCAN

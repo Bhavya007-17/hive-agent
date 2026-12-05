@@ -57,6 +57,7 @@ import car_params
 import fleet
 import track_params
 from hive_car_stack.peer_localizer import START_SCHEMA as TRACK_START_SCHEMA  # on sys.path via track_params
+from hive_agent.calib import lidar as cl  # noqa: E402  (B5: the CAD footprint)
 
 SCHEMA = "hive.nav-params.v1"
 NAV2_BASE = Path("/opt/ros/jazzy/share/nav2_bringup/params/nav2_params.yaml")
@@ -93,6 +94,7 @@ STOP_DECEL_MPS2 = 5.0           # velocity_smoother max_decel: a ramp from cruis
 STOP_DECEL_RADPS2 = 30.0
 INFLATION_RADIUS_M = 0.25
 FOOTPRINT_PADDING_M = 0.02
+BODY_FILTERED_SCAN = "/hive/scan_body_filtered"  # B5: the lidar's scan less the car's own body (self_filter box)
 # A10 tracked body
 TRACKED_FILES = ("nav2.yaml", "map_server.yaml")
 TRACK_NAV_IN = track_params.TOPICS["nav_in"]      # the localizer's nav gate: Nav2's final velocity goes here
@@ -287,8 +289,25 @@ def derive_tracked(robot_id, params, got, policy):
     }
 
 
-def derive(params, got):
-    """The tuning numbers of the stack (pure)."""
+def body_box(root, robot_id, profile, got):
+    """B5: {box, source} of a real body: its footprint box from the axle midpoint out of the one URDF its body file
+    cites (calib.lidar.cad_footprint), on the desktop only (a real lidar sees the car it rides on; the emulated
+    body's footprint is centred on the axle midpoint and its lidar sees no body). None otherwise."""
+    if profile != "desktop":
+        return None
+    urdf = cl.cited_urdf(root, robot_id)
+    if urdf is None:
+        return None
+    try:
+        box = cl.cad_footprint(urdf.read_text(encoding="utf-8"), got["body.length_m"]["value"],
+                               got["body.width_m"]["value"])
+    except cl.MountError as exc:
+        raise NavParamsError(f"{robot_id}: the footprint from {urdf.name}: {exc}") from exc
+    return {"box": box, "source": str(Path(urdf).resolve().relative_to(Path(root).resolve()))}
+
+
+def derive(params, got, box=None):
+    """The tuning numbers of the stack (pure). box: body_box's, else the footprint is centred on the base frame."""
     floor, base = params["wheel_start_mps"]["value"], params["wheel_base_m"]["value"]
     v_max, w_max = params["caps"]["v_max_mps"], params["caps"]["w_max_radps"]
     spin_floor = 2 * floor / base
@@ -300,7 +319,11 @@ def derive(params, got):
         "desired_linear_vel": round(max(floor, CRUISE_FRACTION * v_max), 4),
         "rotate_to_heading_angular_vel": round(min(w_max, SPIN_MARGIN * spin_floor), 4),
         "xy_goal_tolerance": XY_GOAL_TOLERANCE_M, "yaw_goal_tolerance": YAW_GOAL_TOLERANCE_RAD,
-        "footprint": [[half_l, half_w], [half_l, -half_w], [-half_l, -half_w], [-half_l, half_w]],
+        "footprint": [[half_l, half_w], [half_l, -half_w], [-half_l, -half_w], [-half_l, half_w]] if box is None
+        else [[box["box"]["front_m"], box["box"]["left_m"]], [box["box"]["front_m"], box["box"]["right_m"]],
+              [box["box"]["rear_m"], box["box"]["right_m"]], [box["box"]["rear_m"], box["box"]["left_m"]]],
+        "footprint_source": "body.length_m x body.width_m centred on the base frame" if box is None
+        else f"{box['source']}: the wheels' rear + body.length_m, +- body.width_m / 2 from the axle midpoint",
         "max_laser_range_m": min(got["lidar.range_max_m"]["value"], MAX_LASER_RANGE_M),
         "min_laser_range_m": got["lidar.range_min_m"]["value"],
         "pose_rate_hz": POSE_RATE_HZ,
@@ -480,9 +503,11 @@ def build(root, robot_id, profile, nav2_base=NAV2_BASE, slam_base=SLAM_BASE, tra
         raise NavParamsError(f"{robot_id}: localization.method is {localization!r}; a peer localizer run (--track) "
                              "is for a tracked body")
     params, got, start = inputs(root, robot_id, profile, resolved)
-    d = derive(params, got)
+    box = body_box(root, robot_id, profile, got)
+    d = derive(params, got, box)
     base_frame, laser = got["frames.base"]["value"], got["lidar.frame_id"]["value"]
-    scan = params["topics"]["lidar"]
+    lidar_topic = params["topics"]["lidar"]
+    scan = lidar_topic if box is None else BODY_FILTERED_SCAN
     for path in (nav2_base, slam_base):
         if not Path(path).is_file():
             raise NavParamsError(f"{path} is missing: install ros-jazzy-navigation2 / ros-jazzy-slam-toolbox")
@@ -494,7 +519,13 @@ def build(root, robot_id, profile, nav2_base=NAV2_BASE, slam_base=SLAM_BASE, tra
         "schema": SCHEMA, "robot_id": robot_id, "profile": profile, "domain_id": params["domain_id"],
         "localization": "slam",
         "frames": {"map": MAP_FRAME, "odom": ODOM_FRAME, "base": base_frame, "base_link": BASE_LINK, "laser": laser},
-        "scan_topic": scan, "cmd_vel_out": GUARD_NAV_TOPIC, "dock_cmd_vel": DOCK_CMD_TOPIC,
+        "scan_topic": scan, "lidar_topic": lidar_topic, "cmd_vel_out": GUARD_NAV_TOPIC,
+        "dock_cmd_vel": DOCK_CMD_TOPIC,
+        "scan_filter": None if box is None else {
+            "in": lidar_topic, "out": BODY_FILTERED_SCAN, "box": box["box"], "source": box["source"],
+            "margin_m": FOOTPRINT_PADDING_M,
+            "mount": [got["lidar.mount_x_m"]["value"], got["lidar.mount_y_m"]["value"],
+                      got["lidar.mount_yaw_rad"]["value"]]},
         "mount": {"x": got["lidar.mount_x_m"]["value"], "y": got["lidar.mount_y_m"]["value"],
                   "yaw": got["lidar.mount_yaw_rad"]["value"]},
         "start_pose": start, "workspace": params["workspace"], "derived": d,
