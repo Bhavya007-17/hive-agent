@@ -6,6 +6,10 @@ y north, metres and radians (COMMON contract 3). The laptop arena exists only in
 (evidence: emulated); the desktop arena describes the real floor and may not be emulated. Zone and
 route ids are Hive location ids. Points on an edge count as inside (walls, obstacles, blocks, boundary).
 
+The desktop arena may leave real-world facts unknown: there, and only there, boundary, surfaces, colors and
+boundary.wall_height_m may be null (B5: the generated arena of scripts/arena_desktop.py; the rule of the parked CAM
+work). Every key stays required on both profiles: an unknown is written out, never left out.
+
     python3 scripts/arena.py lint [--root DIR]    validate every arena/arena.*.yaml; the active profile's must exist
 
 Exit status: 0 ok, 1 refused / invalid, 2 usage error.
@@ -49,6 +53,7 @@ OBSTACLE_KEYS = {
 }
 OBSTACLE_OPTIONAL_KEYS = ("rgb",)
 POSE_KEYS = ("x", "y", "yaw")
+NULL_ON_DESKTOP = ("boundary", "surfaces", "colors")   # null = unknown, in arena.desktop.yaml only
 SOLID_KINDS = {"walls": "wall", "obstacles": "obstacle", "blocks": "block"}
 ID_PATTERN = r"[a-z][a-z0-9_]*"
 _ID_RE = re.compile(ID_PATTERN)
@@ -169,18 +174,20 @@ def _header_problems(data, profile):
     return problems
 
 
-def _boundary(boundary):
-    """(problems, the boundary when usable for geometry checks else None)."""
+def _boundary(boundary, profile="laptop"):
+    """(problems, the boundary when usable for geometry checks else None). On the desktop wall_height_m may be null
+    (unknown)."""
     if not isinstance(boundary, dict):
         return [f"boundary must be a mapping with {', '.join(BOUNDARY_KEYS)}, got {_type_name(boundary)}"], None
     problems = _key_problems("boundary", boundary, BOUNDARY_KEYS)
+    unknown = {"wall_height_m"} if profile == "desktop" and boundary.get("wall_height_m", 0) is None else set()
     problems += [f"boundary.{k} must be a finite number, got {boundary[k]!r}"
-                 for k in BOUNDARY_KEYS if k in boundary and not _is_number(boundary[k])]
+                 for k in BOUNDARY_KEYS if k in boundary and k not in unknown and not _is_number(boundary[k])]
     if problems:
         return problems, None
     problems = [f"boundary: {high} ({boundary[high]!r}) must be > {low} ({boundary[low]!r})"
                 for low, high in (("x_min", "x_max"), ("y_min", "y_max")) if not boundary[high] > boundary[low]]
-    if not boundary["wall_height_m"] > 0:
+    if not unknown and not boundary["wall_height_m"] > 0:
         problems.append(f"boundary.wall_height_m must be > 0, got {boundary['wall_height_m']!r}")
     return problems, (None if problems else boundary)
 
@@ -416,10 +423,11 @@ def validate_arena(data, profile, robot_ids=None):
     problems = [f"unknown key {k!r} at top level" for k in sorted(set(data) - set(TOP_KEYS + AGENT_KEYS), key=str)]
     problems += [f"missing key {k!r} at top level" for k in TOP_KEYS if k not in data]
     problems += _header_problems(data, profile)
-    boundary_problems, boundary = _boundary(data["boundary"]) if "boundary" in data else ([], None)
-    color_problems, colors = _colors(data["colors"]) if "colors" in data else ([], set())
+    given = {k for k in NULL_ON_DESKTOP if k in data and not (profile == "desktop" and data[k] is None)}
+    boundary_problems, boundary = _boundary(data["boundary"], profile) if "boundary" in given else ([], None)
+    color_problems, colors = _colors(data["colors"]) if "colors" in given else ([], set())
     problems += boundary_problems + color_problems
-    if "surfaces" in data:
+    if "surfaces" in given:
         problems += _surface_problems(data["surfaces"])
     items = {}
     for section in SECTIONS:

@@ -405,3 +405,56 @@ def test_real_cli_lint_ok():
                             timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.splitlines() == ["ARENA LINT: OK"]
+
+
+# ---------------------------------------------------------------- B5: unknown world keys on the desktop (null)
+
+
+def fenced_desktop():
+    """The desktop arena B5 generates: a policy box for a boundary (its walls' height unknown), the rendering keys
+    unknown, no world items, the mapping car's start at the box's centre (scripts/arena_desktop.py)."""
+    return {"schema": "hive.arena.v1", "profile": "desktop", "evidence": "declared",
+            "frame": copy.deepcopy(laptop_arena()["frame"]),
+            "boundary": {"x_min": 0.0, "y_min": 0.0, "x_max": 3.0, "y_max": 3.0, "wall_height_m": None},
+            "surfaces": None, "colors": None, "walls": [], "obstacles": [], "blocks": [], "zones": [], "routes": [],
+            "start_poses": {"lidar_01": {"x": 1.5, "y": 1.5, "yaw": 0.0}}}
+
+
+def with_boundary(data, **changes):
+    return with_top(data, boundary={**data["boundary"], **changes})
+
+
+def without_boundary(data, key):
+    return with_top(data, boundary={k: v for k, v in data["boundary"].items() if k != key})
+
+
+@pytest.mark.parametrize("build, profile, expect", [
+    # an unknown (null) is the desktop's alone: the laptop arena is the emulator's world, fully given
+    pytest.param(lambda: with_top(laptop_arena(), boundary=None), "laptop", "boundary must be a mapping",
+                 id="laptop_boundary_null"),
+    pytest.param(lambda: with_top(laptop_arena(), surfaces=None), "laptop", "surfaces must be a mapping",
+                 id="laptop_surfaces_null"),
+    pytest.param(lambda: with_top(laptop_arena(), colors=None), "laptop", "colors must be a mapping",
+                 id="laptop_colors_null"),
+    pytest.param(lambda: with_boundary(laptop_arena(), wall_height_m=None), "laptop", "wall_height_m",
+                 id="laptop_wall_height_null"),
+    # the desktop still writes every unknown out: a key left out is refused, not read as unknown
+    pytest.param(lambda: without_top(fenced_desktop(), "surfaces"), "desktop", "missing key 'surfaces'",
+                 id="desktop_surfaces_left_out"),
+    pytest.param(lambda: without_boundary(fenced_desktop(), "wall_height_m"), "desktop",
+                 "missing key 'wall_height_m'", id="desktop_wall_height_left_out"),
+    pytest.param(lambda: with_top(fenced_desktop(), colors="unknown"), "desktop", "colors must be a mapping",
+                 id="desktop_colors_word_not_null"),
+    pytest.param(lambda: with_top(fenced_desktop(), blocks=copy.deepcopy(laptop_arena()["blocks"])), "desktop",
+                 "not a key of colors (none)", id="desktop_block_without_colors"),
+    pytest.param(lambda: with_boundary(fenced_desktop(), wall_height_m=0.0), "desktop",
+                 "wall_height_m must be > 0", id="desktop_wall_height_given_is_still_checked"),
+    pytest.param(lambda: with_in(fenced_desktop(), "start_poses", "lidar_01", x=3.5), "desktop", "boundary",
+                 id="desktop_start_outside_the_box"),
+])
+def test_unknown_world_keys_rejected(build, profile, expect):
+    assert_rejected(arena.validate_arena(build(), profile), expect)
+
+
+def test_a_fenced_desktop_with_unknown_world_keys_validates():
+    assert arena.validate_arena(fenced_desktop(), "desktop") == []
