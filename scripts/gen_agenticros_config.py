@@ -419,15 +419,22 @@ def _check_one(outcome, directory, profile):
     return [f"FAIL  differs: {rel} (hand-edited? regenerate it)", *diff], 1
 
 
-def check(root, profile):
-    """(output lines, problem count): the generated configs of a profile against its directory on disk."""
+def check(root, profile, robots=None):
+    """(output lines, problem count): the generated configs of a profile against its directory on disk. robots (ids):
+    only those robots' configs, and no stray-file check (the whole fleet's); a robot the fleet lacks is a problem."""
     outcomes = generate(root, profile)
+    unknown = []
+    if robots:
+        known = {outcome.robot_id for outcome in outcomes}
+        unknown = [f"FAIL  unknown: {rid}: not a robot of fleet.{profile}.yaml" for rid in robots if rid not in known]
+        outcomes = [outcome for outcome in outcomes if outcome.robot_id in robots]
     directory = _profile_dir(root, profile)
     results = [_check_one(outcome, directory, profile) for outcome in outcomes]
     lines = [line for out, _ in results for line in out]
     names = {outcome.filename for outcome in outcomes}
-    stray =[f"FAIL  stray: {_rel(profile, p.name)}: no robot of fleet.{profile}.yaml generates it; delete it"
-             for p in sorted(directory.iterdir()) if p.name not in names] if directory.is_dir() else []
+    stray = [f"FAIL  stray: {_rel(profile, p.name)}: no robot of fleet.{profile}.yaml generates it; delete it"
+             for p in sorted(directory.iterdir()) if p.name not in names] if directory.is_dir() and not robots else []
+    stray += unknown
     problems = sum(count for _, count in results) + len(stray)
     checked = sum(1 for outcome in outcomes if outcome.text is not None)
     skipped = sum(1 for outcome in outcomes if outcome.text is None and outcome.placeholder)
@@ -470,6 +477,9 @@ def _parser():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="compare the generated configs with the files on disk")
     mode.add_argument("--stdout", metavar="ROBOT_ID", help="print the config of one robot instead of writing")
+    parser.add_argument("--robot", action="append", metavar="ROBOT_ID",
+                        help="with --check: check only this robot's configs (repeat it); fleet_up.sh --robot passes "
+                             "the robots it starts")
     return parser
 
 
@@ -483,7 +493,7 @@ def main(argv=None, environ=None):
             sys.stdout.write(one_config(root, profile, args.stdout))
             return 0
         if args.check:
-            lines, problems = check(root, profile)
+            lines, problems = check(root, profile, args.robot)
             print("\n".join(lines))
             return 1 if problems else 0
         out, err = write(root, profile)

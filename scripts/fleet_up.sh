@@ -154,7 +154,7 @@ fi
 CARS_STARTED=1
 [ $rc -eq 0 ] || fail "car_stack_up.sh: $(tail -n 1 "$RUN_DIR/car_stack_up.log")"
 say "car stack: $(tail -n 1 "$RUN_DIR/car_stack_up.log")"
-"$PY" "$HERE/gen_agenticros_config.py" --check >"$RUN_DIR/config_check.log" 2>&1 \
+"$PY" "$HERE/gen_agenticros_config.py" --check "${CAR_ARGS[@]}" >"$RUN_DIR/config_check.log" 2>&1 \
   || fail "gen_agenticros_config.py --check: $(tail -n 1 "$RUN_DIR/config_check.log")"
 say "configs: $(tail -n 1 "$RUN_DIR/config_check.log")"
 
