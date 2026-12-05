@@ -564,3 +564,15 @@ def test_an_approach_that_kept_its_heading_is_a_leg_a_reverse_may_retrace():
     w.approached(10.0)
     w.at(Pose(0.9, 0.5, math.radians(40.0)), 2)
     assert w.last_forward_m == 0.0
+
+
+
+def test_an_explore_whose_turn_stopped_counts_its_heading_as_blocked_from_here():
+    """B4 laptop gate run 16, c: an explore's turn stopped on the bumper (the front 0.08 m from an obstacle), the
+    explore failed, and the fallback asked for the same explore 15 times, to agent.max_steps."""
+    sim = Sim(BOUNDS, walls=[(1.3, 0.5, 1.4, 1.5)], pose=(1.0, 1.0, 0.0))   # 0.3 m ahead: a pivot stops at once
+    model = ScriptedModel(("explore", {"heading_deg": -70, "max_m": 0.5}),
+                          ("explore", {"heading_deg": -70, "max_m": 0.5}), ("give_up", {"reason": "test over"}))
+    loop, rt, log = make_loop(sim, model=model, pivot_room_m=0.35)
+    asyncio.run(loop.run())
+    assert outcomes(log)[:2] == [("explore", "failed"), ("explore", "blocked")], outcomes(log)

@@ -259,8 +259,8 @@ class AgentLoop:
         if name == "explore":
             w.moved()
             out = await rt.explore(args["heading_deg"], args["max_m"])
-            if out.get("status") == "blocked":
-                w.mark_blocked(w.step_cells.get(k), args["heading_deg"])
+            if out.get("status") == "blocked" or (out.get("status") == "failed" and "turn" in out):
+                w.mark_blocked(w.step_cells.get(k), args["heading_deg"])   # its turn stopped: not from here
             w.drove((out.get("drive") or {}).get("achieved"))
             return out
         if name == "approach":
