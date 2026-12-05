@@ -21,9 +21,9 @@ GREEN = {"label": "box", "colour": "green", "xy": (2.5, 1.8)}
 
 
 def make_loop(sim, model=None, lim=None, mode=tools.FIND, goal="find the red box and stop facing it, 0.35 m from it",
-              query="red box"):
+              query="red box", pivot_room_m=None):
     lim = lim or limits()
-    rt = SimRuntime(sim, lim)
+    rt = SimRuntime(sim, lim, pivot_room_m=pivot_room_m)
     log = []
 
     async def verifier(detection_id, det, stop_m, q):
@@ -208,3 +208,109 @@ def test_a_cancel_stops_the_car():
             await task
     asyncio.run(main())
     assert ("stop", None) in rt.moves
+
+
+# ------------------------------------------------------------------ room to turn (B4 laptop gate run 7)
+PIVOT_M = 0.2   # the sim's pivot stops on the bumper with less ahead (the emulator's stopped at 0.10-0.20 m)
+
+
+def outcomes(log):
+    return [(e["tool"], e["result"].get("refused") or e["result"].get("status")) for e in steps(log)]
+
+
+def test_an_explore_stops_agent_turn_room_m_short_of_what_depth_sees():
+    sim = Sim(BOUNDS, pose=(2.6, 1.0, 0.0))                    # the east bound 0.9 m ahead
+    rt = SimRuntime(sim, limits())
+    out = asyncio.run(rt.explore(0.0, 1.0))
+    assert out["status"] == "succeeded" and out["drive"]["achieved"] >= limits().min_drive_m, out
+    assert BOUNDS[2] - sim.x >= limits().turn_room_m - 1e-6
+
+
+def test_a_model_that_drives_up_to_a_wall_is_told_to_back_up_before_it_turns():
+    sim = Sim(BOUNDS, pose=(2.6, 1.0, 0.0))
+    model = ScriptedModel(("drive", {"m": 0.8}), ("turn", {"deg": 90}), ("drive", {"m": -0.25}), ("turn", {"deg": 90}),
+                          ("give_up", {"reason": "test"}))
+    loop, rt, log = make_loop(sim, model=model, pivot_room_m=PIVOT_M)
+    asyncio.run(loop.run())
+    assert outcomes(log)[:4] == [("drive", "succeeded"), ("turn", "no_turn_room"), ("drive", "succeeded"),
+                                 ("turn", "succeeded")], outcomes(log)
+
+
+def test_a_reverse_retraces_what_is_left_of_the_leg_and_never_follows_a_turn():
+    sim = Sim(BOUNDS, pose=(1.5, 1.0, 0.0))
+    model = ScriptedModel(("drive", {"m": 0.8}), ("drive", {"m": -0.3}), ("drive", {"m": -0.3}), ("drive", {"m": -0.3}),
+                          ("drive", {"m": 0.5}), ("turn", {"deg": 90}), ("drive", {"m": -0.3}),
+                          ("give_up", {"reason": "test"}))
+    loop, rt, log = make_loop(sim, model=model)
+    asyncio.run(loop.run())
+    assert outcomes(log)[:7] == [("drive", "succeeded"), ("drive", "succeeded"), ("drive", "succeeded"),
+                                 ("drive", "blind_reverse"), ("drive", "succeeded"), ("turn", "succeeded"),
+                                 ("drive", "blind_reverse")], outcomes(log)
+
+
+def test_the_fallback_backs_up_along_its_leg_when_it_has_no_room_to_turn():
+    from hive_agent.agent import fallback
+    from hive_agent.agent.world import Pose, World
+    from agent_fakes import snapshot
+    lim = limits()
+    w = World(cell_m=lim.cell_m)
+    w.at(Pose(0.0, 0.0, 0.0), 0)
+    w.at(Pose(0.8, 0.0, 0.0), 1)
+    w.last_forward_m, w.leg_yaw_deg = 0.8, 0.0
+    gap = round(lim.turn_room_m - 0.12, 3)
+    near = snapshot(clear_m=round(gap + lim.front_offset_m, 3), pose=Pose(0.8, 0.0, 0.0))
+    name, args = fallback.next_call(w, near, lim)
+    assert name == "drive" and args["m"] == pytest.approx(-max(lim.min_drive_m, round(lim.turn_room_m - gap, 2)))
+    roomy = snapshot(clear_m=round(lim.turn_room_m + 0.1 + lim.front_offset_m, 3), pose=Pose(0.8, 0.0, 0.0))
+    assert fallback.next_call(w, roomy, lim)[0] == "scan"
+
+
+def test_without_a_model_the_fallback_finds_the_box_when_pivots_need_room():
+    sim = Sim(BOUNDS, walls=[WALL], objects=[RED])
+    loop, rt, log = make_loop(sim, model=None, pivot_room_m=PIVOT_M)
+    res = asyncio.run(loop.run())
+    assert res.status == agent_loop.FOUND and res.source == "fallback", outcomes(log)
+
+
+def _estop_runtime(monkeypatch, modes):
+    """A CarRuntime whose refresh reads the guard modes in turn (then idle) and whose behaviours record the guard mode
+    of the latest reading when they start."""
+    import itertools
+    from hive_agent.agent import runtime as rtm
+    from hive_agent.agent.world import Pose, Snapshot
+    from agent_fakes import CFG, perception_doc
+    started, ticks = [], itertools.count(0.0, 0.1)
+
+    class Rt(rtm.CarRuntime):
+        async def refresh(self):
+            mode = modes.pop(0) if modes else "idle"
+            self.last = Snapshot(0.0, perception_doc(2.0), 0.1, {"behavior": None, "guard_mode": mode},
+                                 Pose(0.0, 0.0, 0.0), True, mode)
+            return self.last
+
+    async def run(car, kind, value, timeout_s):
+        started.append(rt.last.guard_mode)
+        return {"status": "succeeded", "achieved": value}
+    monkeypatch.setattr(rtm.behavior_port, "run", run)
+    monkeypatch.setattr(rtm, "POLL_S", 0.0)
+    rt = Rt(None, CFG, limits(), clock=lambda: next(ticks), wall=lambda: 1000.0)
+    return rt, started, rtm
+
+
+def test_a_behaviour_waits_out_the_guards_estop_latch(monkeypatch):
+    """B4 laptop gate run 7, c: the skill's start sends an estop (skills/base.py), the cmd guard latches it for 1 s,
+    and the fallback's first turn, started inside the latch, was refused guard_estop. A behaviour now starts once the
+    guard has left estop."""
+    rt, started, _ = _estop_runtime(monkeypatch, ["estop", "estop", "estop", "idle"])
+    asyncio.run(rt.refresh())                                   # the step's snapshot: the guard in estop
+    assert asyncio.run(rt.turn(45.0))["status"] == "succeeded" and started == ["idle"]
+
+
+def test_a_lasting_estop_is_waited_at_most_estop_wait_s_and_then_left_to_the_behaviour_node(monkeypatch):
+    modes = ["estop"] * 1000
+    rt, started, rtm = _estop_runtime(monkeypatch, modes)
+    asyncio.run(rt.refresh())
+    asyncio.run(rt.turn(45.0))
+    assert started == ["estop"]                                 # never bypassed: the node refuses it (guard_estop)
+    assert 1000 - len(modes) <= 1 + rtm.ESTOP_WAIT_S / 0.1 + 1  # readings: the step's, then one per clock tick
+

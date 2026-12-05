@@ -8,7 +8,10 @@ perception state (perception_stale: published within behavior.bumper_stale_perio
 odometry ok (vo_not_ok: every move is closed loop on it); the caps (one turn at most MAX_TURN_DEG, not under the turn
 tolerance; drive / explore at least the drive tolerance); a clear corridor for a forward move (blocked: drive m and
 explore inside the view must fit the depth's clearance less the body's front offset, the bumper margin and the
-self-measured coast; a reverse only along the leg just driven forward, blind_reverse); the end of the move within
+self-measured coast; a reverse only along the leg just driven forward and while the robot still faces its heading,
+blind_reverse); room to turn (a turn, a scan or an explore that turns, with less than agent.turn_room_m ahead of the
+body's front, while a reverse can retrace the leg just driven: no_turn_room, saying how far to back up; B3's turn
+pivots on one wheel and swings the front forward); the end of the move within
 mission.radius_m of the start (radius) and the path within mission.path_budget_m (path_budget); approach / finish
 only on a detection the robot saw (unknown_detection), approach only on one of the latest look with nothing moved
 since (stale_detection); a goal query of the goal's own words (query_not_in_goal).
@@ -48,6 +51,7 @@ class Limits:
     time_budget_s: float       # policy mission.time_budget_s
     max_steps: int             # policy agent.max_steps
     explore_max_m: float       # policy agent.explore_max_m
+    turn_room_m: float         # policy agent.turn_room_m: clearance ahead of the front a turn needs
     min_drive_m: float         # policy behavior.drive_tol_m: a shorter drive cannot be judged
     turn_tol_deg: float        # policy behavior.turn_tol_deg
     scan_step_deg: float       # policy scan.step_deg (the fallback's step)
@@ -76,6 +80,13 @@ class Limits:
             return 0.0
         return max(0.0, clear_m - self.front_offset_m - self.margin_m - self.coast_m)
 
+    def explore_room(self, clear_m):
+        """How far an explore drives given a clearance ahead: it stops agent.turn_room_m short (not the bumper's
+        margin), so the robot can turn where it ends."""
+        if clear_m is None:
+            return 0.0
+        return max(0.0, clear_m - self.front_offset_m - self.coast_m - max(self.turn_room_m, self.margin_m))
+
     def as_dict(self):
         return {k: getattr(self, k) for k in self.__dataclass_fields__ if k != "sources"}
 
@@ -96,7 +107,8 @@ def limits_of(cfg: dict, policy, hfov_deg) -> Limits:
     return Limits(
         radius_m=p("mission.radius_m"), path_budget_m=p("mission.path_budget_m"),
         time_budget_s=p("mission.time_budget_s"), max_steps=int(p("agent.max_steps")),
-        explore_max_m=p("agent.explore_max_m"), min_drive_m=p("behavior.drive_tol_m"), turn_tol_deg=turn_tol,
+        explore_max_m=p("agent.explore_max_m"), turn_room_m=p("agent.turn_room_m"),
+        min_drive_m=p("behavior.drive_tol_m"), turn_tol_deg=turn_tol,
         scan_step_deg=min(p("scan.step_deg"), scan_max), scan_step_min_deg=2 * turn_tol, scan_step_max_deg=scan_max,
         stop_m_default=p("approach.stop_distance_m"), stop_m_min=round(max(margin, bumper["margin_m"]) + coast, 3),
         stop_m_max=p("vantage.max_m"), range_tol_m=p("approach.range_tol_m"),
@@ -143,6 +155,9 @@ def check(name, args, tools, snap, world, limits: Limits, elapsed_s, *, query=No
         if abs(args["deg"]) < limits.turn_tol_deg:
             return _refuse("too_small", f"|{args['deg']}| deg is under the turn tolerance {limits.turn_tol_deg:g} deg "
                                         f"(policy): it cannot be judged")
+        return _turn_room_problem(snap, world, limits)
+    elif name == "scan":
+        return _turn_room_problem(snap, world, limits)
     elif name == "drive":
         return _drive_problem(args["m"], snap, world, limits)
     elif name == "explore":
@@ -183,12 +198,51 @@ def _end_problems(world, limits, x, y, path_add):
     return None
 
 
+def retrace_m(snap, world, limits) -> float:
+    """How far a reverse may go now: what is left of the leg just driven forward while the robot still faces its
+    heading (within behavior.turn_tol_deg), else 0 (after a turn the leg is no longer behind the robot)."""
+    if world.last_forward_m <= 0.0 or world.leg_yaw_deg is None or snap.pose is None:
+        return 0.0
+    if abs(wrap_deg(math.degrees(snap.pose.yaw) - world.leg_yaw_deg)) >= limits.turn_tol_deg:
+        return 0.0
+    return world.last_forward_m
+
+
+def turn_room_back_m(snap, world, limits):
+    """(gap ahead of the front, how far to back up, what the leg leaves) when a turn has less than agent.turn_room_m
+    ahead and a reverse can retrace the leg just driven; None when the turn has room, depth measured nothing ahead,
+    or nothing can be retraced (then the behaviour's own bumper decides)."""
+    clear = snap.clear_ahead(limits.basis)
+    if clear is None:
+        return None
+    gap = clear - limits.front_offset_m
+    retrace = retrace_m(snap, world, limits)
+    if gap >= limits.turn_room_m or retrace < limits.min_drive_m:
+        return None
+    back = min(round(max(limits.min_drive_m, limits.turn_room_m - gap), 2), math.floor(retrace * 100) / 100)
+    return gap, back, retrace
+
+
+def _turn_room_problem(snap, world, limits):
+    need = turn_room_back_m(snap, world, limits)
+    if need is None:
+        return None
+    gap, back, retrace = need
+    return _refuse("no_turn_room", f"a turn pivots on one wheel and swings the front forward: depth leaves {gap:.2f} m "
+                                   f"ahead of the front, under agent.turn_room_m {limits.turn_room_m:g} m (policy); "
+                                   f"back up first: drive m={-back:.2f} retraces the leg just driven ({retrace:.2f} m "
+                                   f"left)")
+
+
 def _drive_problem(m, snap, world, limits):
     if abs(m) < limits.min_drive_m:
         return _refuse("too_small", f"|{m}| m is under the drive tolerance {limits.min_drive_m:g} m (policy)")
-    if m < 0 and -m > world.last_forward_m + 1e-9:
+    retrace = retrace_m(snap, world, limits) if m < 0 else 0.0
+    if m < 0 and -m > retrace + 1e-9:
+        why = ("shorter than asked" if retrace > 0.0 else
+               "the robot turned since that leg" if world.last_forward_m > 0.0 else "no leg to retrace")
         return _refuse("blind_reverse", f"no sensor sees behind: a reverse may only retrace the leg just driven "
-                                        f"forward ({world.last_forward_m:.2f} m)")
+                                        f"forward, facing its heading ({retrace:.2f} m now: {why})")
     if m > 0:
         clear = snap.clear_ahead(limits.basis)
         room = limits.forward_room(clear)
@@ -206,6 +260,10 @@ def _explore_problem(heading_deg, max_m, snap, world, limits):
     cell = world.cell()
     if world.heading_bin(heading_deg) in world.blocked.get(cell, set()):
         return _refuse("blocked", f"heading {heading_deg:g} deg was found blocked from this cell")
+    if abs(rel) >= limits.turn_tol_deg:   # the explore turns first (runtime.explore)
+        problem = _turn_room_problem(snap, world, limits)
+        if problem:
+            return problem
     if abs(rel) <= limits.hfov_deg / 2:
         near, seen = snap.sector_nearest(rel, 10.0)
         if seen and near is not None and limits.forward_room(near) < limits.min_drive_m:

@@ -75,13 +75,16 @@ def build(caps, primitives, limits, mode=FIND) -> list:
                  f"facing it, once {what} passes the check. Returns each heading's clearance and detections.",
          _obj({"step_deg": _num(lim.scan_step_min_deg, lim.scan_step_max_deg, "degrees per step"), **query},
               ["step_deg"])),
-        ("turn", "Turn in place by deg degrees (counter-clockwise positive), closed loop on visual odometry.",
+        ("turn", f"Turn by deg degrees (counter-clockwise positive), closed loop on visual odometry. It pivots on "
+                 f"one wheel, so the front swings forward: it needs {lim.turn_room_m:g} m clear ahead of the front; "
+                 f"closer to something, back up first (a negative drive).",
          _obj({"deg": _num(-MAX_TURN_DEG, MAX_TURN_DEG, "degrees, counter-clockwise positive")}, ["deg"])),
         ("drive", "Drive straight m metres (negative backs up, only along the leg just driven forward), closed loop "
                   "on visual odometry; a depth bumper stops a forward drive before an obstacle.",
          _obj({"m": _num(-lim.radius_m, lim.radius_m, "metres, forward positive")}, ["m"])),
-        ("explore", "Turn to heading_deg (in the odometry frame: 0 = the heading at the start, counter-clockwise "
-                    "positive), look, then drive up to max_m toward it, less if depth sees an obstacle sooner.",
+        ("explore", f"Turn to heading_deg (in the odometry frame: 0 = the heading at the start, counter-clockwise "
+                    f"positive), look, then drive up to max_m toward it, less if depth sees an obstacle sooner: it "
+                    f"stops {lim.turn_room_m:g} m short of it, so the robot can turn there.",
          _obj({"heading_deg": _num(-180.0, 180.0, "heading in the odometry frame, degrees"),
                "max_m": _num(lim.min_drive_m, lim.explore_max_m, "longest drive, metres")},
               ["heading_deg", "max_m"])),

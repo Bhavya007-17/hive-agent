@@ -6,15 +6,19 @@ after two invalid replies, and labelled fallback wherever its steps are reported
 1. A passing detection of the latest look (nothing moved since): finish when it is within stop distance and centred
    (approach.stop_distance_m + range_tol_m, bearing_tol_deg; policy), else approach it at approach.stop_distance_m.
 2. After an approach or a failed finish: look (the object is checked on a fresh frame, never an old one).
-3. Not scanned from this 0.25 m cell yet: scan at scan.step_deg (policy).
-4. Otherwise explore toward the most open, least-visited heading of this cell's scan: room (the scan's clearance
-   less front offset, margin and coast) up to agent.explore_max_m, less one cell per visited cell the leg crosses and
+3. No room to turn (under agent.turn_room_m ahead of the front) while a reverse retraces the leg just driven: back
+   up as far as the turn room needs (safety.turn_room_back_m: the check that would refuse the turn).
+4. Not scanned from this 0.25 m cell yet: scan at scan.step_deg (policy).
+5. Otherwise explore toward the most open, least-visited heading of this cell's scan: room (the scan's clearance
+   less front offset, coast and agent.turn_room_m, as the explore drives) up to agent.explore_max_m, less one cell
+   per visited cell the leg crosses and
    one more when that heading was already explored from here; headings refused or found blocked are skipped.
-5. Nothing open: give_up.
+6. Nothing open: give_up.
 
 A free-text goal (mode goal) has no object the policy can look for: it gives up at once, saying so."""
 from __future__ import annotations
 
+from .safety import turn_room_back_m
 from .world import wrap_deg
 
 GIVE_UP_APPROACHES = 3   # approaches of the same object without a verified finish before the policy gives up
@@ -43,6 +47,9 @@ def next_call(world, snap, limits, mode="find"):
         return "approach", {"detection_id": best["id"], "stop_m": limits.stop_m_default}
     if last_tool in ("approach", "finish") or (last_tool == "turn" and world.detections):
         return "look", {}
+    cornered = turn_room_back_m(snap, world, limits)
+    if cornered is not None:
+        return "drive", {"m": -cornered[1]}
     cell = world.cell()
     if cell not in world.scans:
         return "scan", {"step_deg": limits.scan_step_deg}
@@ -52,7 +59,7 @@ def next_call(world, snap, limits, mode="find"):
     for heading, clear in world.scans[cell]:
         if world.heading_bin(heading) in world.blocked.get(cell, set()):
             continue
-        room = min(limits.forward_room(clear), limits.explore_max_m)
+        room = min(limits.explore_room(clear), limits.explore_max_m)
         if room < limits.min_drive_m:
             continue
         score = room - limits.cell_m * world.visit_count_along(heading, room) \

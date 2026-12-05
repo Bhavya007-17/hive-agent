@@ -41,6 +41,7 @@ READ_MS = 2000
 STILL_WAIT_S = 3.0
 TRACK_WAIT_S = 2.0   # ten perception states at 5 Hz for a started track to show (transport bound)
 POLL_S = 0.1
+ESTOP_WAIT_S = 2.0   # twice the cmd guard's estop latch (latch_s 1 s, guard params)
 TIMEOUT_MARGIN_S = 5.0
 
 
@@ -185,8 +186,21 @@ class CarRuntime:
         return pol["behavior.timeout_factor"] * (expected + pol["calibration.settle_max_s"]) \
             + settles * pol["calibration.settle_max_s"] + TIMEOUT_MARGIN_S
 
+    async def _estop_cleared(self):
+        """The cmd guard latches an estop for its latch_s (1 s): the skill's start sends one (skills/base.py), so does
+        stop(), and a behaviour started inside the latch is refused guard_estop (B4 laptop gate run 7, c). While the
+        latest reading says estop, wait for it to clear, at most ESTOP_WAIT_S; the behaviour node judges after that."""
+        if self.last is None or self.last.guard_mode != "estop":
+            return
+        end = self.clock() + ESTOP_WAIT_S
+        while self.clock() < end:
+            await asyncio.sleep(POLL_S)
+            if (await self.refresh()).guard_mode != "estop":
+                return
+
     async def _behave(self, kind, value, timeout_s):
         self.on_move()
+        await self._estop_cleared()
         try:
             final = await behavior_port.run(self.car, kind, value, timeout_s=timeout_s)
         except behavior_port.BehaviorRefused as exc:
@@ -253,14 +267,15 @@ class CarRuntime:
                 return {**out, "status": "failed", "reason": f"the turn ended {turned.get('status')}"}
         snap = await self.refresh()
         clear = snap.clear_ahead(self.limits.basis)
-        room = self.limits.forward_room(clear)
+        room = self.limits.explore_room(clear)   # it stops agent.turn_room_m short: the robot can turn there
         out.update(clear_m=clear, room_m=round(room, 3))
         if snap.perception is None or snap.perception_age_s is None or \
                 snap.perception_age_s > self.limits.perception_stale_s:
             return {**out, "status": "blocked", "reason": "no fresh perception state after the turn"}
         dist = round(min(max_m, room), 3)
         if dist < self.limits.min_drive_m:
-            return {**out, "status": "blocked", "reason": f"depth leaves {room:.2f} m ahead"}
+            return {**out, "status": "blocked", "reason": f"depth leaves {room:.2f} m to drive ahead (it stops "
+                                                          f"agent.turn_room_m {self.limits.turn_room_m:g} m short)"}
         driven = await self.drive(dist)
         return {**out, "drive": driven, "status": driven.get("status")}
 

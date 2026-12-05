@@ -240,24 +240,24 @@ class AgentLoop:
         if name in ("turn", "drive"):
             w.moved()
             out = await (rt.turn(args["deg"]) if name == "turn" else rt.drive(args["m"]))
-            if name == "drive":
-                achieved = out.get("achieved")
-                w.last_forward_m = max(0.0, achieved) if isinstance(achieved, (int, float)) else 0.0
+            if name == "drive" and args["m"] < 0:
+                w.reversed(out.get("achieved"))
+            elif name == "drive":
+                w.drove(out.get("achieved"))
             return out
         if name == "explore":
             w.moved()
             out = await rt.explore(args["heading_deg"], args["max_m"])
             if out.get("status") == "blocked":
                 w.blocked.setdefault(w.step_cells.get(k), set()).add(w.heading_bin(args["heading_deg"]))
-            driven = (out.get("drive") or {}).get("achieved")
-            w.last_forward_m = max(0.0, driven) if isinstance(driven, (int, float)) else 0.0
+            w.drove((out.get("drive") or {}).get("achieved"))
             return out
         if name == "approach":
             w.moved()
             w.stop_m = args["stop_m"]
             det = w.detections[args["detection_id"]]
             out = await rt.approach(args["detection_id"], args["stop_m"], query, det)
-            w.last_forward_m = 0.0
+            w.drove(0.0)
             return out
         if name == "stop":
             return await rt.stop()

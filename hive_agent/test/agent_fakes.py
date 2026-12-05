@@ -182,9 +182,10 @@ class SimCar:
 class SimRuntime(CarRuntime):
     """CarRuntime on the Sim: refresh, detect, the behaviours and the behaviour cancel are simulated."""
 
-    def __init__(self, sim, lim=None):
+    def __init__(self, sim, lim=None, pivot_room_m=None):
         self.sim = sim
         self.moves = []
+        self.pivot_room_m = pivot_room_m   # a turn stops on the bumper when depth sees less ahead (None: never)
         super().__init__(SimCar(sim), CFG, lim or limits(), clock=lambda: sim.t, wall=lambda: 1000.0 + sim.t)
 
     async def refresh(self):
@@ -224,6 +225,9 @@ class SimRuntime(CarRuntime):
         s = self.sim
         self.moves.append((kind, value))
         if kind == "turn":
+            if self.pivot_room_m is not None and s.free()[1] < self.pivot_room_m:
+                s.tick()   # B3's pivot on one wheel swings the front forward: the bumper stops it at once
+                return {"status": "stopped", "achieved": 0.0, "reason": "bumper"}
             s.yaw = math.radians(wrap_deg(math.degrees(s.yaw) + value))
             s.tick()
             return {"status": "succeeded", "achieved": value}

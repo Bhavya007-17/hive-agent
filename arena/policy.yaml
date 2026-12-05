@@ -24,6 +24,7 @@ policy:
   agent:   # B4: the agent loop (hive_agent/hive_agent/agent)
     max_steps: {value: 30, why: "tool calls per goal: a scan, a few explore legs and an approach take about 10; 30 bounds a confused loop inside the 5 min budget (Phase B4)"}
     explore_max_m: {value: 1.0, why: "one explore leg drives at most 1 m before the robot looks again (Phase B4)"}
+    turn_room_m: {value: 0.30, why: "clearance ahead of the body's front a turn needs: B3's turn pivots on one wheel and swings the front forward, and the bumper stopped every pivot begun 0.10-0.20 m from a wall (B4 laptop gate run 7: the model and the fallback each cornered there for the rest of the mission); 0.30 m = the bumper's turn stop (0.12 m) + a pivot's forward creep (half the wheel base, 0.08 m) + 0.10 m for the corridor meeting an oblique wall. An explore stops this short of what depth sees; closer, a turn is refused while a reverse can retrace the leg just driven (Phase B4)"}
     visited_cell_m: {value: 0.25, why: "the phase's 0.25 m cells of the visited summary (Phase B4)"}
     history_steps: {value: 8, why: "the last 8 steps go back to the model each turn: enough to see a loop, short enough for a small model (Phase B4)"}
     invalid_replies: {value: 2, why: "the phase's two invalid replies before the deterministic policy takes over (Phase B4)"}

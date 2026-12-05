@@ -85,7 +85,9 @@ class World:
     start: Pose | None = None
     pose: Pose | None = None
     path_m: float = 0.0
-    last_forward_m: float = 0.0
+    last_forward_m: float = 0.0                        # what a reverse may retrace of the leg just driven forward
+    leg_yaw_deg: float | None = None                   # that leg's heading (the first pose after it)
+    leg_pending: bool = False                          # a leg just ended: the next pose gives its heading
     cells: dict = field(default_factory=dict)          # (i, j) -> first step it was visited
     looks: dict = field(default_factory=dict)          # (i, j) -> set of heading bins (deg) looked at
     scans: dict = field(default_factory=dict)          # (i, j) -> [(heading_deg, clear_m or None), ...]
@@ -110,6 +112,8 @@ class World:
         """A new pose reading: the start (first), the path and the cells along the way."""
         if pose is None:
             return
+        if self.leg_pending:
+            self.leg_yaw_deg, self.leg_pending = math.degrees(pose.yaw), False
         if self.start is None:
             self.start = pose
         if self.pose is not None:
@@ -137,6 +141,17 @@ class World:
     # ------------------------------------------------------------------------------------------ observations
     def looked(self, heading_deg: float) -> None:
         self.looks.setdefault(self.cell(), set()).add(self.heading_bin(heading_deg))
+
+    def drove(self, forward_m) -> None:
+        """A forward leg of forward_m just ended (0: none): a reverse may retrace it while the robot faces its heading,
+        which the next pose gives."""
+        self.last_forward_m = max(0.0, forward_m) if isinstance(forward_m, (int, float)) else 0.0
+        self.leg_yaw_deg, self.leg_pending = None, self.last_forward_m > 0.0
+
+    def reversed(self, achieved_m) -> None:
+        """A reverse retraced |achieved_m| of the leg: the rest stays retraceable."""
+        back = abs(achieved_m) if isinstance(achieved_m, (int, float)) else self.last_forward_m
+        self.last_forward_m = max(0.0, self.last_forward_m - back)
 
     def moved(self) -> None:
         """Any motion: detections of earlier looks are no longer current (bearings and ranges changed)."""
