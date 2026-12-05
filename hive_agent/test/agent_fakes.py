@@ -28,8 +28,30 @@ CFG = {"calibrated": True, "due": None, "caps": {"v_max_mps": 0.3, "w_max_radps"
                 "camera": {"height_m": 0.12, "pitch_down_deg": 12.0, "roll_deg": 0.0, "mount_x_m": None}}}
 
 
+# The values the B4 loop scenarios (walls, corners, the gate's divider) were built on. The live policy is the
+# user's call and changed at the real camera car on 2026-12-05 (2 cm margins, a turn needs 2 cm): the scenarios keep
+# testing the loop's logic at these values, the live values are checked where they are named (test_policy, test_b3).
+SCENARIO_POLICY = {"agent.turn_room_m": 0.30, "depth_bumper.margin_m": 0.05, "behavior.margin_m": 0.10}
+
+
+class _Pinned:
+    """The repo's policy with SCENARIO_POLICY's values in place of its own."""
+
+    def __init__(self, pol, pins):
+        self._pol, self._pins = pol, pins
+
+    def value(self, key):
+        return self._pins[key] if key in self._pins else self._pol.value(key)
+
+    def __contains__(self, key):
+        return key in self._pol
+
+    def __getattr__(self, name):
+        return getattr(self._pol, name)
+
+
 def policy():
-    return load_policy(policy_path(ROOT))
+    return _Pinned(load_policy(policy_path(ROOT)), SCENARIO_POLICY)
 
 
 def limits(**over):

@@ -265,15 +265,16 @@ def test_calibrate_fits_each_forward_step_into_the_room():
     calibration.min_step_s."""
     import calibrate
     from hive_agent.policy import load_policy, policy_path
+    pol = load_policy(policy_path(ROOT))
     cfg = {"camera": {"rate_hz": 15.0}, "caps": {"v_max_mps": 0.3, "w_max_radps": 2.0}, "wheel_base_m": 0.2032,
-           "bumper": {"margin_m": 0.05, "front_offset_m": None}}
-    cal = calibrate.Calibration(ROOT, CAM, "desktop", None, cfg, load_policy(policy_path(ROOT)), Path("/tmp"))
-    clear = [0.335]
+           "bumper": {"margin_m": pol.value("calibration.margin_m"), "front_offset_m": None}}
+    cal = calibrate.Calibration(ROOT, CAM, "desktop", None, cfg, pol, Path("/tmp"))
+    clear = [cfg["bumper"]["margin_m"] + 0.285]                 # 0.285 m past the margin, as at the real car
     cal.clearance = lambda: (clear[0], "view", None)
     assert cal.forward_speed("v", 0.01) == 0.3                 # nothing measured: the speed cap
     m = cfg["bumper"]["margin_m"]
     T, _ = cal.room("v", 0.01, "ramp_v_0")
-    assert T == pytest.approx((0.335 - m) / (2 * 0.3), abs=1e-3)
+    assert T == pytest.approx(0.285 / (2 * 0.3), abs=1e-3)
     cal.speeds["v"].append((0.01, 0.112))                     # the real car: 0.01 m/s moved it at 0.112 m/s
     assert cal.forward_speed("v", 0.02) == pytest.approx(0.224)
     assert cal.room("v", 0.01, "l0")[0] == 0.5                # room for a full step at the measured speed
@@ -290,9 +291,10 @@ def test_calibrate_fits_each_forward_step_into_the_room():
 def test_the_largest_command_that_fits_the_room():
     import calibrate
     from hive_agent.policy import load_policy, policy_path
+    pol = load_policy(policy_path(ROOT))
     cfg = {"camera": {"rate_hz": 15.0}, "caps": {"v_max_mps": 0.3, "w_max_radps": 2.0}, "wheel_base_m": 0.2032,
-           "bumper": {"margin_m": 0.05, "front_offset_m": None}}
-    cal = calibrate.Calibration(ROOT, CAM, "desktop", None, cfg, load_policy(policy_path(ROOT)), Path("/tmp"))
+           "bumper": {"margin_m": pol.value("calibration.margin_m"), "front_offset_m": None}}
+    cal = calibrate.Calibration(ROOT, CAM, "desktop", None, cfg, pol, Path("/tmp"))
     cal.clearance = lambda: (0.315, "view", None)
     assert cal.largest_fitting("v") is None                    # nothing measured yet
     cal.speeds["v"].append((0.01, 0.226))                     # the real car: 11.3 cm in a 0.5 s step at 0.01 m/s
@@ -300,8 +302,8 @@ def test_the_largest_command_that_fits_the_room():
     m = cfg["bumper"]["margin_m"]
     assert c == pytest.approx(0.01 * ((0.315 - m) / 0.4) / 0.226, rel=1e-6)   # a 0.2 s step fits there
     assert cal.room("v", c, "l1")[0] == pytest.approx(0.2, abs=1e-3)
-    pol = load_policy(policy_path(ROOT))
-    assert pol.value("calibration.margin_m") == 0.05 and pol.value("behavior.margin_m") == 0.10   # the user's calls
+    assert pol.value("calibration.margin_m") == 0.02 and pol.value("behavior.margin_m") == 0.02   # the user's calls
+    assert pol.value("depth_bumper.margin_m") == 0.02 and pol.value("agent.turn_room_m") == 0.02  # 2026-12-05
 
 
 
@@ -322,9 +324,10 @@ def test_a_turn_step_is_cut_to_the_largest_turn_policy_allows():
     import math
     import calibrate
     from hive_agent.policy import load_policy, policy_path
+    pol = load_policy(policy_path(ROOT))
     cfg = {"camera": {"rate_hz": 15.0}, "caps": {"v_max_mps": 0.3, "w_max_radps": 2.0}, "wheel_base_m": 0.2032,
-           "bumper": {"margin_m": 0.05, "front_offset_m": None}}
-    cal = calibrate.Calibration(ROOT, CAM, "desktop", None, cfg, load_policy(policy_path(ROOT)), Path("/tmp"))
+           "bumper": {"margin_m": pol.value("calibration.margin_m"), "front_offset_m": None}}
+    cal = calibrate.Calibration(ROOT, CAM, "desktop", None, cfg, pol, Path("/tmp"))
     deg = cal.p("calibration.max_turn_step_deg")
     assert cal.turn_cap(0.05) == pytest.approx(max(0.2, math.radians(deg) / 2.0))   # nothing measured: the cap
     cal.speeds["w"].append((0.05, 0.837 / 0.5))                                     # the real car's first pivot

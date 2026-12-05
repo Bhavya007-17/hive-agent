@@ -13,7 +13,9 @@ counter-clockwise seen from above, a drive target metres forward (negative: back
 come from its calibration (response.v_sign / w_sign: what +v / +w did on VO).
 
 Turns are pivots on one wheel (the inner wheel stopped, the outer one forward): the slowest turn the robot makes,
-and they creep forward, so the depth bumper watches turns too.
+and they creep forward. A turn needs a bumper that sees (a floor fit, a fresh state), but the depth gap never stops
+it: the user's call at the real camera car, 2026-12-05 (a small field, a small rover: a car 2 cm from a toy could not
+turn away from it).
 Closed loop (VO fresh and not lost at the start): cruise at cfg's cruise level (never below the self-measured floor),
 stop once the predicted rest reaches the target (predicted_rest: the newest reading + speed x (its age since arrival
 + the self-measured coast - half a frame period); the speed is the self-measured rate of the leg's command after its
@@ -28,7 +30,8 @@ next 10 Hz tick; an earlier zero would send nothing). The guard's state missing 
 VO lost (a lost reading, or none within vo_stale_periods frame periods) during the move: stop, failed vo_lost.
 No usable VO at the start: open loop, a timed move at the self-measured rate (cruise level x its gain, shortened by
 the coast), status unverified (nothing measured the result), labelled open_loop.
-Depth bumper (any forward drive, both modes): the newest perception state's clearance ahead (corridor or view basis),
+Depth bumper (any forward drive, both modes; a turn only goes blind, above): the newest perception state's
+clearance ahead (corridor or view basis),
 less the body's front offset and what the robot moved since that frame, must stay above behavior.margin_m
 (policy) + |rate| x the self-measured coast; else stop, status stopped, reason bumper. A state without a usable clearance counts like a late one (the newest usable state stands in within the stale
 bound). A missing, failed or stale
@@ -344,6 +347,9 @@ class Behavior:
         gap = percept.clear_m - front - max(0.0, travelled)
         if open_travel is None and self.kind != TURN:
             gap = self._remembered_gap(percept, gap, front)
+        if self.kind == TURN:   # a turn that sees the floor goes on whatever the gap (module doc, the user 2026-12-05)
+            self.bumper.update(gap_m=round(gap, 3), stop_m=None)
+            return None
         stop_at = self.cfg["bumper"]["margin_m"] + rate_abs * self.coast_s
         self.bumper.update(gap_m=round(gap, 3), stop_m=round(stop_at, 3))
         return "bumper" if gap < stop_at else None
