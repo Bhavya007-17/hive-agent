@@ -252,7 +252,7 @@ class AgentLoop:
             w.moved()
             out = await (rt.turn(args["deg"]) if name == "turn" else rt.drive(args["m"]))
             if name == "drive" and args["m"] < 0:
-                w.reversed(out.get("achieved"), self._retrace)
+                w.reversed(out.get("achieved"), self._retrace, asked_m=args["m"])
             elif name == "drive":
                 w.drove(out.get("achieved"))
             return out

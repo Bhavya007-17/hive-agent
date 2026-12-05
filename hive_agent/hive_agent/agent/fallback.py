@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import math
 
-from .safety import retrace_m, turn_room_back_m
+from .safety import escape_m, front_blind, retrace_m, turn_room_back_m
 from .world import wrap_deg
 
 GIVE_UP_APPROACHES = 3   # approaches of the same object without a verified finish before the policy gives up
@@ -63,6 +63,10 @@ def next_call(world, snap, limits, mode="find"):
         return "approach", {"detection_id": best["id"], "stop_m": limits.stop_m_default}
     if last_tool in ("approach", "finish") or (last_tool == "turn" and world.detections):
         return "look", {}
+    if front_blind(snap):   # a wall fills the view: back away from it, as far as agent.escape_back_m leaves
+        back = escape_m(snap, world, limits)
+        if back >= limits.min_drive_m:
+            return "drive", {"m": -math.floor(back * 100) / 100}
     cornered = turn_room_back_m(snap, world, limits)
     if cornered is not None:
         return "drive", {"m": -cornered[1]}

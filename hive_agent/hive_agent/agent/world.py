@@ -164,10 +164,12 @@ class World:
         if self.last_forward_m > 0.0:
             self.escape_used_m = 0.0
 
-    def reversed(self, achieved_m, retrace_m=None) -> None:
-        """A reverse of |achieved_m|: what retrace_m allowed (None: all of it) retraced the leg, the rest was a blind
-        back-up out of a corner (escape_used_m); either way that much of the leg is behind the robot no more."""
-        back = abs(achieved_m) if isinstance(achieved_m, (int, float)) else self.last_forward_m
+    def reversed(self, achieved_m, retrace_m=None, asked_m=None) -> None:
+        """A reverse of |achieved_m| (none measured, open loop: |asked_m|, else the whole leg): what retrace_m
+        allowed (None: all of it) retraced the leg, the rest was a blind back-up (escape_used_m); either way that much
+        of the leg is behind the robot no more."""
+        back = (abs(achieved_m) if isinstance(achieved_m, (int, float)) else
+                abs(asked_m) if isinstance(asked_m, (int, float)) else self.last_forward_m)
         along = back if retrace_m is None else min(back, retrace_m)
         self.escape_used_m += back - along
         self.last_forward_m = max(0.0, self.last_forward_m - back)
