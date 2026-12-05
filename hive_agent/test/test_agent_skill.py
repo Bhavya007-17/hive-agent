@@ -276,3 +276,25 @@ def test_the_model_client_waits_agent_llm_timeout_s_for_a_call(bodies):
     assert model._timeout == limits().llm_timeout_s
     assert find_object.model_client(base.SkillEnv(robot_id="camera_01", body=bodies["camera_01"], profile="laptop",
                                                   root=ROOT), limits(), log=None) is None
+
+
+
+def test_the_verifier_waits_briefly_for_a_perception_frame_after_the_robot_settles():
+    """B4 gate runs 15 (b) and 17 (c): the first finish after an approach answered "no perception frame" (the state
+    read right after settling had none); a look and the same finish after it passed. The runtime now reads again for
+    up to the perception staleness bound before it says so."""
+    from hive_agent.agent.world import Snapshot
+    sim = Sim(BOUNDS, objects=[{"label": "box", "colour": "red", "xy": (0.4, 0.0)}])
+    rt = SimRuntime(sim)
+    real, calls = rt.refresh, {"n": 0}
+
+    async def gap_after_settling():
+        calls["n"] += 1
+        snap = await real()
+        if calls["n"] == 2:                                     # the read after the rest: no perception state
+            snap = Snapshot(snap.t, None, None, snap.behavior, snap.pose, snap.vo_ok, snap.guard_mode)
+            rt.last = snap
+        return snap
+    rt.refresh = gap_after_settling
+    stamp, why = asyncio.run(rt.stationary_frame())
+    assert why is None and stamp is not None and calls["n"] >= 3

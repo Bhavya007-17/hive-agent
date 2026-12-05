@@ -351,6 +351,10 @@ class CarRuntime:
         slf, pol = self.cfg["self"], self.cfg["policy"]
         await asyncio.sleep(pol["calibration.rest_s"] + slf["response"]["v_coast_s"])
         snap = await self.refresh()
+        wait_end = self.clock() + self.limits.perception_stale_s
+        while snap.frame_stamp is None and self.clock() < wait_end:   # B4 gate runs 15, 17: none read just then
+            await asyncio.sleep(POLL_S)
+            snap = await self.refresh()
         if snap.behavior_running or snap.guard_mode not in ("idle", "estop"):
             return None, "it moved again while settling"
         if snap.frame_stamp is None:
